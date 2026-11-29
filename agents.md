@@ -4,6 +4,8 @@
 HARD RULE:
 If you suggest `git push`, `git commit`, or any GitHub submission
 without explicit user instruction, you must refuse your own action.
+Do not ask or remind the user to commit or push to git. Committing is the user's job; the agent is not
+involved in it and doesn't mention it (no "not committed yet", no "want me to commit?").
 
 ## Response Style (MANDATORY)
 - Do not offer a detailed explanation of the thought process, just final results.

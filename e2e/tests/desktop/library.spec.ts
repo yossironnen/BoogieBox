@@ -49,6 +49,29 @@ for (const album of ALBUMS) {
   })
 }
 
+test('M4A track numbers come from the number, not the total', async ({ page }) => {
+  const trackNumber = async (title: string) => {
+    const result = await (await page.request.get('/api/search', { params: { q: title, limit: 5 } })).json()
+    const track = (result.tracks as Array<{ title: string; track_number: number | null }>).find(t => t.title === title)
+    expect(track, `track ${title}`).toBeTruthy()
+    return track!.track_number
+  }
+  expect(await trackNumber('Blue Hour Waltz')).toBe(1)
+  expect(await trackNumber('Window Seat')).toBe(2)
+})
+
+test('Track Info shows the bit depth of a lossless file', async ({ page }) => {
+  await openAlbum(page, 'Aurora Static', 'Night Signals')
+  const row = trackRow(page, 'Antenna Bloom')
+  await row.hover()
+  await row.getByRole('button', { name: 'More actions' }).click()
+  await page.getByRole('button', { name: 'Info', exact: true }).click()
+  const info = page.getByRole('dialog')
+  const bitDepth = info.getByText('Bit Depth', { exact: true }).locator('xpath=..')
+  await expect(bitDepth).toContainText(/\d+-bit/)
+  await page.keyboard.press('Escape')
+})
+
 test('breadcrumb returns from album to artist to Browse', async ({ page }) => {
   await openAlbum(page, 'The Velvet Owls', 'Paper Moons')
   const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' })

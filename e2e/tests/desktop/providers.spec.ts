@@ -52,6 +52,15 @@ test('album page: Wikipedia text through the release group in the file tags', as
   await expect(main(page).getByRole('link', { name: 'Wikipedia', exact: true })).toBeVisible()
 })
 
+// Night Signals' files carry no release group: the text can only come through the release-group search (the
+// mock answers it for this title and Aurora Static's MusicBrainz id). An earlier spec may already have opened the
+// album, so the search itself may be cached; the text is the proof.
+test('album page: an album with no release group tag finds it by a MusicBrainz search', async ({ page }) => {
+  await openAlbum(page, 'Aurora Static', 'Night Signals')
+  await expect(main(page).getByText(MOCK.nightSignalsText)).toBeVisible()
+  await expect(main(page).getByRole('link', { name: 'Wikipedia', exact: true })).toBeVisible()
+})
+
 test('Refresh Metadata lists MusicBrainz results', async ({ page }) => {
   await openAlbum(page, 'Aurora Static', 'Neon Tides')
   await main(page).getByRole('button', { name: 'Refresh metadata' }).first().click()

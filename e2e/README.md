@@ -50,8 +50,8 @@ Playwright and its Chromium browser are installed and prints the install command
    (FLAC) carry ReplayGain tags; "Folded Orbit" is an untagged loud track for the loudness lane to measure. The audio
    is generated with FFmpeg once and cached in `tmp/e2e-fixtures/`.
 3. Starts a mock of every online provider on port 3919 (`support/providers.ts`: MusicBrainz, ListenBrainz, Wikidata,
-   Wikipedia, TheAudioDB, Deezer, Libre.fm, an own ListenBrainz-compatible server; lyrics, Discogs and Spotify answer
-   404) and points the server's `BOOGIEBOX_*_API_BASE` overrides at it, so a run never reaches the internet and
+   Wikipedia, TheAudioDB, Deezer, Libre.fm, an own ListenBrainz-compatible server, the GitHub releases feed of the
+   update check; lyrics, Discogs and Spotify answer 404) and points the server's `BOOGIEBOX_*_API_BASE` overrides at it, so a run never reaches the internet and
    provider answers never change. The Aurora Static files carry MusicBrainz artist (and, for Neon Tides, release
    group) ids the mock knows. Specs read the requests the server made at `GET /__requests`.
 4. Starts the server on port 3917. Every place it could read a config locator or data folder from
@@ -69,20 +69,26 @@ Every test also fails on uncaught page errors, app `console.error` output and an
 | --- | --- |
 | First-run setup, library add + scan | `tests/first-run.setup.ts` |
 | Every view and Settings tab renders, version, sidebar, Home command bar | `tests/desktop/shell.spec.ts` |
-| Browse artists/albums, drill-down, per-format tags, artwork, genres, ratings, scan safety (offline folder, mass-removal brake, Remove missing tracks) | `tests/desktop/library.spec.ts` |
+| Browse artists/albums, drill-down, per-format tags, M4A track numbers, Track Info bit depth, artwork, genres, ratings, scan safety (offline folder, mass-removal brake, Remove missing tracks) | `tests/desktop/library.spec.ts` |
 | Real audio playback per format, transport, queue, seek, auto-advance, OS media controls (MediaSession), sleep timer (minutes fade/pause with `page.clock`, end of track, cancel), Auto EQ (graph and band controls locked while on, own EQ kept, follows an album genre set in Edit metadata), Saved EQ (save for a song, status line, kept after a reload, remove), loudness levelling (ReplayGain tags, measured tracks, player gain, the Volume levelling and Server levelling settings cards, the Advanced "Server levelling" shortcut) | `tests/desktop/playback.spec.ts` |
 | Keyboard shortcuts (transport, volume, mute, `/` search, `?` help) and when they stay quiet | `tests/desktop/shortcuts.spec.ts` |
 | Playlist create / add / rename / play / delete, M3U import (preview tiles, not-found download, file order), smart playlist API (preview, create, manual edits refused, export), steering pills (steer API, pills that are on, Reset, queue prompt, editor "Pills on" line), Style rule field | `tests/desktop/playlists.spec.ts` |
 | Search by title/artist/album, genre filter | `tests/desktop/search.spec.ts` |
 | PIN users, wrong PIN, non-admin UI, sign-out, delete | `tests/desktop/users.spec.ts` |
 | Favourites, radio stations, themes, Subsonic switch, Activity, Home, Home smart playlists | `tests/desktop/features.spec.ts` |
-| Free music sources against the mock providers: Wikipedia/TheAudioDB bios and credits, ListenBrainz stats and top songs, Deezer top songs, album text by release group, Refresh Metadata MusicBrainz results, the Free music sources switch (off: no MusicBrainz request; Artist Radio note), Libre.fm sign-in through the callback, own server connect (wrong token refused) and disconnect, no Last.fm left in Settings | `tests/desktop/providers.spec.ts` |
+| Free music sources against the mock providers: Wikipedia/TheAudioDB bios and credits, ListenBrainz stats and top songs, Deezer top songs, album text by release group (tagged, and found by a release-group search), Refresh Metadata MusicBrainz results, the Free music sources switch (off: no MusicBrainz request; Artist Radio note), Libre.fm sign-in through the callback, own server connect (wrong token refused) and disconnect, no Last.fm left in Settings | `tests/desktop/providers.spec.ts` |
 | Mobile shell, browse, search, Now Playing, OS media controls, Equalizer sheet fit and Saved EQ block, Sleep tool, M3U import sheet, steering pills, Scrobbling targets | `tests/mobile/mobile.spec.ts` |
 | Backup: back up now (with an uploaded cover), schedule/keep, delete | `tests/desktop/backup.spec.ts` |
+| Update check against the mock releases feed: About "Updates" card and sidebar notice for a newer release, "Up to date", switch off (no request), unreachable feed keeps the cached result | `tests/desktop/updates.spec.ts` |
+| BoogieMix "Deep analysis setup" card with mocked setup/status answers: not installed, Install (step progress, output), Cancel, failed (reason, Try again), ready with GPU, Remove, Linux hint | `tests/desktop/boogiemix-setup.spec.ts` |
+| Desktop app links API: track link with `Range` and no session, per-item errors, radio link (`decode: live`), the engine's Activity row (source `desktop`) | `tests/desktop/native.spec.ts` |
 | Restore (project `restore`, runs last because it signs everyone out): live restore, first-run restore on a second fresh server with a remapped music folder | `tests/restore/restore.spec.ts` |
 
 Not covered (needs hardware or a real service): Play On renderers, DLNA, BoogieMix rendering/deep analysis, the real
-provider services (only the mock is tested), the desktop (Tauri) shell. Steering pill suggestions are not covered either: the
+provider services (only the mock is tested), the desktop (Tauri) shell: its connection screen, This PC output in Play On,
+Audio output settings, Pure mode, the EQ and levelling on This PC, remember-progress playlists and gapless AAC on the native
+engine (only the server API it uses is in `native.spec.ts`). Activity's running background passes finish too fast on the
+fixture library to catch; `ActivityView.test.tsx` covers them. Steering pill suggestions are not covered either: the
 server offers a pill only with at least 10 tracks behind it and style tags from providers, so the tests turn pills on
 over the API instead.
 

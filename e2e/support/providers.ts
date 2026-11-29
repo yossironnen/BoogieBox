@@ -8,6 +8,7 @@
  */
 
 import http from 'node:http'
+import { appVersion } from './paths.ts'
 
 export const PROVIDER_PORT = Number(process.env.BOOGIEBOX_E2E_PROVIDER_PORT || 3919)
 export const PROVIDER_URL = `http://127.0.0.1:${PROVIDER_PORT}`
@@ -18,6 +19,9 @@ export const MOCK = {
   neonTidesReleaseGroup: 'bb22bb22-2222-4222-8222-222222222222',
   auroraBio: 'Aurora Static is a fictional synth duo made for the BoogieBox test suite.',
   neonTidesText: 'Neon Tides is the first album by Aurora Static.',
+  /** Night Signals' files carry no release group tag: the album About finds it by a release-group search. */
+  nightSignalsReleaseGroup: 'dd44dd44-4444-4444-8444-444444444444',
+  nightSignalsText: 'Night Signals is the second album by Aurora Static.',
   auroraListens: 4321,
   auroraListeners: 123,
   /** ListenBrainz top songs for Aurora Static: not titles in the fixture, so no popularity counts are stored. */
@@ -47,7 +51,29 @@ export function providerEnv(): Record<string, string> {
     BOOGIEBOX_SPOTIFY_ACCOUNTS_BASE: `${PROVIDER_URL}/spotify-accounts`,
     BOOGIEBOX_LRCLIB_API_BASE: `${PROVIDER_URL}/lrclib`,
     BOOGIEBOX_LYRICS_OVH_API_BASE: `${PROVIDER_URL}/lyricsovh`,
+    // The daily update check (GitHub Releases); answers follow `setUpdateFeed`.
+    BOOGIEBOX_UPDATE_CHECK_URL: `${PROVIDER_URL}/gh/releases`,
   }
+}
+
+/** What the mock GitHub releases feed answers: a newer release, only the current one, or a 503. */
+export type UpdateFeedMode = 'newer' | 'current' | 'unreachable'
+
+/** The release the `newer` feed offers; far ahead of any real version. */
+export const MOCK_NEWER_RELEASE = { version: '99.0.0', url: 'https://github.com/yossironnen/BoogieBox/releases/tag/v99.0.0' }
+
+let updateFeedMode: UpdateFeedMode = 'current'
+
+function releasesFeed(current: string): Answer {
+  if (updateFeedMode === 'unreachable') return { status: 503, json: { message: 'Service Unavailable' } }
+  const release = (version: string) => ({
+    tag_name: `v${version}`,
+    html_url: `https://github.com/yossironnen/BoogieBox/releases/tag/v${version}`,
+    draft: false,
+    prerelease: true,
+    published_at: '2026-11-01T00:00:00Z',
+  })
+  return ok(updateFeedMode === 'newer' ? [release(MOCK_NEWER_RELEASE.version), release(current)] : [release(current)])
 }
 
 export type LoggedRequest = { method: string; url: string; body: string }
@@ -79,7 +105,19 @@ function musicbrainz(path: string, query: URLSearchParams): Answer {
         }],
       })
     }
+    // The album About's search for an untagged album: by title and the artist's MusicBrainz id.
+    if (/night signals/i.test(q) && q.includes(`arid:${MOCK.auroraMbid}`)) {
+      return ok({
+        'release-groups': [{
+          id: MOCK.nightSignalsReleaseGroup, title: 'Night Signals', score: 100, 'primary-type': 'Album',
+          'first-release-date': '2023-05-01', 'artist-credit': [{ name: 'Aurora Static' }],
+        }],
+      })
+    }
     return ok({ 'release-groups': [] })
+  }
+  if (path === `/release-group/${MOCK.nightSignalsReleaseGroup}` && inc === 'url-rels') {
+    return ok({ relations: [{ type: 'wikipedia', url: { resource: 'https://en.wikipedia.org/wiki/Night_Signals' } }] })
   }
   if (path === '/recording/') return ok({ recordings: [] })
   if (path === `/artist/${MOCK.auroraMbid}` && inc === 'url-rels') {
@@ -175,11 +213,15 @@ function answer(method: string, url: URL, body: string, headers: http.IncomingHt
       if (path === '/api/rest_v1/page/summary/Neon_Tides') {
         return ok({ type: 'standard', extract: MOCK.neonTidesText, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Neon_Tides' } } })
       }
+      if (path === '/api/rest_v1/page/summary/Night_Signals') {
+        return ok({ type: 'standard', extract: MOCK.nightSignalsText, content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Night_Signals' } } })
+      }
       return NOT_FOUND
     case 'tadb': return theaudiodb(path, query)
     case 'dz': return deezer(path, query)
     case 'librefm': return librefm(body)
     case MOCK.ownServerPath.slice(1): return ownServer(method, path, headers)
+    case 'gh': return path === '/releases' ? releasesFeed(appVersion()) : NOT_FOUND
     default: return NOT_FOUND
   }
 }
@@ -193,6 +235,12 @@ export async function startProviderMock(): Promise<http.Server> {
       const body = Buffer.concat(chunks).toString('utf8')
       const url = new URL(req.url ?? '/', PROVIDER_URL)
       const method = req.method ?? 'GET'
+      if (url.pathname === '/__update-feed' && method === 'PUT') {
+        updateFeedMode = body as UpdateFeedMode
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ mode: updateFeedMode }))
+        return
+      }
       if (url.pathname === '/__requests') {
         if (method === 'DELETE') log.length = 0
         res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -224,6 +272,11 @@ export async function stopProviderMock(server: http.Server | undefined): Promise
 export async function providerRequests(): Promise<LoggedRequest[]> {
   const res = await fetch(`${PROVIDER_URL}/__requests`)
   return (await res.json()) as LoggedRequest[]
+}
+
+/** For specs: switches what the mock GitHub releases feed answers (`current` until changed). */
+export async function setUpdateFeed(mode: UpdateFeedMode): Promise<void> {
+  await fetch(`${PROVIDER_URL}/__update-feed`, { method: 'PUT', body: mode })
 }
 
 export async function clearProviderRequests(): Promise<void> {
