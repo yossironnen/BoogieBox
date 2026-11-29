@@ -3,7 +3,7 @@ members = [".", "crates/boogiebox-audio"]
 
 [package]
 name = "boogiebox-desktop"
-version = "0.9.132"
+version = "0.9.133"
 edition = "2021"
 
 [lib]
@@ -57,5 +57,12 @@ codegen-units = 1
 lto = true
 strip = true
 
+# Debug/test builds: optimize the audio path (engine, symphonia decode, rubato resample) so the engine
+# tests' paced fake device (2x real time) isn't starved into underruns. The app shell stays unoptimized.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.boogiebox-audio]
+opt-level = 2
 
 

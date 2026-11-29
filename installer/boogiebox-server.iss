@@ -77,6 +77,9 @@ Source: "{#ReleaseDir}\resources\*"; DestDir: "{app}\resources"; Flags: ignoreve
 Type: filesandordirs; Name: "{app}\client\build"
 ; Clean up Node.js runtime artifacts left by older Node SEA installs.
 Type: filesandordirs; Name: "{app}\node_modules"
+; Inno never removes a shortcut an earlier install created, so an upgrade that switches to the service (or turns
+; off "Start at sign-in") would keep starting the tray server at sign-in next to it.
+Type: files; Name: "{commonstartup}\BoogieBox Server.lnk"; Tasks: serviceinstall or not startatlogin
 
 [UninstallDelete]
 ; BoogieMix deep analysis (2-5 GB): the environment from Settings, the model cache, and the environment older
@@ -84,6 +87,9 @@ Type: filesandordirs; Name: "{app}\node_modules"
 Type: filesandordirs; Name: "{commonappdata}\BoogieBox\boogiemix"
 Type: filesandordirs; Name: "{commonappdata}\BoogieBox\model-cache"
 Type: filesandordirs; Name: "{app}\resources\Services\boogiemix\python\.venv"
+; The service setup creates {app}\logs outside [Dirs]; remove it (and the install folder) once empty.
+Type: dirifempty; Name: "{app}\logs"
+Type: dirifempty; Name: "{app}"
 
 [Icons]
 ; boogiebox.exe runs the server without a console window and shows a notification-area icon.
@@ -103,6 +109,7 @@ var
   ExistingServiceAccountPage: TInputQueryWizardPage;
   TrayWasRunning: Boolean;
   ServiceStoppedForUpgrade: Boolean;
+  ServiceSetupFailed: Boolean;
 
 function CoCreateGuid(var Guid: TGUID): Integer;
 external 'CoCreateGuid@ole32.dll stdcall';
@@ -128,8 +135,10 @@ function RunPowerShellScript(ScriptPath: String): Boolean;
 var
   ResultCode: Integer;
 begin
+  // {sysnative}, not {sys}: Setup is a 32-bit process and Exec follows WOW64 redirection, so {sys} starts the
+  // 32-bit PowerShell, which has no LocalAccounts cmdlets (Get-LocalUser) and breaks the service account helper.
   Result := Exec(
-    ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
     '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '"',
     '',
     SW_HIDE,
@@ -221,6 +230,52 @@ begin
     'foreach ($path in $paths) { Add-Diagnostic (''Grant folder access started: '' + $path); New-Item -ItemType Directory -Force -Path $path | Out-Null; Invoke-LoggedNative (''Grant folder access '' + $path) { & $env:SystemRoot\System32\icacls.exe $path ''/grant'' $serviceSidGrant } }; ';
 end;
 
+// The local service account also needs the library data folder chosen at first-run setup (dbFolder in
+// boogiebox-config.json), or the service comes up asking for setup. Local paths only: UNC shares need an
+// account the NAS knows, which is what the existing-account option is for.
+function GrantDataFolderBySid(ServiceSidExpression: String): String;
+begin
+  Result :=
+    '$configPath = "' + ExpandConstant('{commonappdata}\BoogieBox\boogiebox-config.json') + '"; ' +
+    '$dbFolder = $null; ' +
+    'if (Test-Path -LiteralPath $configPath) { try { $dbFolder = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).dbFolder } catch { Add-Diagnostic ("Could not read " + $configPath + ": " + $_.Exception.Message) } }; ' +
+    'if (-not $dbFolder) { Add-Diagnostic "No data folder configured yet." } ' +
+    'elseif ($dbFolder.StartsWith("\\")) { Add-Diagnostic ("Data folder is a network share, not granted: " + $dbFolder) } ' +
+    'elseif (-not (Test-Path -LiteralPath $dbFolder -PathType Container)) { Add-Diagnostic ("Data folder not found, not granted: " + $dbFolder) } ' +
+    'else { $dataGrant = "*" + ' + ServiceSidExpression + ' + ":(OI)(CI)M"; Invoke-LoggedNative ("Grant data folder access " + $dbFolder) { & $env:SystemRoot\System32\icacls.exe $dbFolder "/grant" $dataGrant } }; ';
+end;
+
+// Uninstall: removes the local .\BoogieBoxService account (and its profile) only when the installer created it,
+// recognised by the description CreateOrUpdateServiceAccount sets. An existing account the user chose is kept.
+function RemoveInstallerServiceAccount(): Boolean;
+begin
+  Result := RunServiceAccessHelper(
+    '$user = Get-LocalUser -Name "BoogieBoxService" -ErrorAction SilentlyContinue; ' +
+    'if ($null -eq $user) { Add-Diagnostic "No BoogieBoxService account to remove." } ' +
+    'elseif ($user.Description -ne "BoogieBox media server service account") { Add-Diagnostic "BoogieBoxService was not created by BoogieBox; kept." } ' +
+    'else { ' +
+      '$accountSid = $user.SID.Value; ' +
+      // Windows often keeps a service account's profile hive loaded after the service is gone (sharing
+      // violation) until the next restart. Retry briefly, then leave a one-time SYSTEM startup task that removes
+      // the profile and deletes itself. The account is removed either way.
+      '$profileRemoved = $false; ' +
+      'for ($try = 1; ($try -le 5) -and (-not $profileRemoved); $try++) { ' +
+        'try { Get-CimInstance -ClassName Win32_UserProfile | Where-Object { $_.SID -eq $accountSid } | Remove-CimInstance -ErrorAction Stop; $profileRemoved = $true } ' +
+        'catch { if ($try -eq 5) { Add-Diagnostic ("BoogieBoxService profile still in use: " + $_.Exception.Message) } else { Start-Sleep -Seconds 2 } } ' +
+      '}; ' +
+      'if (-not $profileRemoved) { ' +
+        '$cleanupTask = "BoogieBox profile cleanup " + $accountSid; ' +
+        '$cleanup = "Get-CimInstance -ClassName Win32_UserProfile | Where-Object { `$_.SID -eq ''" + $accountSid + "'' } | Remove-CimInstance; Unregister-ScheduledTask -TaskName ''" + $cleanupTask + "'' -Confirm:`$false"; ' +
+        '$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanup)); ' +
+        '$action = New-ScheduledTaskAction -Execute ($env:SystemRoot + "\System32\WindowsPowerShell\v1.0\powershell.exe") -Argument ("-NoProfile -NonInteractive -EncodedCommand " + $encoded); ' +
+        'Register-ScheduledTask -TaskName $cleanupTask -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -User "SYSTEM" -RunLevel Highest -Force | Out-Null; ' +
+        'Add-Diagnostic ("BoogieBoxService profile is removed at the next restart (task " + $cleanupTask + ").") ' +
+      '}; ' +
+      'Remove-LocalUser -SID $accountSid; ' +
+      'Add-Diagnostic ("BoogieBoxService account removed; profile removed now: " + $profileRemoved) ' +
+    '}; ');
+end;
+
 function CreateOrUpdateServiceAccount(Password: String): Boolean;
 var
   ScriptBody: String;
@@ -236,7 +291,8 @@ begin
     'Add-Diagnostic ''Enable local user started.''; Enable-LocalUser -Name ''BoogieBoxService''; Add-Diagnostic ''Enable local user completed.''; ' +
     '$serviceUser = Get-LocalUser -Name ''BoogieBoxService''; Add-Diagnostic (''BoogieBoxService SID resolved: '' + $serviceUser.SID.Value); ' +
     'Add-Diagnostic ''ADSI metadata update started.''; try { $user = [ADSI](''WinNT://'' + $env:COMPUTERNAME + ''/BoogieBoxService,user''); $user.Put(''Description'', ''BoogieBox media server service account''); $user.Put(''UserFlags'', ([int]$user.Get(''UserFlags'') -bor 0x10000 -bor 0x40) -band (-bnot 0x2)); $user.SetInfo(); Add-Diagnostic ''ADSI metadata update completed.'' } catch { Add-Diagnostic (''ADSI metadata update warning: '' + $_.Exception.Message) }; ' +
-    GrantServiceFoldersBySid('$serviceUser.SID.Value');
+    GrantServiceFoldersBySid('$serviceUser.SID.Value') +
+    GrantDataFolderBySid('$serviceUser.SID.Value');
   Result := RunServiceAccessHelper(ScriptBody);
 end;
 
@@ -258,6 +314,33 @@ begin
   Result := RunServiceAccessHelper(ScriptBody);
 end;
 
+// Grants $serviceAccount "Log on as a service" (SeServiceLogonRight). Win32_Service.Change sets the logon but,
+// unlike services.msc, doesn't grant the right, so the service would fail to start with a logon failure (7041).
+// secedit merges the account into the existing holders; nothing else in the user rights changes.
+function GrantServiceLogonRight(): String;
+begin
+  Result :=
+    '$rightsAccount = if ($serviceAccount.StartsWith(".\")) { $env:COMPUTERNAME + $serviceAccount.Substring(1) } else { $serviceAccount }; ' +
+    '$serviceSid = ([System.Security.Principal.NTAccount] $rightsAccount).Translate([System.Security.Principal.SecurityIdentifier]).Value; ' +
+    '$rightsDir = Join-Path $env:TEMP ("boogiebox-rights-" + [guid]::NewGuid().ToString("N")); ' +
+    'New-Item -ItemType Directory -Path $rightsDir | Out-Null; ' +
+    'try { ' +
+      '$exported = Join-Path $rightsDir "export.inf"; ' +
+      'Invoke-LoggedNative "Export user rights" { secedit.exe /export /cfg $exported /areas USER_RIGHTS /quiet }; ' +
+      '$current = @(Get-Content -LiteralPath $exported | Where-Object { $_ -match "^SeServiceLogonRight\s*=" }); ' +
+      '$holders = if ($current.Count -gt 0) { ($current[0] -split "=", 2)[1].Trim() } else { "" }; ' +
+      'if (@($holders -split "," | ForEach-Object { $_.Trim() }) -contains ("*" + $serviceSid)) { Add-Diagnostic "Log on as a service already granted." } ' +
+      'else { ' +
+        '$holders = if ($holders) { $holders + ",*" + $serviceSid } else { "*" + $serviceSid }; ' +
+        '$grantInf = Join-Path $rightsDir "grant.inf"; ' +
+        'Set-Content -LiteralPath $grantInf -Encoding Unicode -Value @("[Unicode]", "Unicode=yes", "[Version]", "signature=`"`$CHICAGO`$`"", "Revision=1", "[Privilege Rights]", ("SeServiceLogonRight = " + $holders)); ' +
+        '$grantDb = Join-Path $rightsDir "grant.sdb"; ' +
+        'Invoke-LoggedNative "Grant Log on as a service" { secedit.exe /configure /db $grantDb /cfg $grantInf /areas USER_RIGHTS /quiet }; ' +
+        'Add-Diagnostic "Log on as a service granted." ' +
+      '} ' +
+    '} finally { Remove-Item -LiteralPath $rightsDir -Recurse -Force -ErrorAction SilentlyContinue }; ';
+end;
+
 function ConfigureServiceLogon(UserName: String; Password: String): Boolean;
 var
   ScriptBody: String;
@@ -269,6 +352,7 @@ begin
   ScriptBody :=
     '$serviceAccount = ''' + EscapedUserName + '''; ' +
     '$password = ''' + EscapedPassword + '''; ' +
+    GrantServiceLogonRight() +
     'Add-Diagnostic (''Configure service logon started: '' + $serviceAccount); ' +
     '$service = Get-CimInstance -ClassName Win32_Service -Filter ''Name = "BoogieBoxServer"'' -ErrorAction Stop; ' +
     '$result = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ StartName = $serviceAccount; StartPassword = $password }; ' +
@@ -425,44 +509,66 @@ begin
   RunFirewallCommand('advfirewall firewall delete rule name="BoogieBox Server (LAN discovery)" program="' + AppExe + '"');
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure SetUpService();
 var
   ServicePassword: String;
   ServiceUserName: String;
+begin
+  if ServiceAccountModePage.SelectedValueIndex = 0 then
+  begin
+    ServiceUserName := '.\BoogieBoxService';
+    ServicePassword := GenerateServicePassword();
+    if not CreateOrUpdateServiceAccount(ServicePassword) then
+      RaiseException('Could not create or update .\BoogieBoxService. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
+  end
+  else if WizardSilent and (ExistingServiceAccountPage.Values[1] = '') then
+  begin
+    // Silent upgrade of a service on an existing account: there is no password to register it again,
+    // so keep the configured logon and only start the service.
+    if not RunServiceCommand('start') then
+      RaiseException('Could not start the BoogieBox Windows service.');
+    exit;
+  end
+  else
+  begin
+    ServiceUserName := ExistingServiceAccountPage.Values[0];
+    ServicePassword := ExistingServiceAccountPage.Values[1];
+    if not GrantExistingServiceAccountAccess(ServiceUserName) then
+      RaiseException('Could not grant the existing service account BoogieBox folder access. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
+  end;
+  if not InstallBoogieBoxService(ServiceUserName, ServicePassword) then
+    RaiseException('Could not install the BoogieBox Windows service.');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     RefreshFirewallRule();
     if WizardIsTaskSelected('serviceinstall') then
     begin
-      if ServiceAccountModePage.SelectedValueIndex = 0 then
-      begin
-        ServiceUserName := '.\BoogieBoxService';
-        ServicePassword := GenerateServicePassword();
-        if not CreateOrUpdateServiceAccount(ServicePassword) then
-          RaiseException('Could not create or update .\BoogieBoxService. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
-      end
-      else if WizardSilent and (ExistingServiceAccountPage.Values[1] = '') then
-      begin
-        // Silent upgrade of a service on an existing account: there is no password to register it again,
-        // so keep the configured logon and only start the service.
-        if not RunServiceCommand('start') then
-          RaiseException('Could not start the BoogieBox Windows service.');
-        exit;
-      end
-      else
-      begin
-        ServiceUserName := ExistingServiceAccountPage.Values[0];
-        ServicePassword := ExistingServiceAccountPage.Values[1];
-        if not GrantExistingServiceAccountAccess(ServiceUserName) then
-          RaiseException('Could not grant the existing service account BoogieBox folder access. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
+      try
+        SetUpService();
+      except
+        // Files are already in place, so Setup still finishes, but a silent run (Store, scripted) must not
+        // report success: GetCustomSetupExitCode turns this into a non-zero exit code.
+        ServiceSetupFailed := True;
+        Log('Service setup failed: ' + GetExceptionMessage);
+        SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
       end;
-      if not InstallBoogieBoxService(ServiceUserName, ServicePassword) then
-        RaiseException('Could not install the BoogieBox Windows service.');
     end
     else if ServiceStoppedForUpgrade then
       RunServiceCommand('start');
   end;
+end;
+
+// Exit code when the files installed but the Windows service could not be set up (0-8 are Inno's own).
+function GetCustomSetupExitCode(): Integer;
+begin
+  if ServiceSetupFailed then
+    Result := 10
+  else
+    Result := 0;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -471,6 +577,8 @@ begin
   begin
     StopTrayLauncher();
     RemoveBoogieBoxService();
+    if not RemoveInstallerServiceAccount() then
+      Log('Could not remove the BoogieBoxService account. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
     RemoveFirewallRule();
   end;
 end;
