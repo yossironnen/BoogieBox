@@ -15,6 +15,9 @@
 #endif
 
 [Setup]
+; Fixed id (uninstall key "BoogieBox Server_is1"). It equals the AppName fallback every earlier installer
+; used, so upgrades over GitHub and Microsoft Store installs keep matching. Never change it.
+AppId=BoogieBox Server
 AppName=BoogieBox Server
 AppVersion={#AppVersion}
 AppPublisher=BoogieBox
@@ -91,11 +94,15 @@ Name: "{commonstartup}\BoogieBox Server"; Filename: "{app}\boogiebox.exe"; Worki
 
 [Run]
 Filename: "{app}\boogiebox.exe"; Description: "Start BoogieBox Server now"; Flags: nowait postinstall skipifsilent runasoriginaluser; WorkingDir: "{app}"; Tasks: not serviceinstall
+; A silent upgrade (Microsoft Store update, /VERYSILENT) restarts the tray server it stopped.
+Filename: "{app}\boogiebox.exe"; Flags: nowait runasoriginaluser; WorkingDir: "{app}"; Check: RestartTrayAfterSilentInstall
 
 [Code]
 var
   ServiceAccountModePage: TInputOptionWizardPage;
   ExistingServiceAccountPage: TInputQueryWizardPage;
+  TrayWasRunning: Boolean;
+  ServiceStoppedForUpgrade: Boolean;
 
 function CoCreateGuid(var Guid: TGUID): Integer;
 external 'CoCreateGuid@ole32.dll stdcall';
@@ -296,13 +303,39 @@ begin
     Exec(ExpandConstant('{app}\boogiebox.exe'), '--exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+// The service locks boogiebox-server.exe, so an upgrade stops it before copying and starts it again after.
+procedure StopServiceForUpgrade();
+begin
+  ServiceStoppedForUpgrade := False;
+  if FileExists(ExpandConstant('{app}\boogiebox-service.exe')) then
+    ServiceStoppedForUpgrade := RunServiceCommand('stop');
+  Log('Service stopped for upgrade: ' + IntToStr(Ord(ServiceStoppedForUpgrade)) + '.');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  TrayWasRunning := FindWindowByClassName('BoogieBoxTrayWindow') <> 0;
   StopTrayLauncher();
+  StopServiceForUpgrade();
   Result := '';
 end;
 
+function RestartTrayAfterSilentInstall(): Boolean;
+begin
+  Result := WizardSilent and TrayWasRunning and not WizardIsTaskSelected('serviceinstall');
+end;
+
+// The account the installed service runs as ('' when there is no service). Upgrades start from it, so a
+// silent upgrade never swaps an existing account for the local .\BoogieBoxService one.
+function InstalledServiceAccount(): String;
+begin
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\BoogieBoxServer', 'ObjectName', Result) then
+    Result := '';
+end;
+
 procedure InitializeWizard();
+var
+  ServiceAccount: String;
 begin
   ServiceAccountModePage := CreateInputOptionPage(
     wpSelectTasks,
@@ -314,7 +347,11 @@ begin
   );
   ServiceAccountModePage.Add('Create or update local .\BoogieBoxService with an installer-generated password');
   ServiceAccountModePage.Add('Use an existing Windows account for UNC library access');
-  ServiceAccountModePage.SelectedValueIndex := 0;
+  ServiceAccount := InstalledServiceAccount();
+  if (ServiceAccount = '') or (CompareText(ServiceAccount, '.\BoogieBoxService') = 0) then
+    ServiceAccountModePage.SelectedValueIndex := 0
+  else
+    ServiceAccountModePage.SelectedValueIndex := 1;
 
   ExistingServiceAccountPage := CreateInputQueryPage(
     ServiceAccountModePage.ID,
@@ -325,6 +362,8 @@ begin
   ExistingServiceAccountPage.Add('Account:', False);
   ExistingServiceAccountPage.Add('Password:', True);
   ExistingServiceAccountPage.Add('Confirm password:', True);
+  if ServiceAccountModePage.SelectedValueIndex = 1 then
+    ExistingServiceAccountPage.Values[0] := ServiceAccount;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -403,6 +442,14 @@ begin
         if not CreateOrUpdateServiceAccount(ServicePassword) then
           RaiseException('Could not create or update .\BoogieBoxService. See ' + ExpandConstant('{commonappdata}\BoogieBox\installer-service.log') + '.');
       end
+      else if WizardSilent and (ExistingServiceAccountPage.Values[1] = '') then
+      begin
+        // Silent upgrade of a service on an existing account: there is no password to register it again,
+        // so keep the configured logon and only start the service.
+        if not RunServiceCommand('start') then
+          RaiseException('Could not start the BoogieBox Windows service.');
+        exit;
+      end
       else
       begin
         ServiceUserName := ExistingServiceAccountPage.Values[0];
@@ -412,7 +459,9 @@ begin
       end;
       if not InstallBoogieBoxService(ServiceUserName, ServicePassword) then
         RaiseException('Could not install the BoogieBox Windows service.');
-    end;
+    end
+    else if ServiceStoppedForUpgrade then
+      RunServiceCommand('start');
   end;
 end;
 
