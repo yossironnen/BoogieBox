@@ -7,6 +7,7 @@ import type { TrackLoudness } from './audio/loudness';
 import type { ParametricEqBand } from './audio/eq';
 import type {
   BackupHealth,
+  UpdateStatus,
   LoudnessStatus,
   LogLevel,
   LogLinesPage,
@@ -680,6 +681,10 @@ export const api = {
     setupInspect: (path: string) => post<BackupSummary>('/system/backups/inspect', { path }),
     setupRestore: (backupPath: string, dbFolder: string, remaps: PathRemap[]) =>
       post<{ ok: boolean }>('/system/setup-restore', { backupPath, dbFolder, remaps }),
+  },
+  updates: {
+    status: () => get<UpdateStatus>('/admin/updates'),
+    check: () => post<UpdateStatus>('/admin/updates/check'),
   },
   systemSelectFolder: (initialDir?: string) => post<{ folder: string | null }>('/system/select-folder', { initialDir }),
   systemSetup: (dbFolder: string) => post<{ ok: boolean }>('/system/setup', { dbFolder }),

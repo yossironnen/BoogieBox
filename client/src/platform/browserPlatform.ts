@@ -39,4 +39,8 @@ export const browserPlatform: Platform = {
     }
     return null;
   },
+
+  async appVersion(): Promise<string | null> {
+    return null;
+  },
 };

@@ -64,4 +64,8 @@ export const desktopPlatform: Platform = {
   async selectFolder(initialDir?: string): Promise<string | null> {
     return invoke<string | null>('select_folder', { initialDir });
   },
+
+  async appVersion(): Promise<string | null> {
+    return invoke<string>('plugin:app|version');
+  },
 };

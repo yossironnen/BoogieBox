@@ -78,7 +78,9 @@ pub fn start(app: &AppHandle, state: &AudioState) {
 }
 
 /// Commands the server's page may call (everything else stays with the bundled connection screen).
-const PAGE_PERMISSIONS: [&str; 8] = [
+const PAGE_PERMISSIONS: [&str; 9] = [
+    // The app's own version, for the update notice.
+    "core:app:allow-version",
     "allow-audio-command",
     "allow-audio-devices",
     "allow-audio-settings",

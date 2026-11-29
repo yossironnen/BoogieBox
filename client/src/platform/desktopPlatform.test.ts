@@ -15,7 +15,8 @@ describe('desktopPlatform', () => {
       .mockResolvedValueOnce({ serverUrl: 'http://server' })
       .mockResolvedValueOnce({ ok: true })
       .mockResolvedValueOnce({ servers: [] })
-      .mockResolvedValueOnce('C:\\Music');
+      .mockResolvedValueOnce('C:\\Music')
+      .mockResolvedValueOnce('0.9.131');
     window.__TAURI__ = {
       core: { invoke },
       event: { listen: vi.fn() },
@@ -25,11 +26,13 @@ describe('desktopPlatform', () => {
     await expect(desktopPlatform.probeServer()).resolves.toEqual({ ok: true });
     await expect(desktopPlatform.discoverServers()).resolves.toEqual({ servers: [] });
     await expect(desktopPlatform.selectFolder('C:\\')).resolves.toBe('C:\\Music');
+    await expect(desktopPlatform.appVersion()).resolves.toBe('0.9.131');
     expect(invoke.mock.calls).toEqual([
       ['get_config', undefined],
       ['probe_server', { url: undefined }],
       ['discover_servers', undefined],
       ['select_folder', { initialDir: 'C:\\' }],
+      ['plugin:app|version', undefined],
     ]);
     expect(desktopPlatform.isDesktop).toBe(true);
   });

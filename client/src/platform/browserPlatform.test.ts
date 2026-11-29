@@ -13,6 +13,7 @@ describe('browserPlatform', () => {
     await expect(browserPlatform.getConfig()).resolves.toBeNull();
     await expect(browserPlatform.probeServer('http://server')).resolves.toBeNull();
     await expect(browserPlatform.discoverServers()).resolves.toBeNull();
+    await expect(browserPlatform.appVersion()).resolves.toBeNull();
   });
 
   it('selects through the authenticated endpoint and normalizes empty choices', async () => {

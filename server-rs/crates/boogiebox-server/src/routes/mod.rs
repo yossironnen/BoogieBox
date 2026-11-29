@@ -23,3 +23,4 @@ pub mod remote_session_routes;
 pub mod scrobble_routes;
 pub mod settings_routes;
 pub mod subsonic_routes;
+pub mod update_routes;

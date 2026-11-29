@@ -165,6 +165,25 @@ Then keep these version fields aligned:
 
 Docs-only changes do not require a version bump.
 
+## Publishing A Release
+
+Build first (`build-server-rust.bat`, `build-desktop.bat`; copy the Linux `tar.gz` into `Releases\` from the
+Linux build), write `wip/WHATS-NEW-<version>.md`, commit and push, then:
+
+```bat
+publish-release.bat 0.9.132 --dry-run
+publish-release.bat 0.9.132
+```
+
+It checks that every version file matches and the notes exist, that HEAD is pushed and the tag is new, that
+the installers are in `Releases\`, and their signatures (a warning while code signing is paused;
+`--require-signed` makes it fatal). It writes `Releases\v<version>\SHA256SUMS.txt`, asks, uploads everything
+as a draft pre-release, publishes it only after every upload succeeded, checks every download link and
+prints the two installer URLs for Partner Center. Other options: `--yes`, `--no-linux`, `--allow-dirty`,
+`--no-store`. On Linux: `node scripts/publish-release.mjs <version>`.
+
+Never delete a release whose installer a Store listing still points to.
+
 ## Database
 
 BoogieBox creates and migrates SQLite during first-run setup. The database lives in the user-selected data folder. Packaged server installs store the database-folder locator at `%PROGRAMDATA%\BoogieBox\boogiebox-config.json`; development runs use the repo-root `boogiebox-config.json`.

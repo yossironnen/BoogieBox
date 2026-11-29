@@ -16,6 +16,8 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     schedules: { list: vi.fn(), upsert: vi.fn(), remove: vi.fn() },
     admin: { logs: { list: vi.fn(), lines: vi.fn(), followUrl: vi.fn(), downloadUrl: vi.fn() }, queues: vi.fn(), providerUsage: vi.fn(), cancelScanJob: vi.fn(), cancelPostScanJob: vi.fn(), failPostScanJob: vi.fn(), retryPostScanJob: vi.fn(), enqueuePostScanJob: vi.fn() },
     settings: { get: vi.fn(), update: vi.fn() },
+    // Plain functions: they survive the per-test mock resets.
+    updates: { status: () => Promise.resolve({ enabled: true, currentVersion: '0.0.0', latest: null, updateAvailable: false, checkedAt: null }), check: () => Promise.reject(new Error('not in this test')) },
     crossfade: { config: vi.fn() },
     waveforms: { status: vi.fn(), runMap: vi.fn() },
     integrations: {

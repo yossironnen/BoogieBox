@@ -32,6 +32,7 @@ import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ScrobblingPanel, { AccountRow, ScrobbleIcon, useScrobbleAccounts } from './ScrobblingPanel';
 import { plausibleListenBrainzToken } from '../scrobbling';
 import { InlineStatus, ToggleRow } from './settingsControls';
+import UpdateCheckCard from './UpdateCheckCard';
 import { ServerLevellingCard, VolumeLevellingCard } from './LoudnessSettings';
 import PureModeNote from '../native/PureModeNote';
 import { announceCrossfadeSaved } from '../crossfadeEvents';
@@ -3300,6 +3301,7 @@ export default function SettingsPage({
               />
             </a>
           </div>
+          {isAdmin && <UpdateCheckCard />}
         </div>
       )}
 

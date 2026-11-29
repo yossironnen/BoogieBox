@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom';
 import type { AuthUser, BackupHealth, BoogieMixDeepAnalysisStatus, Library, ScanJob, Stats } from '../types';
 import { activeCount, type ActivitySnapshot } from '../activity/activityTypes';
 import { ActivityIcon, DownloadIcon, MixJobIcon, PlayIcon } from './activityIcons';
+import type { UpdateNotice } from '../updates/updateNotice';
 
 interface Props {
   currentUser: AuthUser;
@@ -28,6 +29,8 @@ interface Props {
   backupHealth?: BackupHealth | null;
   /** Opens Settings › Advanced › Backup. */
   onOpenBackup?: () => void;
+  /** Admins only: a newer BoogieBox release; links to its GitHub release page. */
+  updateNotice?: UpdateNotice | null;
 }
 
 /** The sidebar backup warning's title and detail, or null while backups are on time. */
@@ -51,6 +54,14 @@ export function describeBackupWarning(health: BackupHealth | null | undefined, n
     };
   }
   return null;
+}
+
+function UpdateAvailableIcon() {
+  return (
+    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="var(--accent)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }}>
+      <circle cx="12" cy="12" r="9" /><path d="M12 16V8" /><path d="m8 12 4-4 4 4" />
+    </svg>
+  );
 }
 
 function BackupWarningIcon({ tone }: { tone: 'danger' | 'warning' }) {
@@ -396,6 +407,7 @@ export default function SidebarStatusPanel({
   onOpenActivity,
   backupHealth = null,
   onOpenBackup,
+  updateNotice = null,
 }: Props) {
   const backupWarning = describeBackupWarning(backupHealth);
   const activityCount = activeCount(activity?.totals);
@@ -452,6 +464,32 @@ export default function SidebarStatusPanel({
             </span>
           )}
         </button>
+      )}
+      {updateNotice && (
+        <a
+          href={updateNotice.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="sidebar-update-notice"
+          title={collapsed ? `${updateNotice.title}. ${updateNotice.detail}` : undefined}
+          aria-label={collapsed ? updateNotice.title : undefined}
+          style={{
+            ...styles.backupWarning,
+            borderColor: 'var(--accent)',
+            background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
+            textDecoration: 'none',
+            boxSizing: 'border-box',
+            ...(collapsed ? styles.backupWarningCollapsed : {}),
+          }}
+        >
+          <UpdateAvailableIcon />
+          {!collapsed && (
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>{updateNotice.title}</span>
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.45 }}>{updateNotice.detail}</span>
+            </span>
+          )}
+        </a>
       )}
       {!collapsed && <LibraryStatsLine stats={stats} />}
       <div

@@ -1059,6 +1059,24 @@ export interface BackupHealth {
   lastFailure: BackupFailure | null;
 }
 
+/** The newest BoogieBox release the server's daily GitHub check found. */
+export interface LatestRelease {
+  version: string;
+  /** GitHub release page (What's New notes). */
+  url: string;
+  publishedAt: string | null;
+}
+
+/** `GET /api/admin/updates`. */
+export interface UpdateStatus {
+  enabled: boolean;
+  currentVersion: string;
+  latest: LatestRelease | null;
+  updateAvailable: boolean;
+  /** Unix seconds of the last check attempt. */
+  checkedAt: number | null;
+}
+
 export interface PathRemap {
   from: string;
   to: string;

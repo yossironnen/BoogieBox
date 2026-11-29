@@ -73,6 +73,7 @@ pub mod tag_bag;
 pub mod tag_taxonomy;
 #[cfg(test)]
 pub mod test_support;
+pub mod update_check;
 pub mod upnp;
 pub mod waveform_map;
 
@@ -537,6 +538,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
         db_pool.clone(),
         cancel.clone(),
     );
+    update_check::start_update_check_scheduler(db_pool.clone(), cancel.clone());
     remote::start_in_background(s.remote.clone(), db_pool.clone(), cancel);
     tokio::spawn(dlna::start_dlna_if_enabled(s.dlna_manager.clone(), db_pool));
 }
@@ -652,6 +654,7 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         ))
         .merge(routes::dlna_routes::dlna_router(shared_state.clone()))
         .merge(routes::native_routes::native_router(shared_state.clone()))
+        .merge(routes::update_routes::update_router(shared_state.clone()))
         .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(cors_layer)
         // `/rest` brings its own body limit and non-credentialed CORS, so it is merged after the API layers.

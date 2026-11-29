@@ -73,6 +73,8 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     // Artist Radio metadata
     "radioTrackTagSync",
     "radioKeylessProviders",
+    // Update notice (update_check.rs)
+    "updateCheckEnabled",
     // Debug
     "scanDebugLoggingEnabled",
     "deepmixDebugLoggingEnabled",
@@ -219,6 +221,7 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
         | "bpmSpotifyFallbackEnabled"
         | "radioKeylessProviders"
         | "scanDebugLoggingEnabled"
+        | "updateCheckEnabled"
         | "deepmixDebugLoggingEnabled"
         | "replayGainEnabled"
         | "loudnessAnalysisEnabled"
@@ -482,6 +485,19 @@ mod tests {
         let mut map = HashMap::new();
         map.insert("dlnaEnabled".into(), "true".into());
         assert!(normalize_settings_payload(&map).is_ok());
+    }
+
+    #[test]
+    fn update_check_switch_takes_true_or_false_and_its_cache_keys_are_not_writable() {
+        let check = |key: &str, value: &str| {
+            let mut map = HashMap::new();
+            map.insert(key.to_string(), value.to_string());
+            normalize_settings_payload(&map)
+        };
+        assert!(check("updateCheckEnabled", "false").is_ok());
+        assert!(check("updateCheckEnabled", "off").is_err());
+        assert!(check("updateCheckLatest", "{}").is_err());
+        assert!(check("updateCheckLastRun", "0").is_err());
     }
 
     #[test]

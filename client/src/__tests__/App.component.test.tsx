@@ -19,6 +19,9 @@ const { apiMock, getStreamDirectMock, openContextMenuMock, kebabPropsMock } = vi
     backups: {
       health: () => Promise.resolve({ state: 'ok', schedule: 'weekly', lastBackupAt: null, lastFailure: null }),
     },
+    updates: {
+      status: () => Promise.resolve({ enabled: true, currentVersion: '0.0.0', latest: null, updateAvailable: false, checkedAt: null }),
+    },
     activity: {
       // Plain functions: they survive the per-test mock resets.
       snapshot: () => Promise.resolve({

@@ -5,7 +5,8 @@
   "scripts": {
     "install:all": "npm install && cd client && npm install && cd ..\\desktop && npm install",
     "build": "npm run lint && npm run security:semgrep && cd client && npx vite build",
-    "test": "npm --prefix client test && npm run server-rs:test",
+    "test": "npm --prefix client test && npm run test:scripts && npm run server-rs:test",
+    "test:scripts": "node --test \"scripts/*.test.mjs\"",
     "typecheck": "npm --prefix client run typecheck && npm run server-rs:check",
     "lint:eslint": "npx eslint client/src scripts e2e",
     "lint": "npm run typecheck && npm run lint:eslint && npm run server-rs:fmt:check && npm run server-rs:clippy",

@@ -261,4 +261,41 @@ describe('SidebarStatusPanel', () => {
     expect(screen.queryByTestId('sidebar-status-activity')).toBeNull();
     expect(screen.getByTestId('sidebar-status-row').style.gridTemplateColumns).toBe('repeat(3, minmax(0, 1fr))');
   });
+
+  it('links an update notice to the release page', () => {
+    const url = 'https://github.com/yossironnen/BoogieBox/releases/tag/v0.9.140';
+    const { rerender } = render(
+      <SidebarStatusPanel
+        currentUser={user}
+        collapsed={false}
+        streamDirect={false}
+        ffmpegAvailable
+        transcodeQuality="high"
+        activeScanJobs={[]}
+        libraries={libraries}
+        deepAnalysisStatus={deepStatus}
+        onLogout={vi.fn()}
+        updateNotice={{ version: '0.9.140', url, title: 'BoogieBox 0.9.140 is available', detail: "Update the server. See what's new." }}
+      />,
+    );
+    const notice = screen.getByTestId('sidebar-update-notice');
+    expect(notice.getAttribute('href')).toBe(url);
+    expect(notice.getAttribute('target')).toBe('_blank');
+    expect(notice.textContent).toContain('BoogieBox 0.9.140 is available');
+    rerender(
+      <SidebarStatusPanel
+        currentUser={user}
+        collapsed={false}
+        streamDirect={false}
+        ffmpegAvailable
+        transcodeQuality="high"
+        activeScanJobs={[]}
+        libraries={libraries}
+        deepAnalysisStatus={deepStatus}
+        onLogout={vi.fn()}
+        updateNotice={null}
+      />,
+    );
+    expect(screen.queryByTestId('sidebar-update-notice')).toBeNull();
+  });
 });

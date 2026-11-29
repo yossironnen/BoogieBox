@@ -17,6 +17,8 @@ import KeyboardShortcutsDialog from './components/KeyboardShortcutsDialog';
 import RestoreScreen from './components/RestoreScreen';
 import { useRestoreOverlay } from './restoreState';
 import { useBackupHealth } from './hooks/useBackupHealth';
+import { useDesktopAppVersion, useUpdateStatus } from './hooks/useUpdateStatus';
+import { describeUpdateNotice } from './updates/updateNotice';
 import { SHORTCUT_SEEK_SECONDS, SHORTCUT_VOLUME_STEP, usePlayerShortcuts } from './hooks/usePlayerShortcuts';
 import { createScrobbleTracker } from './scrobbling';
 import { isLibraryTrackId, isLiveTrack, isRadioTrackId, radioStationTrack, type RadioStation } from './radioStations';
@@ -1618,6 +1620,9 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const restoreOverlay = useRestoreOverlay();
   const backupHealth = useBackupHealth(isAdminUser && !isMobileShell && !setupRequired && view !== 'settings');
+  const updateStatus = useUpdateStatus(isAdminUser && !isMobileShell && !setupRequired && view !== 'settings');
+  const desktopAppVersion = useDesktopAppVersion();
+  const updateNotice = describeUpdateNotice(updateStatus, desktopAppVersion);
   const focusSearch = useCallback(() => {
     const input = document.querySelector<HTMLInputElement>('[data-global-search]');
     if (input) input.focus();
@@ -1915,6 +1920,7 @@ export default function App() {
             onOpenActivity={isAdminUser ? () => openView('activity') : undefined}
             backupHealth={backupHealth}
             onOpenBackup={openBackupSettings}
+            updateNotice={updateNotice}
           />
         </aside>
 

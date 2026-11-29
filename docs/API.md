@@ -36,6 +36,18 @@ While a restore swaps the database, every `/api` and `/rest` call except `/api/s
 | `POST` | `/api/admin/backups/restore-from` | Restore a backup from another folder (`{path, remaps}`). |
 | `DELETE` | `/api/admin/backups/{name}` | Delete a backup. |
 
+## Updates (Admin)
+
+Once a day (setting `updateCheckEnabled`, on unless `"false"`) the server asks
+`api.github.com/repos/yossironnen/BoogieBox/releases` for the newest release, sending only
+`User-Agent: BoogieBox`. Pre-releases count, drafts don't. A failed check waits until the next day.
+`BOOGIEBOX_UPDATE_CHECK_URL` overrides the feed. Nothing is downloaded.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/updates` | Cached result: `{enabled, currentVersion, latest: {version, url, publishedAt} \| null, updateAvailable, checkedAt}`. |
+| `POST` | `/api/admin/updates/check` | Check now; same shape. 409 `disabled` while off, 502 `unreachable` when GitHub can't be reached. |
+
 ## Authentication
 
 | Method | Path | Purpose |

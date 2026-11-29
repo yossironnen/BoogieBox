@@ -73,6 +73,9 @@ export interface Platform {
    */
   selectFolder(initialDir?: string): Promise<string | null>;
 
+  /** The desktop app's own version; null in browsers. */
+  appVersion(): Promise<string | null>;
+
   /** The desktop app's own audio engine; absent in browsers. Check `nativeAudioAvailable()` before use. */
   readonly audio?: NativeAudioApi;
 }
