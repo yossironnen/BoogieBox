@@ -1373,11 +1373,26 @@ async fn artist_metadata_handler(
 
 #[cfg(test)]
 mod tests {
-    use crate::test_support::{json_body, new_test_app_with_pool, seed_user_session, send};
+    use crate::test_support::{json_body, seed_user_session, send};
     use crate::DbPool;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use rusqlite::params;
+
+    /// Test app with MusicBrainz lookups off. Smart playlist steering starts a background tag lookup for
+    /// untagged tracks; with lookups on it reaches MusicBrainz, or another test's mock server through the
+    /// shared `BOOGIEBOX_MUSICBRAINZ_API_BASE`.
+    fn new_test_app_with_pool(prefix: &str) -> (axum::Router, DbPool) {
+        let (app, pool) = crate::test_support::new_test_app_with_pool(prefix);
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES ('radioKeylessProviders', 'false')",
+                [],
+            )
+            .unwrap();
+        (app, pool)
+    }
     use uuid::Uuid;
 
     /// Seeds one library/artist/album/track, returning their ids.
