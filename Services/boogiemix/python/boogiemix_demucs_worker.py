@@ -57,6 +57,15 @@ BEAT_GRID_MAX_SEC = 20 * 60
 # A 9-minute track takes ~40 s; a run this long is stuck, not slow. Not retried.
 BEAT_GRID_TIMEOUT_SEC = 15 * 60
 
+# Demucs keeps the whole track in RAM (input, four output stems, overlap-add
+# buffers), and so did loading its four full-length stems afterwards: a 71-minute
+# DJ mix took 17-21 GB. Tracks longer than DEMUCS_CHUNK_SEC * 1.5 are separated in
+# DEMUCS_CHUNK_SEC pieces whose stem envelopes are joined, so memory stays at what
+# a 10-minute track needs. Only envelopes (1 Hz) and the drum stem at ~8 kHz are
+# kept, which is all the analysis reads.
+DEMUCS_CHUNK_SEC = 10 * 60
+STEM_NAMES = ("vocals", "drums", "bass", "other")
+
 ENVELOPE_HZ = 1.0
 ONSET_HZ = 10.0
 ENV_TARGET_SR = 8000
@@ -257,6 +266,78 @@ def run_demucs_segment(file_path, model, use_gpu, temp_root, duration_sec, segme
     # Return as pseudo-file paths dict but with pre-loaded arrays via a wrapper.
     # analyze_with_stems expects file paths; we use a different path here.
     return True, stem_arrays, None
+
+
+def needs_chunked_demucs(duration_sec):
+    return duration_sec > DEMUCS_CHUNK_SEC * 1.5
+
+
+def run_demucs_chunked(file_path, model, use_gpu, temp_root, duration_sec):
+    """Separate file_path in DEMUCS_CHUNK_SEC pieces.
+
+    Returns (chunks, error): chunks is a dict with "envs" (name -> list of raw,
+    un-normalised RMS envelopes at ENVELOPE_HZ, one per piece, all pieces the same
+    length across stems) and "drums" (list of mono drum sample arrays) plus
+    "drum_sr"; None with an error string on failure.
+    """
+    import numpy as np
+
+    envs = {name: [] for name in STEM_NAMES}
+    drums = []
+    drum_sr = None
+    clip_dir = tempfile.mkdtemp(prefix="demucs-chunks-", dir=temp_root)
+    try:
+        pieces = int(math.ceil(duration_sec / DEMUCS_CHUNK_SEC))
+        for index in range(pieces):
+            start = index * DEMUCS_CHUNK_SEC
+            length = min(float(DEMUCS_CHUNK_SEC), duration_sec - start)
+            if length < 1.0:
+                break
+            print(f"[worker] demucs piece {index + 1}/{pieces} ({start / 60:.0f}-{(start + length) / 60:.0f} min)",
+                  file=sys.stderr, flush=True)
+            clip = os.path.join(clip_dir, f"piece{index:03d}.wav")
+            ok, err = extract_segment_clip(file_path, start, length, clip)
+            if not ok:
+                return None, f"piece {index + 1} extraction failed: {(err or '').strip()}"
+            ok, out_dir, err = run_demucs(clip, model, use_gpu, temp_root)
+            try:
+                if not ok:
+                    return None, err
+                stems = locate_stems(out_dir, model, clip)
+                if not stems:
+                    return None, "stems_not_found"
+                piece_envs = {}
+                for name, path in stems.items():
+                    data, sr = load_audio_mono(path)
+                    piece_envs[name] = rms_envelope(data, sr, ENVELOPE_HZ)
+                    if name == "drums":
+                        drums.append(data)
+                        drum_sr = sr
+                    del data
+                frames = min(len(env) for env in piece_envs.values())
+                for name in STEM_NAMES:
+                    env = piece_envs.get(name)
+                    envs[name].append(env[:frames] if env is not None else np.zeros(frames, dtype=np.float32))
+            finally:
+                shutil.rmtree(out_dir, ignore_errors=True)
+                if os.path.exists(clip):
+                    os.unlink(clip)
+    finally:
+        shutil.rmtree(clip_dir, ignore_errors=True)
+    if not envs["drums"]:
+        return None, "no pieces separated"
+    return {"envs": envs, "drums": drums, "drum_sr": drum_sr}, None
+
+
+def analyze_with_chunked_stems(chunks, duration_sec, bpm_hint):
+    """Joins run_demucs_chunked pieces and analyses them like one full-length separation."""
+    import numpy as np
+    envs = {name: normalize_envelope(np.concatenate(parts).astype(np.float32))
+            for name, parts in chunks["envs"].items()}
+    stem_samples = None
+    if chunks["drums"] and chunks["drum_sr"]:
+        stem_samples = {"drums": (np.concatenate(chunks["drums"]), chunks["drum_sr"])}
+    return _build_analysis_from_envs(envs, duration_sec, bpm_hint, stem_samples=stem_samples)
 
 
 def locate_stems(out_dir, model, source_path):
@@ -1466,23 +1547,34 @@ def main():
                       file=sys.stderr, flush=True)
                 decoded_copy = decode_to_wav(local_audio_path, temp_root)
                 demucs_input = decoded_copy
-            ok, out_dir, err = run_demucs(demucs_input, model, use_gpu, temp_root)
-            if ok:
-                stems = locate_stems(out_dir, model, demucs_input)
-                if stems:
+            if needs_chunked_demucs(duration):
+                chunks, err = run_demucs_chunked(demucs_input, model, use_gpu, temp_root, duration)
+                if chunks:
                     demucs_used = True
-                    temp_dir = out_dir
+                    try:
+                        analysis = analyze_with_chunked_stems(chunks, duration, bpm_hint)
+                    except Exception as exc:
+                        demucs_error = f"analysis_failed: {exc}"[-2000:]
                 else:
-                    demucs_error = "stems_not_found"
-                    shutil.rmtree(out_dir, ignore_errors=True)
+                    demucs_error = (err or "").strip()[-2000:]
             else:
-                demucs_error = (err or "").strip()[-2000:]
-                if out_dir and os.path.isdir(out_dir):
-                    shutil.rmtree(out_dir, ignore_errors=True)
+                ok, out_dir, err = run_demucs(demucs_input, model, use_gpu, temp_root)
+                if ok:
+                    stems = locate_stems(out_dir, model, demucs_input)
+                    if stems:
+                        demucs_used = True
+                        temp_dir = out_dir
+                    else:
+                        demucs_error = "stems_not_found"
+                        shutil.rmtree(out_dir, ignore_errors=True)
+                else:
+                    demucs_error = (err or "").strip()[-2000:]
+                    if out_dir and os.path.isdir(out_dir):
+                        shutil.rmtree(out_dir, ignore_errors=True)
         except Exception as exc:
             demucs_error = str(exc)[-2000:]
 
-        if demucs_used:
+        if demucs_used and stems:
             try:
                 analysis = analyze_with_stems(stems, duration, bpm_hint)
             except Exception as exc:

@@ -149,6 +149,13 @@ async fn album_cover_handler(
         }
     }
 
+    // Then a cover embedded in the album's track.
+    if let Some(cached_path) =
+        cache_embedded_album_cover(&art_root, &cache_key, &row.file_path).await
+    {
+        return stream_image_file(cached_path).await;
+    }
+
     // Try Discogs
     let discogs_token = {
         let db2 = match get_db(&state) {
@@ -466,6 +473,27 @@ async fn fill_album_art_in_background(
     release_art_fill_slot(&fill_key);
 }
 
+/// Caches the cover embedded in `track_path` as the album's original; returns the cached file.
+async fn cache_embedded_album_cover(
+    art_root: &std::path::Path,
+    cache_key: &str,
+    track_path: &str,
+) -> Option<std::path::PathBuf> {
+    let art_root = art_root.to_path_buf();
+    let cache_key = cache_key.to_string();
+    let track_path = std::path::PathBuf::from(track_path);
+    tokio::task::spawn_blocking(move || {
+        let cover = crate::embedded_art::read_embedded_cover(&track_path)?;
+        let dest =
+            get_assigned_cache_file_path(&art_root, &cache_key, "original", cover.ext, true)?;
+        std::fs::write(&dest, &cover.bytes).ok()?;
+        Some(dest)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// True once an original is cached from any source (folder art or a
 /// provider) — a thumbnail is then also generated from it, but even if that
 /// sub-step fails, the next request's cache-first path (Phase 3.1) generates
@@ -505,6 +533,8 @@ async fn fill_album_art_once(
             let src = folder_img;
             let _ = tokio::task::spawn_blocking(move || std::fs::copy(&src, &dest)).await;
         }
+    } else {
+        cache_embedded_album_cover(art_root, cache_key, &row.file_path).await;
     }
 
     // Rate-limited provider fallback, only once local discovery has failed.

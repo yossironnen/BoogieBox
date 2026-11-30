@@ -118,6 +118,15 @@ cargo clippy --manifest-path src-tauri\Cargo.toml --workspace --all-targets -- -
 if errorlevel 1 ( echo [ERROR] Rust clippy failed & exit /b 1 )
 cargo test --manifest-path src-tauri\Cargo.toml --workspace
 if errorlevel 1 ( echo [ERROR] Rust tests failed & exit /b 1 )
+:: Advisory scan of the desktop lockfile (the server build scans server-rs only).
+where cargo-audit >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] cargo-audit not installed. Install with: cargo install cargo-audit
+    echo        Continuing build without audit check...
+) else (
+    cargo audit --file src-tauri\Cargo.lock
+    if errorlevel 1 ( echo [ERROR] Rust dependency advisory scan failed. Run 'npm run desktop:audit' for details. & exit /b 1 )
+)
 
 echo.
 echo -- Step 4: Build Tauri desktop app --------------------------

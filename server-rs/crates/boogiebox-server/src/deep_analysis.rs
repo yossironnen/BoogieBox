@@ -976,10 +976,9 @@ fn load_settings(state: &PostScanState) -> Result<DeepSettings, String> {
         get_setting(&conn, "boogiemixDeepAnalysisPauseBackground").as_deref(),
         false,
     );
-    let max_duration_secs = get_setting(&conn, "boogiemixDeepAnalysisMaxDurationMins")
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|mins| mins * 60.0)
-        .filter(|&secs| secs > 0.0);
+    let max_duration_secs = max_duration_secs_from_setting(
+        get_setting(&conn, "boogiemixDeepAnalysisMaxDurationMins").as_deref(),
+    );
     let debug_logging = parse_bool(
         get_setting(&conn, "deepmixDebugLoggingEnabled").as_deref(),
         false,
@@ -1286,6 +1285,18 @@ where
     }
 }
 
+/// Settings shows 15 minutes when `boogiemixDeepAnalysisMaxDurationMins` was never saved, so an unset (or
+/// unreadable) value means 15 here too; it used to mean "no limit", which queued hour-long DJ mixes.
+const DEFAULT_MAX_DURATION_MINS: f64 = 15.0;
+
+fn max_duration_secs_from_setting(raw: Option<&str>) -> Option<f64> {
+    let mins = raw
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|mins| *mins > 0.0)
+        .unwrap_or(DEFAULT_MAX_DURATION_MINS);
+    Some(mins * 60.0)
+}
+
 fn parse_bool(raw: Option<&str>, default_value: bool) -> bool {
     match raw.map(|v| v.trim().to_ascii_lowercase()) {
         Some(v) if v == "true" => true,
@@ -1309,6 +1320,15 @@ mod tests {
     fn json_field_preserves_object_payloads() {
         let value = serde_json::json!({"stem_feature_json":{"a":1}});
         assert_eq!(json_field(&value, "stem_feature_json", "{}"), "{\"a\":1}");
+    }
+
+    #[test]
+    fn max_duration_defaults_to_the_15_minutes_settings_shows() {
+        assert_eq!(max_duration_secs_from_setting(None), Some(900.0));
+        assert_eq!(max_duration_secs_from_setting(Some("")), Some(900.0));
+        assert_eq!(max_duration_secs_from_setting(Some("junk")), Some(900.0));
+        assert_eq!(max_duration_secs_from_setting(Some("0")), Some(900.0));
+        assert_eq!(max_duration_secs_from_setting(Some(" 90 ")), Some(5400.0));
     }
 
     #[test]

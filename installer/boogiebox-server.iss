@@ -245,6 +245,36 @@ begin
     'else { $dataGrant = "*" + ' + ServiceSidExpression + ' + ":(OI)(CI)M"; Invoke-LoggedNative ("Grant data folder access " + $dbFolder) { & $env:SystemRoot\System32\icacls.exe $dbFolder "/grant" $dataGrant } }; ';
 end;
 
+// Uninstall: undoes what CreateOrUpdateServiceAccount granted the account (folder ACEs, data folder ACE, Log on as a
+// service), so no unknown SIDs are left behind once it is deleted. Best effort: each step only logs a failure.
+function RevokeServiceAccessBySid(ServiceSidExpression: String): String;
+begin
+  Result :=
+    '$revokeSid = ' + ServiceSidExpression + '; ' +
+    '$revokePaths = @(''' + ExpandConstant('{commonappdata}\BoogieBox') + ''', ''' + ExpandConstant('{app}\logs') + '''); ' +
+    '$configPath = "' + ExpandConstant('{commonappdata}\BoogieBox\boogiebox-config.json') + '"; ' +
+    'if (Test-Path -LiteralPath $configPath) { try { $revokeData = (Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json).dbFolder; if ($revokeData -and -not $revokeData.StartsWith("\\")) { $revokePaths += $revokeData } } catch { Add-Diagnostic ("Could not read " + $configPath + ": " + $_.Exception.Message) } }; ' +
+    'foreach ($path in $revokePaths) { if (Test-Path -LiteralPath $path) { try { Invoke-LoggedNative ("Revoke folder access " + $path) { & $env:SystemRoot\System32\icacls.exe $path "/remove" ("*" + $revokeSid) } } catch { Add-Diagnostic ("Revoke folder access warning: " + $_.Exception.Message) } } }; ' +
+    '$rightsDir = Join-Path $env:TEMP ("boogiebox-rights-" + [guid]::NewGuid().ToString("N")); ' +
+    'New-Item -ItemType Directory -Path $rightsDir | Out-Null; ' +
+    'try { ' +
+      '$exported = Join-Path $rightsDir "export.inf"; ' +
+      'Invoke-LoggedNative "Export user rights" { secedit.exe /export /cfg $exported /areas USER_RIGHTS /quiet }; ' +
+      '$current = @(Get-Content -LiteralPath $exported | Where-Object { $_ -match "^SeServiceLogonRight\s*=" }); ' +
+      '$holders = if ($current.Count -gt 0) { @(($current[0] -split "=", 2)[1].Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @() }; ' +
+      'if ($holders -notcontains ("*" + $revokeSid)) { Add-Diagnostic "Log on as a service was not granted; nothing to revoke." } ' +
+      'else { ' +
+        '$kept = @($holders | Where-Object { $_ -ne ("*" + $revokeSid) }); ' +
+        '$revokeInf = Join-Path $rightsDir "revoke.inf"; ' +
+        'Set-Content -LiteralPath $revokeInf -Encoding Unicode -Value @("[Unicode]", "Unicode=yes", "[Version]", "signature=`"`$CHICAGO`$`"", "Revision=1", "[Privilege Rights]", ("SeServiceLogonRight = " + ($kept -join ","))); ' +
+        '$revokeDb = Join-Path $rightsDir "revoke.sdb"; ' +
+        'Invoke-LoggedNative "Revoke Log on as a service" { secedit.exe /configure /db $revokeDb /cfg $revokeInf /areas USER_RIGHTS /quiet }; ' +
+        'Add-Diagnostic "Log on as a service revoked." ' +
+      '} ' +
+    '} catch { Add-Diagnostic ("Revoke Log on as a service warning: " + $_.Exception.Message) } ' +
+    'finally { Remove-Item -LiteralPath $rightsDir -Recurse -Force -ErrorAction SilentlyContinue }; ';
+end;
+
 // Uninstall: removes the local .\BoogieBoxService account (and its profile) only when the installer created it,
 // recognised by the description CreateOrUpdateServiceAccount sets. An existing account the user chose is kept.
 function RemoveInstallerServiceAccount(): Boolean;
@@ -255,6 +285,7 @@ begin
     'elseif ($user.Description -ne "BoogieBox media server service account") { Add-Diagnostic "BoogieBoxService was not created by BoogieBox; kept." } ' +
     'else { ' +
       '$accountSid = $user.SID.Value; ' +
+      RevokeServiceAccessBySid('$accountSid') +
       // Windows often keeps a service account's profile hive loaded after the service is gone (sharing
       // violation) until the next restart. Retry briefly, then leave a one-time SYSTEM startup task that removes
       // the profile and deletes itself. The account is removed either way.

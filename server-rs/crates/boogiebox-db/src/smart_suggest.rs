@@ -654,8 +654,19 @@ pub fn suggest_pills(
     def: &ValidDefinition,
     now: &str,
 ) -> Result<Suggestions, EvalError> {
+    suggest_pills_with_budget(conn, owner, def, now, DEFAULT_QUERY_BUDGET)
+}
+
+/// [`suggest_pills`], interrupting SQLite once the whole call runs past `total`.
+pub fn suggest_pills_with_budget(
+    conn: &Connection,
+    owner: &str,
+    def: &ValidDefinition,
+    now: &str,
+    total: std::time::Duration,
+) -> Result<Suggestions, EvalError> {
     let started = std::time::Instant::now();
-    let budget = || DEFAULT_QUERY_BUDGET.saturating_sub(started.elapsed());
+    let budget = || total.saturating_sub(started.elapsed());
     let ids = matching_pool(conn, owner, def, now, budget())?;
     let selection = evaluate_with_budget(conn, owner, def, now, budget())?;
     if selection.track_ids.len() >= ids.len() {

@@ -94,6 +94,8 @@ pub struct LaunchPlan {
     pub script: PathBuf,
     pub venv_dir: PathBuf,
     pub torch_home: PathBuf,
+    /// Where the bootstrap copies a base Python that lives in a user profile (the service account can't read it).
+    pub base_python_dir: PathBuf,
 }
 
 /// Builds the commands a run executes; production uses PowerShell, tests use small shell commands.
@@ -122,7 +124,9 @@ impl SetupRunner for PowerShellRunner {
             .arg("-VenvPath")
             .arg(&plan.venv_dir)
             .arg("-TorchHome")
-            .arg(&plan.torch_home);
+            .arg(&plan.torch_home)
+            .arg("-BasePythonDir")
+            .arg(&plan.base_python_dir);
         cmd
     }
 
@@ -448,6 +452,30 @@ fn remove_dir_if_present(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Deletes what a folder holds but keeps the folder, so the access the installer granted on it (Users modify,
+/// for the tray user and the service account) survives a Remove. `true` when anything was deleted.
+fn empty_dir_if_present(path: &Path) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut removed = false;
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else if kind.is_symlink() {
+            std::fs::remove_file(entry.path()).or_else(|_| std::fs::remove_dir(entry.path()))?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+        removed = true;
+    }
+    Ok(removed)
+}
+
 // ── Paths ──────────────────────────────────────────────────────────────────────
 
 /// Whether in-app setup runs on this OS (Windows only; Linux uses `install.sh --with-boogiemix`).
@@ -606,6 +634,7 @@ pub async fn install(hub: &SetupHub, jobs_running: bool) -> Result<(), &'static 
     };
     hub.start(LaunchPlan {
         script,
+        base_python_dir: venv_dir.with_file_name("python"),
         venv_dir,
         torch_home: crate::deep_analysis::model_cache_path(),
     })
@@ -627,8 +656,8 @@ pub async fn remove(hub: &SetupHub, jobs_running: bool) -> Result<(), &'static s
     };
     let models = crate::deep_analysis::model_cache_path();
     let result = tokio::task::spawn_blocking(move || {
-        let venv = remove_dir_if_present(&root)?;
-        let cache = remove_dir_if_present(&models)?;
+        let venv = empty_dir_if_present(&root)?;
+        let cache = empty_dir_if_present(&models)?;
         Ok::<bool, std::io::Error>(venv || cache)
     })
     .await;
@@ -685,6 +714,7 @@ mod tests {
             script: dir.join("bootstrap_env.ps1"),
             venv_dir: dir.join(".venv"),
             torch_home: dir.join("models"),
+            base_python_dir: dir.join("python"),
         }
     }
 
@@ -918,6 +948,22 @@ mod tests {
         std::fs::create_dir_all(sub.join("a")).unwrap();
         assert!(remove_dir_if_present(&sub).unwrap());
         assert!(!sub.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_dir_if_present_keeps_the_folder() {
+        let dir = temp_dir("empty");
+        assert!(!empty_dir_if_present(&dir.join("nope")).unwrap());
+        let root = dir.join("root");
+        std::fs::create_dir_all(root.join(".venv").join("Lib")).unwrap();
+        std::fs::create_dir_all(root.join("python")).unwrap();
+        std::fs::write(root.join("python").join("python.exe"), "x").unwrap();
+        std::fs::write(root.join("marker.txt"), "x").unwrap();
+        assert!(empty_dir_if_present(&root).unwrap());
+        assert!(root.is_dir());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        assert!(!empty_dir_if_present(&root).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

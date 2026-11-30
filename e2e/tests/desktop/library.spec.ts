@@ -83,8 +83,6 @@ test('breadcrumb returns from album to artist to Browse', async ({ page }) => {
 
 for (const album of ALBUMS) {
   test(`album art loads for "${album.album}" (${album.art} cover)`, async ({ page }) => {
-    // The server reads folder.jpg/png and online providers only; covers embedded in audio files are not read yet.
-    test.fixme(album.art === 'embedded', 'embedded cover art is not supported by the server')
     await openAlbum(page, album.artist, album.album)
     const cover = main(page).getByRole('img', { name: album.album }).first()
     // Artwork is cached by a post-scan job, so allow a few reloads for it to land.

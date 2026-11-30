@@ -9,6 +9,9 @@ param(
   [string]$VenvPath = ".venv",
   # Model cache the server's worker uses (TORCH_HOME); defaults to the bundled model-cache\torch.
   [string]$TorchHome = "",
+  # In-app setup only: where to copy a base Python that lives in a user profile, so the venv works for the
+  # service account too (it can't read another user's profile). Empty = build the venv on the base as-is.
+  [string]$BasePythonDir = "",
   [switch]$Auto,
   [switch]$Cuda,
   [switch]$CpuOnly,
@@ -222,6 +225,27 @@ function Invoke-NativeChecked {
 Write-BBStep 2 "venv"
 if ((Test-Path $venvFull) -and $Force) {
   Remove-Item -Recurse -Force $venvFull
+}
+
+if ($BasePythonDir -and -not (Test-Path $venvFull)) {
+  $basePrefix = (& $PythonExe @PythonExeArgs -c "import sys; print(sys.base_prefix)" | Select-Object -Last 1).Trim()
+  if ($LASTEXITCODE -ne 0 -or -not $basePrefix) {
+    throw "Could not read the Python install folder from $PythonExe."
+  }
+  $profilesRoot = (Split-Path -Parent $env:PUBLIC).TrimEnd('\') + '\'
+  if ($basePrefix.StartsWith($profilesRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "Copying Python from $basePrefix to $BasePythonDir (shared, so the BoogieBox service can use it too)..."
+    if (Test-Path $BasePythonDir) { Remove-Item -Recurse -Force $BasePythonDir }
+    $excluded = @("Lib\site-packages", "Lib\test", "Doc", "Scripts") | ForEach-Object { Join-Path $basePrefix $_ }
+    & "$env:SystemRoot\System32\robocopy.exe" $basePrefix $BasePythonDir /E /XD @excluded /NFL /NDL /NJH /NJS /NP | Out-Null
+    # robocopy: 0-7 = success, 8+ = failure.
+    if ($LASTEXITCODE -ge 8) { throw "Copying Python to $BasePythonDir failed (robocopy exit $LASTEXITCODE)." }
+    $PythonExe = Join-Path $BasePythonDir "python.exe"
+    $PythonExeArgs = @()
+    Invoke-NativeChecked $PythonExe @("-c", "import ensurepip, venv")
+  } elseif (Test-Path $BasePythonDir) {
+    Remove-Item -Recurse -Force $BasePythonDir
+  }
 }
 
 if (-not (Test-Path $venvFull)) {

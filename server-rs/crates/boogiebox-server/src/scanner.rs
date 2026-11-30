@@ -868,7 +868,7 @@ struct M4aAudioEntry {
 }
 
 /// Direct child boxes of an MP4 box payload, as (type, payload).
-fn mp4_children(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+pub(crate) fn mp4_children(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     let mut offset = 0;
     std::iter::from_fn(move || {
         let (kind, start, end) = read_mp4_atom(data, offset)?;
@@ -879,7 +879,7 @@ fn mp4_children(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
 }
 
 /// Payload of the first direct child box named `name`.
-fn mp4_child<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+pub(crate) fn mp4_child<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     mp4_children(data)
         .find(|(kind, _)| kind == name)
         .map(|(_, payload)| payload)
@@ -1203,7 +1203,7 @@ const MP4_HEAD_BYTES: u64 = 256 * 1024;
 /// Returns the bytes holding an MP4 file's `moov` atom (header included), found by seeking over the
 /// top-level atoms, so tags and duration are read even when `moov` follows a large `mdat` (FFmpeg's
 /// default layout). Falls back to the first 256 KB when no usable `moov` is found.
-fn read_mp4_metadata_region(path: &Path) -> Result<Vec<u8>, std::io::Error> {
+pub(crate) fn read_mp4_metadata_region(path: &Path) -> Result<Vec<u8>, std::io::Error> {
     let mut file = fs::File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut offset = 0_u64;
@@ -1564,7 +1564,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn syncsafe_u32(bytes: &[u8]) -> u32 {
+pub(crate) fn syncsafe_u32(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0_u32, |acc, byte| {
         (acc << 7) | u32::from(byte & 0b0111_1111)
     })

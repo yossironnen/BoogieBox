@@ -596,6 +596,38 @@ async fn run_cache_album_images(
             continue;
         }
 
+        // Then a cover embedded in the album's track.
+        let track_path = PathBuf::from(&album.file_path);
+        let embedded = tokio::task::spawn_blocking(move || {
+            crate::embedded_art::read_embedded_cover(&track_path)
+        })
+        .await
+        .ok()
+        .flatten();
+        if let Some(cover) = embedded {
+            let ck = cache_key.clone();
+            let df = db_folder.clone();
+            let art_r = art_root.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = std::fs::create_dir_all(&item_dir);
+                if let Some(dest) =
+                    get_assigned_cache_file_path(&art_r, &ck, "original", cover.ext, true)
+                {
+                    if std::fs::write(&dest, &cover.bytes).is_ok() {
+                        generate_cached_thumbs(
+                            &dest,
+                            |sz| art_thumb_root(&df, "album", sz),
+                            &ck,
+                            ALBUM_THUMB_SIZES,
+                        );
+                    }
+                }
+            })
+            .await
+            .ok();
+            continue;
+        }
+
         // Try Discogs
         let image_url = if let Some(token) = &discogs_token {
             search_discogs_album_cover(&state.http_client, token, &album.artist, &album.title).await

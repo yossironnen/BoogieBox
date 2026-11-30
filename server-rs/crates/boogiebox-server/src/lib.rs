@@ -42,6 +42,7 @@ pub mod db_maintenance;
 pub mod db_warmup;
 pub mod deep_analysis;
 pub mod dlna;
+pub mod embedded_art;
 pub mod event_log;
 pub mod ffmpeg;
 pub mod home_cache;

@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "boogiebox-db"
-version = "0.9.136"
+version = "0.9.140"
 dependencies = [
  "hex",
  "rusqlite",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "boogiebox-server"
-version = "0.9.136"
+version = "0.9.140"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
