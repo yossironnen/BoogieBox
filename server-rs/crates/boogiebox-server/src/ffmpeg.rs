@@ -55,8 +55,6 @@ fn resolve_tool(name: &str) -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-
     let mut candidates: Vec<PathBuf> = Vec::new();
 
     if let Ok(env_dir) = env::var("BOOGIEBOX_FFMPEG_DIR") {
@@ -73,15 +71,9 @@ fn resolve_tool(name: &str) -> PathBuf {
 
     candidates.push(cwd.join("resources").join("ffmpeg").join(&exe));
     candidates.push(cwd.join("tools").join("ffmpeg").join(&exe));
-    candidates.push(
-        manifest
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("tools")
-            .join("ffmpeg")
-            .join(&exe),
-    );
+    if let Some(source_root) = crate::server_config::source_tree_root() {
+        candidates.push(source_root.join("tools").join("ffmpeg").join(&exe));
+    }
 
     for candidate in &candidates {
         if candidate.is_file() {

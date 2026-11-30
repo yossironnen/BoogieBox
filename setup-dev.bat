@@ -65,6 +65,18 @@ if errorlevel 2 (
     if errorlevel 1 exit /b 1
 )
 
+call :ask "Install cargo-audit (Rust dependency security scan used by the builds)" Y
+if errorlevel 2 (
+    call :install_cargo_audit
+    if errorlevel 1 exit /b 1
+)
+
+call :ask "Download the Rust crates pinned in server-rs and desktop Cargo.lock" Y
+if errorlevel 2 (
+    call :fetch_rust_crates
+    if errorlevel 1 exit /b 1
+)
+
 call :ask "Install root, client, and desktop npm dependencies" Y
 if errorlevel 2 (
     call :install_npm
@@ -204,6 +216,33 @@ rustup component add rustfmt clippy
 if errorlevel 1 exit /b 1
 exit /b 0
 
+:install_cargo_audit
+where cargo >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] cargo is not available. Install Rust first, then open a new terminal and rerun.
+    exit /b 1
+)
+REM Without it build-server-rust.bat skips the advisory scan, so a vulnerable crate goes unnoticed.
+REM --locked builds it with its own pinned dependencies; reinstalling updates an older copy.
+cargo install cargo-audit --locked
+if errorlevel 1 exit /b 1
+exit /b 0
+
+:fetch_rust_crates
+where cargo >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] cargo is not available. Install Rust first, then open a new terminal and rerun.
+    exit /b 1
+)
+REM --locked: exactly the versions in Cargo.lock (security fixes included), and fail if the lock file is out of date.
+cargo fetch --locked --manifest-path server-rs\Cargo.toml
+if errorlevel 1 exit /b 1
+if exist desktop\src-tauri\Cargo.toml (
+    cargo fetch --locked --manifest-path desktop\src-tauri\Cargo.toml
+    if errorlevel 1 exit /b 1
+)
+exit /b 0
+
 :install_npm
 where npm >nul 2>&1
 if errorlevel 1 (
@@ -321,6 +360,7 @@ where git >nul 2>&1 && git --version
 where code >nul 2>&1 && where code
 where cargo >nul 2>&1 && cargo --version
 where rustup >nul 2>&1 && rustup --version
+where cargo-audit >nul 2>&1 && cargo audit --version
 where python >nul 2>&1 && python --version
 where semgrep >nul 2>&1 && semgrep --version
 if exist tools\ffmpeg\ffmpeg.exe tools\ffmpeg\ffmpeg.exe -version | findstr /b "ffmpeg version"

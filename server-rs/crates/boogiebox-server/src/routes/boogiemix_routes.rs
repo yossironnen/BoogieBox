@@ -1632,12 +1632,10 @@ fn python_candidates() -> Vec<PythonInvocation> {
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd);
     }
-    dirs.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join(".."),
-    );
+    // Dev runs only: an installed server must not find the repo's venv on the machine that built it.
+    if let Some(source_root) = crate::server_config::source_tree_root() {
+        dirs.push(source_root);
+    }
 
     // The managed environment from in-app setup (ProgramData) comes first.
     let mut candidates: Vec<PythonInvocation> = crate::boogiemix_setup::installed_managed_python()

@@ -249,6 +249,22 @@ fn packaged_config_path(exec_path: &Path, env: &LocatorEnv) -> PathBuf {
     }
 }
 
+/// The source tree this binary was built from, for lookups that only make sense on a dev machine (the repo's
+/// BoogieMix Python environment, `tools/ffmpeg`, `client/build`): debug builds, and release builds started by
+/// `dev.bat`/`dev.sh` (`BOOGIEBOX_LOAD_DEV_CONFIG=1`). An installed server gets `None`, so on the machine that built
+/// it it can't pick up the developer's environment instead of its own files.
+pub(crate) fn source_tree_root() -> Option<PathBuf> {
+    source_tree_root_for(
+        cfg!(debug_assertions),
+        env::var("BOOGIEBOX_LOAD_DEV_CONFIG").ok().as_deref(),
+    )
+}
+
+fn source_tree_root_for(debug_build: bool, load_dev_config: Option<&str>) -> Option<PathBuf> {
+    let dev_run = load_dev_config.is_some_and(|v| v.trim() == "1");
+    (debug_build || dev_run).then(app_root)
+}
+
 fn app_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -425,6 +441,17 @@ mod tests {
         assert_eq!(written, locator);
         assert!(db_folder.is_dir());
         assert_eq!(PathBuf::from(parsed.db_folder), db_folder);
+    }
+
+    #[test]
+    fn source_tree_is_used_by_debug_builds_and_dev_runs_only() {
+        assert_eq!(source_tree_root_for(true, None), Some(app_root()));
+        assert_eq!(source_tree_root_for(false, Some("1")), Some(app_root()));
+        assert_eq!(source_tree_root_for(false, Some(" 1 ")), Some(app_root()));
+        // An installed release server: no flag, an empty one (the e2e harness) or anything else.
+        assert_eq!(source_tree_root_for(false, None), None);
+        assert_eq!(source_tree_root_for(false, Some("")), None);
+        assert_eq!(source_tree_root_for(false, Some("0")), None);
     }
 
     fn temp_dir(prefix: &str) -> PathBuf {

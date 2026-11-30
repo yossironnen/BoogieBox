@@ -1230,14 +1230,9 @@ pub(crate) fn candidate_roots() -> Vec<PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         dirs.push(cwd);
     }
-    let manifest_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("..");
-    if let Ok(canonical) = manifest_root.canonicalize() {
-        dirs.push(canonical);
-    } else {
-        dirs.push(manifest_root);
+    // Dev runs only: an installed server must not find the repo's Python environment on the machine that built it.
+    if let Some(source_root) = crate::server_config::source_tree_root() {
+        dirs.push(source_root.canonicalize().unwrap_or(source_root));
     }
     dirs
 }

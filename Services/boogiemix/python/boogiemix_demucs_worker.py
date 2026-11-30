@@ -47,6 +47,16 @@ DEFAULT_MODEL = "htdemucs"
 # load, so a couple of retries take grid coverage from ~75% to ~98%.
 BEAT_GRID_ATTEMPTS = 3
 
+# madmom's downbeat tracker keeps the whole track's activations and its Viterbi
+# table in memory, so memory grows with length: ~1 GB for a 5-minute track, and a
+# 78-minute DJ mix reached 16 GB. The grid is cut at MAX_BEATS (2000) anyway
+# (beatgrid_runner.py) — about 15 minutes at 128 BPM — so longer tracks are
+# tracked on their first BEAT_GRID_MAX_SEC only, which still holds 2000 beats
+# for anything from 100 BPM up.
+BEAT_GRID_MAX_SEC = 20 * 60
+# A 9-minute track takes ~40 s; a run this long is stuck, not slow. Not retried.
+BEAT_GRID_TIMEOUT_SEC = 15 * 60
+
 ENVELOPE_HZ = 1.0
 ONSET_HZ = 10.0
 ENV_TARGET_SR = 8000
@@ -93,11 +103,16 @@ DRUM_PRESENT_THRESHOLD = 0.30
 BASS_PRESENT_THRESHOLD = 0.30
 
 
-def run_cmd(cmd):
+def run_cmd(cmd, timeout=None):
+    """Runs cmd; returns (exit code, stdout, stderr). On `timeout` (seconds) the
+    process is killed and the exit code is None."""
     # Explicit UTF-8: Demucs/tqdm emit UTF-8 progress bars, and Windows' default
     # cp1252 decode crashes the reader thread, silently dropping stderr.
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, encoding="utf-8", errors="replace")
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "", f"timed out after {timeout:.0f}s"
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -714,7 +729,7 @@ def extract_neural_embedding(file_path, duration_sec):
         return None
 
 
-def detect_beat_grid(file_path, use_madmom=True):
+def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
     """Neural beat and downbeat tracking, run in an isolated subprocess.
 
     The tracking itself lives in `beatgrid_runner.py` and must stay in its own
@@ -736,13 +751,32 @@ def detect_beat_grid(file_path, use_madmom=True):
     """
     if not use_madmom or not MADMOM_AVAILABLE:
         return None
+    if duration_sec > BEAT_GRID_MAX_SEC:
+        clip_dir = tempfile.mkdtemp(prefix="beatgrid-")
+        try:
+            clip = os.path.join(clip_dir, "head.wav")
+            ok, err = extract_segment_clip(file_path, 0, BEAT_GRID_MAX_SEC, clip)
+            if not ok:
+                print(f"[boogiemix] beat grid clip failed: {(err or '').strip()[-300:]}", file=sys.stderr)
+                return None
+            print(
+                f"[boogiemix] beat grid on the first {BEAT_GRID_MAX_SEC // 60} min "
+                f"of a {duration_sec / 60:.0f}-min track",
+                file=sys.stderr,
+            )
+            return detect_beat_grid(clip, use_madmom=use_madmom)
+        finally:
+            shutil.rmtree(clip_dir, ignore_errors=True)
     runner = Path(__file__).resolve().parent / "beatgrid_runner.py"
     for attempt in range(1, BEAT_GRID_ATTEMPTS + 1):
-        code, out, err = run_cmd([sys.executable, str(runner), file_path])
+        code, out, err = run_cmd([sys.executable, str(runner), file_path], timeout=BEAT_GRID_TIMEOUT_SEC)
         for line in (err or "").strip().splitlines()[-5:]:
             if "UserWarning" in line or "pkg_resources" in line:
                 continue
             print(f"[boogiemix] {line}", file=sys.stderr)
+        if code is None:
+            # Timed out: a re-run would take just as long.
+            return None
         if code == 0:
             try:
                 return json.loads(out) if out.strip() else None
@@ -1462,7 +1496,7 @@ def main():
     print("[worker] detect_key_neural...", file=sys.stderr, flush=True)
     key_neural = detect_key_neural(local_audio_path, duration)
     print("[worker] detect_beat_grid...", file=sys.stderr, flush=True)
-    beat_grid = detect_beat_grid(local_audio_path, use_madmom=use_madmom)
+    beat_grid = detect_beat_grid(local_audio_path, use_madmom=use_madmom, duration_sec=duration)
     print("[worker] extract_neural_embedding...", file=sys.stderr, flush=True)
     neural_embedding = extract_neural_embedding(local_audio_path, duration)
     print("[worker] features done", file=sys.stderr, flush=True)

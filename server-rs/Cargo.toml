@@ -8,7 +8,7 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "UNLICENSED"
-version = "0.9.134"
+version = "0.9.136"
 
 [workspace.dependencies]
 axum = "0.8"
@@ -24,7 +24,7 @@ md-5 = "0.11"
 pbkdf2 = "0.13"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "stream"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.11"
@@ -42,3 +42,12 @@ uuid = { version = "1", features = ["v7"] }
 socket2 = "0.6"
 quick-xml = "0.42"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
+# Debug/test builds: compile the bundled SQLite (C) optimized. Unoptimized it runs smart playlist queries several
+# times slower, so the 1 s query budget times out in tests (smart_playlists evaluation_stays_fast_on_a_large_library).
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+# The smart playlist scoring in boogiebox-db is the other half of that time.
+[profile.dev.package.boogiebox-db]
+opt-level = 2

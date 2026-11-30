@@ -1096,7 +1096,6 @@ pub fn client_build_candidates() -> Vec<PathBuf> {
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
     let mut candidates = Vec::new();
     if let Ok(env_client_build) = env::var("BOOGIEBOX_CLIENT_BUILD_DIR") {
@@ -1111,13 +1110,10 @@ pub fn client_build_candidates() -> Vec<PathBuf> {
         exec_dir.join("resources").join("client").join("build"),
         cwd.join("client").join("build"),
         cwd.join("..").join("client").join("build"),
-        manifest_dir
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("client")
-            .join("build"),
     ]);
+    if let Some(source_root) = server_config::source_tree_root() {
+        candidates.push(source_root.join("client").join("build"));
+    }
 
     unique_paths(candidates)
 }
