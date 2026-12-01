@@ -2267,9 +2267,24 @@ mod artist_radio_route_tests {
     use std::sync::{Arc, Mutex, RwLock};
     use tower::ServiceExt;
 
+    /// Radio launches start a background MusicBrainz tag lookup (`spawn_lazy_tag_fetch`) that doesn't hold
+    /// `ENV_LOCK`, so it can reach another test's mock server through the shared
+    /// `BOOGIEBOX_MUSICBRAINZ_API_BASE`. Track-tag sync is off here; the keyless switch stays on because
+    /// the ListenBrainz similar-artist cache needs it.
     fn app() -> axum::Router {
+        app_with_track_tag_sync(Some("off"))
+    }
+
+    fn app_with_track_tag_sync(mode: Option<&str>) -> axum::Router {
         let conn = Connection::open_in_memory().expect("memory db");
         initialize_schema(&conn).expect("schema");
+        if let Some(mode) = mode {
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES ('radioTrackTagSync', ?1)",
+                [mode],
+            )
+            .expect("track tag sync setting");
+        }
         conn.execute_batch(
             "INSERT INTO users(id, username) VALUES('user-1', 'user');
              INSERT INTO sessions(token, user_id, expires_at)
@@ -2435,7 +2450,8 @@ mod artist_radio_route_tests {
 
     #[tokio::test]
     async fn radio_options_and_status_routes_describe_the_metadata_state() {
-        let app = app();
+        // Default settings; these routes start no background lookups.
+        let app = app_with_track_tag_sync(None);
         let (status, body) = get(&app, "/api/artists/seed/radio/options", true).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["autoMoods"], serde_json::json!(["melancholic"]));

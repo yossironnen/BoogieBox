@@ -23,6 +23,14 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 # The server's in-app setup passes an absolute path (ProgramData); Join-Path would mangle it.
 $venvFull = if ([System.IO.Path]::IsPathRooted($VenvPath)) { $VenvPath } else { Join-Path $root $VenvPath }
+# In-app setup: pip gets its own cache beside the venv. The server's account can be denied files in a
+# user's %LOCALAPPDATA%\pip\cache written by another account or an elevated run (Errno 13). Kept on
+# failure so a retry doesn't re-download PyTorch; deleted once setup succeeds.
+$pipCacheDir = $null
+if ($BasePythonDir) {
+  $pipCacheDir = Join-Path (Split-Path -Parent $venvFull) "pip-cache"
+  $env:PIP_CACHE_DIR = $pipCacheDir
+}
 
 # Progress markers parsed by the server's in-app setup (boogiemix_setup.rs); the keys are stable, the
 # client owns the wording. Keep the total in step with SETUP_TOTAL_STEPS.
@@ -30,6 +38,28 @@ $bbStepTotal = 8
 function Write-BBStep {
   param([int]$Index, [string]$Key)
   Write-Host "##BB-STEP $Index/$bbStepTotal $Key"
+}
+
+# Runs a native command with all output discarded and returns its exit code (1 if it can't start).
+# Windows PowerShell 5.1 turns redirected native stderr (e.g. py.exe's "No installed Python found!", pip
+# warnings) into a terminating NativeCommandError under $ErrorActionPreference = "Stop".
+function Invoke-NativeQuiet {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Command,
+    [string[]]$Arguments = @()
+  )
+
+  $previousEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $Command @Arguments *> $null
+    return $LASTEXITCODE
+  } catch {
+    return 1
+  } finally {
+    $ErrorActionPreference = $previousEap
+  }
 }
 
 Write-BBStep 1 "python"
@@ -78,10 +108,19 @@ if ($PythonExe -eq "python") {
   # is bundled (no substitutes), otherwise the general compatible range.
   $probeVersions = if ($requireExactMatch) { $wheelVersions } else { @("3.12", "3.11", "3.10") }
 
-  if ($pyLauncher) {
+  # In-app setup: a shared Python from an earlier run (copied or downloaded) comes first.
+  $basePythonExe = if ($BasePythonDir) { Join-Path $BasePythonDir "python.exe" } else { "" }
+  if ($basePythonExe -and (Test-Path $basePythonExe)) {
+    $wanted = ($probeVersions | ForEach-Object { "'$_'" }) -join ","
+    $check = "import sys; raise SystemExit(0 if '%d.%d' % sys.version_info[:2] in ($wanted,) else 1)"
+    if ((Invoke-NativeQuiet $basePythonExe @("-c", $check)) -eq 0) {
+      $resolvedExe = $basePythonExe
+    }
+  }
+
+  if ($pyLauncher -and -not $resolvedExe) {
     foreach ($v in $probeVersions) {
-      & $pyLauncher.Source "-$v" "--version" *> $null
-      if ($LASTEXITCODE -eq 0) {
+      if ((Invoke-NativeQuiet $pyLauncher.Source @("-$v", "--version")) -eq 0) {
         $resolvedExe = $pyLauncher.Source
         $resolvedArgs = @("-$v")
         break
@@ -134,10 +173,36 @@ if ($PythonExe -eq "python") {
     $pyVersion = $patchVersions[$downloadMinor]
     if (-not $pyVersion) { $pyVersion = "3.12.10"; $downloadMinor = "3.12" }
     Write-Host "No matching Python found - downloading and installing Python $pyVersion..."
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  }
+
+  if ((-not $resolvedExe) -and $BasePythonDir) {
+    # In-app setup runs inside the server (often a service account): the python.org installer is
+    # refused there (exit 1625, "forbidden by system policy"). python.org's NuGet package is the same
+    # full Python (venv, ensurepip) as a plain zip, so unpack it straight into the shared folder.
+    $pkgUrl  = "https://api.nuget.org/v3-flatcontainer/python/$pyVersion/python.$pyVersion.nupkg"
+    $staging = "$($BasePythonDir.TrimEnd('\')).download"
+    if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+    New-Item -ItemType Directory -Path $staging | Out-Null
+    # Expand-Archive in Windows PowerShell 5.1 only accepts a .zip extension.
+    $pkgZip = Join-Path $staging "python.zip"
+    Write-Host "  Downloading $pkgUrl ..."
+    Invoke-WebRequest -Uri $pkgUrl -OutFile $pkgZip -UseBasicParsing
+    Write-Host "  Unpacking Python $pyVersion to $BasePythonDir ..."
+    Expand-Archive -Path $pkgZip -DestinationPath $staging -Force
+    if (Test-Path $BasePythonDir) { Remove-Item -Recurse -Force $BasePythonDir }
+    Move-Item -Path (Join-Path $staging "tools") -Destination $BasePythonDir
+    Remove-Item -Recurse -Force $staging
+    if ((Invoke-NativeQuiet $basePythonExe @("-c", "import ensurepip, venv")) -ne 0) {
+      throw "The downloaded Python in $BasePythonDir does not start."
+    }
+    $resolvedExe = $basePythonExe
+  }
+
+  if (-not $resolvedExe) {
     $pyInstaller = Join-Path $env:TEMP "python-$pyVersion-amd64.exe"
     $pyUrl       = "https://www.python.org/ftp/python/$pyVersion/python-$pyVersion-amd64.exe"
     Write-Host "  Downloading $pyUrl ..."
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -Uri $pyUrl -OutFile $pyInstaller -UseBasicParsing
     Write-Host "  Installing Python $pyVersion (user install, no elevation required)..."
     $installArgs = @("/quiet", "InstallAllUsers=0", "PrependPath=1", "Include_launcher=1")
@@ -153,8 +218,7 @@ if ($PythonExe -eq "python") {
     $pyCmd2     = Get-Command "py"     -ErrorAction SilentlyContinue
     $pythonCmd2 = Get-Command "python" -ErrorAction SilentlyContinue
     if ($pyCmd2) {
-      & $pyCmd2.Source "-$downloadMinor" "--version" *> $null
-      if ($LASTEXITCODE -eq 0) {
+      if ((Invoke-NativeQuiet $pyCmd2.Source @("-$downloadMinor", "--version")) -eq 0) {
         $resolvedExe = $pyCmd2.Source
         $resolvedArgs = @("-$downloadMinor")
       }
@@ -233,7 +297,9 @@ if ($BasePythonDir -and -not (Test-Path $venvFull)) {
     throw "Could not read the Python install folder from $PythonExe."
   }
   $profilesRoot = (Split-Path -Parent $env:PUBLIC).TrimEnd('\') + '\'
-  if ($basePrefix.StartsWith($profilesRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+  if ([string]::Equals($basePrefix.TrimEnd('\'), $BasePythonDir.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+    # Already the shared copy (an earlier run's, or just downloaded): keep it.
+  } elseif ($basePrefix.StartsWith($profilesRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
     Write-Host "Copying Python from $basePrefix to $BasePythonDir (shared, so the BoogieBox service can use it too)..."
     if (Test-Path $BasePythonDir) { Remove-Item -Recurse -Force $BasePythonDir }
     $excluded = @("Lib\site-packages", "Lib\test", "Doc", "Scripts") | ForEach-Object { Join-Path $basePrefix $_ }
@@ -276,12 +342,7 @@ if (($torchHome -ne $bundledTorchHome) -and (Test-Path (Join-Path $bundledTorchH
 }
 
 function Test-NvidiaGpu {
-  try {
-    & nvidia-smi *> $null
-    return $LASTEXITCODE -eq 0
-  } catch {
-    return $false
-  }
+  return (Invoke-NativeQuiet "nvidia-smi") -eq 0
 }
 
 function Test-TorchCuda {
@@ -293,7 +354,7 @@ function Reset-TorchPackages {
   # pip uninstall warns (to stderr) when packages aren't installed yet; that's fine - suppress.
   # torchvision is not a dependency of demucs/openunmix/dora-search - it's uninstalled here
   # in case a prior venv still has it, so its Pillow dependency doesn't linger unpatched.
-  try { & $pip uninstall -y torch torchvision torchaudio 2>&1 | Out-Null } catch { }
+  $null = Invoke-NativeQuiet $pip @("uninstall", "-y", "torch", "torchvision", "torchaudio")
 }
 
 function Install-TorchCpu {
@@ -357,8 +418,7 @@ $madmomOk  = $false
 
 if (Test-Path $wheelsDir) {
   Write-Host "  Trying bundled wheel from $wheelsDir..."
-  & $pip install --find-links $wheelsDir "madmom>=0.16.1" 2>&1 | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  if ((Invoke-NativeQuiet $pip @("install", "--find-links", $wheelsDir, "madmom>=0.16.1")) -eq 0) {
     $madmomOk = $true
     Write-Host "  madmom installed from bundled wheel."
   } else {
@@ -367,8 +427,7 @@ if (Test-Path $wheelsDir) {
 }
 
 if (-not $madmomOk) {
-  & $pip install "madmom>=0.16.1" 2>&1 | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  if ((Invoke-NativeQuiet $pip @("install", "madmom>=0.16.1")) -eq 0) {
     $madmomOk = $true
     Write-Host "  madmom installed from source."
   } else {
@@ -382,8 +441,7 @@ Write-Host "Installing diffq (required by mdx_extra_q Demucs model)..."
 $diffqOk = $false
 
 if (Test-Path $wheelsDir) {
-  & $pip install --find-links $wheelsDir "diffq>=0.2.4" 2>&1 | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  if ((Invoke-NativeQuiet $pip @("install", "--find-links", $wheelsDir, "diffq>=0.2.4")) -eq 0) {
     $diffqOk = $true
     Write-Host "  diffq installed from bundled wheel."
   } else {
@@ -392,8 +450,7 @@ if (Test-Path $wheelsDir) {
 }
 
 if (-not $diffqOk) {
-  & $pip install "diffq>=0.2.4" 2>&1 | Out-Null
-  if ($LASTEXITCODE -eq 0) {
+  if ((Invoke-NativeQuiet $pip @("install", "diffq>=0.2.4")) -eq 0) {
     Write-Host "  diffq installed from source."
   } else {
     Write-Warning "diffq install failed - mdx_extra_q Demucs model will not work."
@@ -415,6 +472,9 @@ if ($PrimeDemucsModel) {
 
 Write-BBStep 8 "check"
 Invoke-NativeChecked $py @("-c", "import torch, demucs")
+if ($pipCacheDir -and (Test-Path $pipCacheDir)) {
+  Remove-Item -Recurse -Force $pipCacheDir -ErrorAction SilentlyContinue
+}
 
 Write-Host "BoogieMix deep-analysis worker environment ready: $venvFull"
 Write-Host "PyTorch mode: $torchMode"
