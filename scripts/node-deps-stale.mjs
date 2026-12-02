@@ -7,8 +7,9 @@
  *   node scripts/node-deps-stale.mjs --mark <dir>  record a successful install for <dir>
  *
  * <dir> is stale when node_modules is missing, package.json / package-lock.json
- * changed since the last recorded install (e.g. after a pull), or - when the
- * package depends on Vite - Vite (with its native Rolldown binding) can't load.
+ * changed since the last recorded install (e.g. after a pull), or a native
+ * per-platform dependency can't load: Vite's Rolldown binding or TypeScript 7's
+ * tsc binary (node_modules installed by a build on the other OS).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -45,12 +46,14 @@ function staleReason() {
     if (changed !== null && changed > stamp) return `${manifest} changed`;
   }
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  if (pkg.dependencies?.vite || pkg.devDependencies?.vite) {
-    const probe = spawnSync(process.execPath, ['-e', "import('vite').then(() => process.exit(0), () => process.exit(1))"], {
-      cwd: dir,
-      stdio: 'ignore',
-    });
-    if (probe.status !== 0) return 'Vite native dependency missing';
+  const depends = (name) => Boolean(pkg.dependencies?.[name] || pkg.devDependencies?.[name]);
+  const runs = (nodeArgs) => spawnSync(process.execPath, nodeArgs, { cwd: dir, stdio: 'ignore' }).status === 0;
+  if (depends('vite') && !runs(['-e', "import('vite').then(() => process.exit(0), () => process.exit(1))"])) {
+    return 'Vite native dependency missing';
+  }
+  // TypeScript 7 runs a per-platform native tsc binary (e.g. installed on Linux, used on Windows).
+  if (depends('typescript') && !runs([path.join(nodeModules, 'typescript', 'bin', 'tsc'), '--version'])) {
+    return 'TypeScript native compiler missing';
   }
   return null;
 }

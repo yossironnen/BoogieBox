@@ -53,7 +53,7 @@ fi
 
 # Reinstall root/client npm dependencies when missing or stale (e.g. package.json /
 # package-lock.json changed by a pull, or node_modules was installed on Windows and
-# lacks the Linux native Vite binding); see scripts/node-deps-stale.mjs.
+# lacks the Linux native Vite binding / TypeScript compiler); see scripts/node-deps-stale.mjs.
 for dir in . client; do
   if ! node scripts/node-deps-stale.mjs "$dir"; then
     npm --prefix "$dir" install

@@ -40,6 +40,17 @@ node -v
 echo.
 echo Running local quality checks...
 cd /d "%~dp0"
+REM Reinstall root/client npm dependencies when missing or stale (package.json /
+REM package-lock.json changed, or node_modules was installed by a Linux build and
+REM lacks the Windows native binaries); see scripts\node-deps-stale.mjs.
+for %%D in (. client) do (
+    node scripts\node-deps-stale.mjs "%%D"
+    if errorlevel 1 (
+        call npm.cmd --prefix "%%D" install
+        if errorlevel 1 ( echo [ERROR] npm install failed in %%D & exit /b 1 )
+        node scripts\node-deps-stale.mjs --mark "%%D"
+    )
+)
 call npm run lint
 if errorlevel 1 ( echo [ERROR] Lint and typecheck failed & exit /b 1 )
 call npm run security:semgrep
