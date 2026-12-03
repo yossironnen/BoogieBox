@@ -27,14 +27,14 @@ where cargo >nul 2>nul
 IF ERRORLEVEL 1 (
   echo [ERROR] cargo ^(Rust toolchain^) is required on the build machine.
   echo         Install Rust from https://rustup.rs/ and ensure cargo is on PATH.
-  exit /b 1
+  goto :Fail
 )
 
 where node >nul 2>nul
 IF ERRORLEVEL 1 (
   echo [ERROR] Node.js is required on the build machine to build the React client.
   echo         Install Node.js LTS from https://nodejs.org/
-  exit /b 1
+  goto :Fail
 )
 
 REM Reinstall root/client npm dependencies when missing or stale (e.g. package.json /
@@ -43,7 +43,7 @@ for %%D in (. client) do (
   node scripts\node-deps-stale.mjs "%%D"
   IF ERRORLEVEL 1 (
     call npm.cmd --prefix "%%D" install
-    IF ERRORLEVEL 1 (echo [ERROR] npm install failed in %%D & exit /b 1)
+    IF ERRORLEVEL 1 (echo [ERROR] npm install failed in %%D & goto :Fail)
     node scripts\node-deps-stale.mjs --mark "%%D"
   )
 )
@@ -53,15 +53,15 @@ if "%SKIP_TESTS%"=="1" (
 ) ELSE (
   echo  [1/8] Running quality checks...
   call npm run lint
-  IF ERRORLEVEL 1 (echo [ERROR] Lint and typecheck failed & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Lint and typecheck failed & goto :Fail)
 
   echo.
   echo  Running test suites ^(client + Rust^)...
   call npm test
-  IF ERRORLEVEL 1 (echo [ERROR] Test suite failed & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Test suite failed & goto :Fail)
 
   call npm run security:semgrep
-  IF ERRORLEVEL 1 (echo [ERROR] Semgrep security scan failed & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Semgrep security scan failed & goto :Fail)
 
   echo.
   echo  Running cargo audit...
@@ -72,7 +72,7 @@ if "%SKIP_TESTS%"=="1" (
   ) ELSE (
     pushd server-rs
     cargo audit
-    IF ERRORLEVEL 1 (popd & echo [ERROR] Rust dependency advisory scan failed. Run 'npm run server-rs:audit' for details. & exit /b 1)
+    IF ERRORLEVEL 1 (popd & echo [ERROR] Rust dependency advisory scan failed. Run 'npm run server-rs:audit' for details. & goto :Fail)
     popd
   )
 
@@ -86,19 +86,19 @@ if "%SKIP_TESTS%"=="1" (
 echo.
 echo  [2/8] Building React client...
 call npm.cmd --prefix client run build
-IF ERRORLEVEL 1 (echo [ERROR] Client build failed & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Client build failed & goto :Fail)
 
 echo.
 echo  [3/8] Reading version...
 set /p APP_VERSION=<"VERSION"
 set "APP_VERSION=%APP_VERSION: =%"
-IF NOT DEFINED APP_VERSION (echo [ERROR] Could not read version from VERSION file & exit /b 1)
+IF NOT DEFINED APP_VERSION (echo [ERROR] Could not read version from VERSION file & goto :Fail)
 echo  Version: %APP_VERSION%
 
 echo.
 echo  [4/8] Building Rust server release binary...
 cargo build --release --manifest-path server-rs/Cargo.toml
-IF ERRORLEVEL 1 (echo [ERROR] Rust server build failed & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Rust server build failed & goto :Fail)
 
 set RELEASE_NAME=boogiebox-%APP_VERSION%-win-rs
 set DIST_DIR=Releases\%RELEASE_NAME%
@@ -110,17 +110,17 @@ set RUST_TRAY_EXE=server-rs\target\release\boogiebox.exe
 
 if not exist "%RUST_EXE%" (
   echo [ERROR] Rust build did not produce %RUST_EXE%
-  exit /b 1
+  goto :Fail
 )
 
 if not exist "%FFMPEG_CACHE_DIR%\ffmpeg.exe" (
   echo [ERROR] Missing %FFMPEG_CACHE_DIR%\ffmpeg.exe
   echo         Place ffmpeg.exe and ffprobe.exe in tools\ffmpeg\ before building.
-  exit /b 1
+  goto :Fail
 )
 if not exist "%FFMPEG_CACHE_DIR%\ffprobe.exe" (
   echo [ERROR] Missing %FFMPEG_CACHE_DIR%\ffprobe.exe
-  exit /b 1
+  goto :Fail
 )
 
 if not exist "%WINSW_CACHE_EXE%" (
@@ -130,7 +130,7 @@ if not exist "%WINSW_CACHE_EXE%" (
     echo [ERROR] Missing %WINSW_CACHE_EXE%
     echo         Download WinSW v2.12.0 x64, rename to boogiebox-service.exe, and place it in tools\winsw\.
     echo         Or run  build-server-rust.bat --no-installer  to skip the installer.
-    exit /b 1
+    goto :Fail
   )
 )
 
@@ -145,22 +145,22 @@ mkdir "%DIST_DIR%\resources"
 echo.
 echo  [6/8] Copying Rust server EXE...
 copy /y "%RUST_EXE%" "%DIST_DIR%\boogiebox-server.exe" >nul
-IF ERRORLEVEL 1 (echo [ERROR] Failed to copy Rust server EXE & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Failed to copy Rust server EXE & goto :Fail)
 copy /y "%RUST_TRAY_EXE%" "%DIST_DIR%\boogiebox.exe" >nul
-IF ERRORLEVEL 1 (echo [ERROR] Failed to copy tray launcher EXE & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Failed to copy tray launcher EXE & goto :Fail)
 
 echo  [7/8] Copying sidecars and assets...
 xcopy /e /q "client\build" "%DIST_DIR%\client\build\" >nul
-IF ERRORLEVEL 1 (echo [ERROR] Failed to copy client build & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Failed to copy client build & goto :Fail)
 
 xcopy /e /q "%FFMPEG_CACHE_DIR%" "%FFMPEG_RELEASE_DIR%\" >nul
-IF ERRORLEVEL 1 (echo [ERROR] Failed to copy FFmpeg binaries & exit /b 1)
+IF ERRORLEVEL 1 (echo [ERROR] Failed to copy FFmpeg binaries & goto :Fail)
 
 if exist "%WINSW_CACHE_EXE%" (
   copy /y "%WINSW_CACHE_EXE%" "%DIST_DIR%\boogiebox-service.exe" >nul
-  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy WinSW service wrapper & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy WinSW service wrapper & goto :Fail)
   copy /y "installer\boogiebox-service.xml" "%DIST_DIR%\boogiebox-service.xml" >nul
-  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy WinSW service config & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy WinSW service config & goto :Fail)
 )
 
 if exist "Services\boogiemix\python" (
@@ -172,7 +172,7 @@ if exist "Services\boogiemix\python" (
 
   mkdir "%DIST_DIR%\resources\Services\boogiemix" >nul 2>nul
   robocopy "Services\boogiemix\python" "%DIST_DIR%\resources\Services\boogiemix\python" /e /xd ".venv" /nfl /ndl /njh /njs /np >nul
-  IF ERRORLEVEL 8 (echo [ERROR] Failed to copy BoogieMix Python assets & exit /b 1)
+  IF ERRORLEVEL 8 (echo [ERROR] Failed to copy BoogieMix Python assets & goto :Fail)
 )
 if exist "%DIST_DIR%\resources\Services\boogiemix\python\.venv" rmdir /s /q "%DIST_DIR%\resources\Services\boogiemix\python\.venv"
 if "%SKIP_MODEL_CACHE%"=="1" (
@@ -185,7 +185,7 @@ if "%SKIP_MODEL_CACHE%"=="1" (
 if exist "Services\boogiemix\ai" (
   mkdir "%DIST_DIR%\resources\Services\boogiemix" >nul 2>nul
   xcopy /e /q "Services\boogiemix\ai" "%DIST_DIR%\resources\Services\boogiemix\ai\" >nul
-  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy BoogieMix AI assets & exit /b 1)
+  IF ERRORLEVEL 1 (echo [ERROR] Failed to copy BoogieMix AI assets & goto :Fail)
 )
 
 echo.
@@ -297,6 +297,12 @@ if "%RUN_SMOKE%"=="1" call :SmokeTest
 IF ERRORLEVEL 1 exit /b %ERRORLEVEL%
 if "%RUN_E2E%"=="1" call :E2ETest
 exit /b %ERRORLEVEL%
+
+:Fail
+REM Every failure in the main body jumps here. An exit /b inside a parenthesized
+REM block that ran "call npm" can leave cmd /c reporting exit code 0 (npm.cmd
+REM ends with a goto trick), so build failures looked like successes to callers.
+exit /b 1
 
 :ResolveIscc
 set ISCC_EXE=
