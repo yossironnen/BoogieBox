@@ -465,6 +465,7 @@ mod tests {
                     bits_per_sample: bits,
                     loudness: None,
                     musicbrainz: Default::default(),
+                    credits: Default::default(),
                 },
             )
             .unwrap();

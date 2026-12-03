@@ -98,7 +98,7 @@ pub fn list_user_history(
     let limit = limit.clamp(1, 200);
     let mut stmt = conn.prepare(
         "SELECT ph.id, ph.track_id, ph.played_at,
-                t.title, ar.name AS artist, al.title AS album
+                t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name) AS artist, al.title AS album
          FROM play_history ph
          JOIN tracks t ON t.id = ph.track_id
          LEFT JOIN artists ar ON ar.id = t.artist_id

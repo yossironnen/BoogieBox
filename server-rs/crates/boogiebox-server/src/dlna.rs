@@ -994,7 +994,7 @@ fn query_tracks_sql(
     .collect()
 }
 
-const TRACK_SELECT: &str = "SELECT t.id, t.title, t.file_path, t.file_size, t.duration, t.genre, t.track_number, a.name, al.title FROM tracks t LEFT JOIN artists a ON a.id=t.artist_id LEFT JOIN albums al ON al.id=t.album_id";
+const TRACK_SELECT: &str = "SELECT t.id, t.title, t.file_path, t.file_size, t.duration, t.genre, t.track_number, COALESCE(NULLIF(t.artist_credit, ''), a.name), al.title FROM tracks t LEFT JOIN artists a ON a.id=t.artist_id LEFT JOIN albums al ON al.id=t.album_id";
 
 fn query_all_tracks(conn: &Connection, start: i64, limit: i64) -> Vec<TrackRow> {
     let sql = format!("{TRACK_SELECT} ORDER BY t.title LIMIT ?1 OFFSET ?2");

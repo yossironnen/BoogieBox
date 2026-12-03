@@ -226,6 +226,16 @@ pub fn musicbrainz_ids(bag: &TagBag) -> boogiebox_db::jobs::MusicBrainzIds {
     }
 }
 
+/// Every MusicBrainz track-artist id, in tag order (one per credited artist in Picard's tags).
+pub fn artist_mbids(bag: &TagBag) -> Vec<String> {
+    mbids(bag, MB_ARTIST)
+}
+
+/// Every MusicBrainz album-artist id, in tag order.
+pub fn album_artist_mbids(bag: &TagBag) -> Vec<String> {
+    mbids(bag, MB_ALBUM_ARTIST)
+}
+
 pub fn loudness_tags(bag: &TagBag) -> Option<boogiebox_db::loudness::LoudnessTags> {
     let find = |name: &str| {
         [

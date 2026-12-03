@@ -184,6 +184,11 @@ fn run_one_pending_scan_blocking(
 
 fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobError> {
     let mut counters = ScanCounters::default();
+    // Split rules, the never-split list and existing artist names, read once for the whole scan.
+    let credit_ctx = {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        boogiebox_db::credits::CreditContext::load(&conn)?
+    };
     let files = discover_audio_files(&claimed.folders, &mut counters);
     counters.files_found = files.len() as i64;
 
@@ -229,7 +234,7 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
             for (path_lower, result) in &parsed {
                 match result {
                     Ok(input) => {
-                        boogiebox_db::jobs::upsert_scanned_track(&conn, input)?;
+                        boogiebox_db::jobs::upsert_scanned_track_with(&conn, input, &credit_ctx)?;
                         counters.files_scanned += 1;
                     }
                     Err(err) => {
@@ -489,8 +494,18 @@ fn build_track_input(
         .filter(|value| !value.trim().is_empty())
         .map(normalize_folder_name)
         .unwrap_or_else(|| "Unknown Artist".to_owned());
-    let artist = tags.artist.unwrap_or(fallback_artist);
-    let album_artist = tags.album_artist.unwrap_or_else(|| artist.clone());
+    let credits = crate::credit_tags::credit_tags(
+        &tags.raw,
+        tags.composer.as_deref(),
+        tags.album_artist.is_some(),
+    );
+    // A field with one value per artist (ID3v2.4 TPE1, repeated Vorbis ARTIST) shows as "A, B".
+    let artist = crate::credit_tags::joined_artist_text(&tags.raw, false)
+        .or(tags.artist)
+        .unwrap_or(fallback_artist);
+    let album_artist = crate::credit_tags::joined_artist_text(&tags.raw, true)
+        .or(tags.album_artist)
+        .unwrap_or_else(|| artist.clone());
 
     Ok(ScannedTrackInput {
         library_id: library_id.clone(),
@@ -520,6 +535,7 @@ fn build_track_input(
         bits_per_sample: technical.bits_per_sample,
         loudness: crate::tag_bag::loudness_tags(&tags.raw),
         musicbrainz: crate::tag_bag::musicbrainz_ids(&tags.raw),
+        credits,
     })
 }
 

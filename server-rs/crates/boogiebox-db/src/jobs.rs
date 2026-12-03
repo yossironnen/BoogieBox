@@ -312,6 +312,8 @@ pub struct ScannedTrackInput {
     pub loudness: Option<crate::loudness::LoudnessTags>,
     /// MusicBrainz ids from the file's tags.
     pub musicbrainz: MusicBrainzIds,
+    /// Artist lists and role tags for multi-artist credits (`artist` holds the credit text as tagged).
+    pub credits: crate::credits::CreditTags,
 }
 
 /// Documents the Create Library public API surface.
@@ -701,11 +703,42 @@ pub fn mark_scan_done(
     Ok(())
 }
 
-/// Documents the Upsert Scanned Track public API surface.
+/// Inserts or updates a scanned track with the default credit rules (tests and one-off callers; the scanner
+/// loads the rules once per scan and calls [`upsert_scanned_track_with`]).
 pub fn upsert_scanned_track(
     conn: &Connection,
     input: &ScannedTrackInput,
 ) -> Result<EntityId, JobError> {
+    upsert_scanned_track_with(conn, input, &crate::credits::CreditContext::default())
+}
+
+/// Inserts or updates a scanned track: its credits (main, featured, roles) become `track_artists` links,
+/// `tracks.artist_id` is the first main artist and `tracks.artist_credit` keeps the artist text as tagged.
+pub fn upsert_scanned_track_with(
+    conn: &Connection,
+    input: &ScannedTrackInput,
+    ctx: &crate::credits::CreditContext,
+) -> Result<EntityId, JobError> {
+    use crate::credits::{self, CreditRole};
+    let mut track_credits = credits::resolve_credits(
+        conn,
+        credits::track_credits(&input.artist, &input.title, &input.credits, ctx),
+    )?;
+    let album_credits = credits::resolve_credits(
+        conn,
+        credits::album_credits(&input.album_artist, &input.credits, ctx),
+    )?;
+    let main_artist = match track_credits
+        .iter()
+        .find(|c| c.credit.role == CreditRole::Main)
+    {
+        Some(main) => main.artist_id.clone(),
+        None => upsert_artist(conn, &input.artist)?,
+    };
+    let album_owner = album_credits
+        .iter()
+        .find(|c| c.credit.role == CreditRole::Main)
+        .map(|c| c.credit.name.clone());
     // A rescan re-derives artist/album purely from the file's raw tags, which
     // would silently undo a locked (user-edited) album/artist the moment its
     // title stops matching those tags: the track gets moved to a fresh
@@ -720,7 +753,7 @@ pub fn upsert_scanned_track(
         )
         .optional()?;
 
-    let (track_id, artist_id, album_id) = match existing_track {
+    let (track_id, artist_id, album_id, album_locked) = match existing_track {
         Some((track_id, existing_artist_id, existing_album_id)) => {
             let artist_locked: i64 = conn
                 .query_row(
@@ -739,21 +772,53 @@ pub fn upsert_scanned_track(
                 .optional()?
                 .unwrap_or(0);
             let artist_id = if artist_locked == 1 {
+                // A locked (edited or merged) artist stays the main credit.
+                let locked_name: String = conn.query_row(
+                    "SELECT name FROM artists WHERE id=?1",
+                    [&existing_artist_id],
+                    |row| row.get(0),
+                )?;
+                track_credits.retain(|c| c.credit.role != CreditRole::Main);
+                track_credits.insert(
+                    0,
+                    credits::ResolvedCredit {
+                        credit: credits::Credit {
+                            role: CreditRole::Main,
+                            name: locked_name,
+                            mbid: None,
+                            sub_role: String::new(),
+                            source: "tag",
+                        },
+                        artist_id: existing_artist_id.clone(),
+                    },
+                );
                 existing_artist_id
             } else {
-                upsert_artist(conn, &input.artist)?
+                main_artist
             };
-            let album_id = if album_locked == 1 {
-                existing_album_id
+            let (album_id, album_kept) = if album_locked == 1 {
+                (existing_album_id, true)
             } else {
-                upsert_album(conn, &input.album, &input.album_artist)?
+                (
+                    upsert_album_owned(
+                        conn,
+                        &input.album,
+                        &input.album_artist,
+                        album_owner.as_deref(),
+                    )?,
+                    false,
+                )
             };
-            (track_id, artist_id, album_id)
+            (track_id, artist_id, album_id, album_kept)
         }
         None => {
-            let artist_id = upsert_artist(conn, &input.artist)?;
-            let album_id = upsert_album(conn, &input.album, &input.album_artist)?;
-            (EntityId::Str(new_id()), artist_id, album_id)
+            let album_id = upsert_album_owned(
+                conn,
+                &input.album,
+                &input.album_artist,
+                album_owner.as_deref(),
+            )?;
+            (EntityId::Str(new_id()), main_artist, album_id, false)
         }
     };
 
@@ -763,11 +828,12 @@ pub fn upsert_scanned_track(
             genre, composer, duration, bitrate, sample_rate, channels,
             file_path, file_size, format,
             track_number, disc_number, year, comment, bpm, bits_per_sample,
-            musicbrainz_recording_id, scanned_at, added_at
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,datetime('now'),datetime('now'))
+            musicbrainz_recording_id, artist_credit, scanned_at, added_at
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,datetime('now'),datetime('now'))
          ON CONFLICT(file_path) DO UPDATE SET
             library_id=excluded.library_id,
             artist_id=excluded.artist_id,
+            artist_credit=excluded.artist_credit,
             album_id=excluded.album_id,
             title=excluded.title,
             file_name=excluded.file_name,
@@ -816,10 +882,30 @@ pub fn upsert_scanned_track(
             input.bpm,
             input.bits_per_sample,
             input.musicbrainz.recording,
+            input.artist.trim(),
         ],
     )?;
+    credits::replace_track_artists(conn, &track_id, &track_credits)?;
+    if !album_locked {
+        credits::replace_album_artists(conn, &album_id, &album_credits)?;
+    }
     record_musicbrainz_ids(conn, &artist_id, &album_id, &input.musicbrainz)?;
-    refresh_track_fts(conn, &track_id, input, &artist_id, &album_id)?;
+    // Search finds a track by every main and featured artist, not only by the credit text.
+    let mut fts_artist = input.artist.trim().to_owned();
+    for credit in track_credits
+        .iter()
+        .map(|c| &c.credit)
+        .filter(|c| matches!(c.role, CreditRole::Main | CreditRole::Featured))
+    {
+        if !fts_artist
+            .to_lowercase()
+            .contains(&credit.name.to_lowercase())
+        {
+            fts_artist.push(' ');
+            fts_artist.push_str(&credit.name);
+        }
+    }
+    refresh_track_fts(conn, &track_id, input, &fts_artist)?;
     crate::loudness::record_scanned_tags(
         conn,
         &track_id,
@@ -1039,13 +1125,9 @@ pub fn prune_orphaned_music_entities(conn: &Connection) -> Result<(usize, usize)
            AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = albums.id)",
         [],
     )?;
-    let artists_pruned = conn.execute(
-        "DELETE FROM artists
-         WHERE metadata_locked = 0
-           AND NOT EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = artists.id)
-           AND NOT EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = artists.id)",
-        [],
-    )?;
+    // Also keeps artists credited on a track or album (featured, composer…) and combined names such as
+    // "A feat. B" that carry user data, which wait in the admin review list.
+    let artists_pruned = crate::credits::prune_orphan_artists(conn)?;
     Ok((albums_pruned, artists_pruned))
 }
 
@@ -1593,6 +1675,17 @@ pub(crate) fn upsert_album(
     title: &str,
     album_artist: &str,
 ) -> Result<EntityId, JobError> {
+    upsert_album_owned(conn, title, album_artist, None)
+}
+
+/// [`upsert_album`] with the owning artist given: the first main album artist when the album-artist text
+/// credits several ("A feat. B" is owned by A). `None` owns it by the whole album-artist text.
+pub(crate) fn upsert_album_owned(
+    conn: &Connection,
+    title: &str,
+    album_artist: &str,
+    owner: Option<&str>,
+) -> Result<EntityId, JobError> {
     let title = defaulted(Some(title), "Unknown Album");
     let album_artist = defaulted(Some(album_artist), "Unknown Artist");
     if let Some(existing) = conn
@@ -1614,8 +1707,9 @@ pub(crate) fn upsert_album(
     // Various-artists taggers use inconsistent spellings ("VA", "Various", "V/A"),
     // so collapse them to one canonical artist rather than fragmenting compilations
     // across several near-duplicate artist entries.
-    let owning_artist_name =
-        canonical_compilation_artist_name(&album_artist).unwrap_or_else(|| album_artist.clone());
+    let owning_artist_name = canonical_compilation_artist_name(&album_artist)
+        .or_else(|| owner.map(str::to_owned))
+        .unwrap_or_else(|| album_artist.clone());
     let owning_artist_id = upsert_artist(conn, &owning_artist_name)?;
     let album_id = EntityId::Str(new_id());
     conn.execute(
@@ -1629,8 +1723,7 @@ fn refresh_track_fts(
     conn: &Connection,
     track_id: &EntityId,
     input: &ScannedTrackInput,
-    _artist_id: &EntityId,
-    _album_id: &EntityId,
+    fts_artist: &str,
 ) -> Result<(), JobError> {
     // `tracks_fts.track_id` is `UNINDEXED` (no b-tree), so a `WHERE track_id=?`
     // predicate is a full scan of the FTS table on every rescanned track.
@@ -1651,7 +1744,7 @@ fn refresh_track_fts(
             track_rowid,
             track_id,
             input.title,
-            input.artist,
+            fts_artist,
             input.album,
             input.genre,
             input.composer,
@@ -1990,6 +2083,7 @@ mod tests {
             bits_per_sample: None,
             loudness: None,
             musicbrainz: Default::default(),
+            credits: Default::default(),
         }
     }
 

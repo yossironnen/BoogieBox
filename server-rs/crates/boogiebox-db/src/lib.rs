@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod artwork;
 pub mod backup;
+pub mod credits;
 pub mod favourites;
 pub mod jobs;
 pub mod loudness;
@@ -891,6 +892,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-11-23-remove-lastfm",
             apply: remove_lastfm_data,
+        },
+        Migration {
+            id: "2026-12-03-artist-credits",
+            apply: credits::ensure_artist_credits_schema,
         },
     ]
 }

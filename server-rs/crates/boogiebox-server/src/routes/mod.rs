@@ -2,6 +2,7 @@
 
 pub mod activity_routes;
 pub mod admin_routes;
+pub mod artist_credit_routes;
 pub mod artwork_routes;
 pub mod auth_routes;
 pub mod backup_routes;

@@ -369,7 +369,7 @@ pub fn track_meta(conn: &Connection, track_id: &str) -> rusqlite::Result<Option<
     let id = id_to_value(&coerce_entity_id(track_id));
     let row = conn
         .query_row(
-            "SELECT ar.name, t.title, al.title, t.duration FROM tracks t
+            "SELECT COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.title, al.title, t.duration FROM tracks t
              LEFT JOIN artists ar ON ar.id = t.artist_id
              LEFT JOIN albums al ON al.id = t.album_id
              WHERE t.id = ?1",

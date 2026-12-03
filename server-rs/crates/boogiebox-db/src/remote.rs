@@ -332,7 +332,7 @@ pub fn get_track_media_meta(
 ) -> rusqlite::Result<Option<TrackMediaMeta>> {
     let id = crate::music::coerce_entity_id(track_id);
     conn.query_row(
-        "SELECT t.id, t.title, a.name, al.title, t.album_id, t.genre, t.track_number, t.duration,
+        "SELECT t.id, t.title, COALESCE(NULLIF(t.artist_credit, ''), a.name), al.title, t.album_id, t.genre, t.track_number, t.duration,
                 t.file_path, t.file_size, t.sample_rate, t.channels, t.bits_per_sample
          FROM tracks t
          LEFT JOIN artists a ON a.id = t.artist_id

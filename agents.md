@@ -16,6 +16,9 @@ involved in it and doesn't mention it (no "not committed yet", no "want me to co
 - Priritize using filesystem MCP reader over PowerShell.
 - On Linux, use Bash tool instead of PowerShell.
 
+## Artifact Location (MANDATORY)
+- Save generated plans and other non-code artifacts (analyses, reports, research, and similar deliverables) in the project `wip/` folder unless the user explicitly specifies another destination.
+
 ## Commands
 When user says: plan only: output should be an implementation plan saved to an md file in the project wip folder. NEVER write code when the user asks to plan. Make sure that md planning files are gitignored.
 

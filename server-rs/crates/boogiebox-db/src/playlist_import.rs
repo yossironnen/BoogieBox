@@ -157,7 +157,7 @@ pub struct LibrarySnapshot {
 pub fn load_library_snapshot(conn: &Connection) -> rusqlite::Result<LibrarySnapshot> {
     let tracks = conn
         .prepare(
-            "SELECT t.id, t.file_path, COALESCE(NULLIF(t.title, ''), t.file_name), ar.name, al.title,
+            "SELECT t.id, t.file_path, COALESCE(NULLIF(t.title, ''), t.file_name), COALESCE(NULLIF(t.artist_credit, ''), ar.name), al.title,
                     COALESCE(t.year, al.year), t.duration
              FROM tracks t
              LEFT JOIN artists ar ON ar.id = t.artist_id

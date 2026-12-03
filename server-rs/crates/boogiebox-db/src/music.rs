@@ -1463,6 +1463,8 @@ fn merge_artists_tx(
                 rusqlite::params![member_id, track_id.to_string()],
             )?;
         }
+        // Featured, composer and other credit links move too (deleting the row would drop them).
+        crate::credits::merge_credit_links(conn, &member_id, source_id, &master_id)?;
 
         conn.execute("DELETE FROM artists WHERE id = ?1", [source_id])?;
     }
@@ -1680,6 +1682,12 @@ fn unmerge_artists_tx(
             }
         }
 
+        crate::credits::unmerge_credit_links(
+            conn,
+            &member_id.to_string(),
+            master_artist_id,
+            &new_id,
+        )?;
         conn.execute(
             "DELETE FROM artist_name_aliases WHERE alias_name_normalized = LOWER(TRIM(?1))",
             [&original_name],
@@ -2339,7 +2347,7 @@ pub(crate) const TRACK_COLS: &str = "t.id, t.file_name, t.file_size, t.format,
      t.title, t.track_number, t.disc_number, t.year, t.genre,
      t.composer, t.comment, t.bpm, t.bpm_detected, t.bpm_source, t.bpm_confidence, t.scanned_at,
      t.last_played_at, t.play_count, t.album_id,
-     ar.name AS artist, al.title AS album, l.name AS library_name,
+     COALESCE(NULLIF(t.artist_credit, ''), ar.name) AS artist, al.title AS album, l.name AS library_name,
      (EXISTS (SELECT 1 FROM track_deep_analysis da WHERE da.track_id=t.id AND da.confidence>0.25))\
      AS has_deep_analysis";
 
@@ -2530,12 +2538,16 @@ pub fn update_track_metadata(
         // Resolve the artist first: a simultaneous album rename is owned by
         // whichever artist name applies after this update, not the old one.
         let mut effective_artist_name = current_artist_name;
+        let mut new_main: Option<(EntityId, String)> = None;
         if let Some(artist_name) = update.artist.as_deref().and_then(blank_to_none) {
             let artist_id =
                 crate::jobs::upsert_artist(conn, artist_name).map_err(job_err_to_rusqlite)?;
             sets.push("artist_id=?");
             values.push(id_to_value(&artist_id));
+            sets.push("artist_credit=?");
+            values.push(Value::Text(artist_name.to_owned()));
             effective_artist_name = artist_name.to_owned();
+            new_main = Some((artist_id, artist_name.to_owned()));
         }
 
         if let Some(album_title) = update.album.as_deref().and_then(blank_to_none) {
@@ -2576,6 +2588,18 @@ pub fn update_track_metadata(
             values.push(id_to_value(track_id));
             let sql = format!("UPDATE tracks SET {} WHERE id=?", sets.join(", "));
             conn.execute(&sql, params_from_iter(values))?;
+        }
+        // An edited artist replaces the main and featured credits until the next scan reads the tags again.
+        if let Some((artist_id, name)) = new_main {
+            conn.execute(
+                "DELETE FROM track_artists WHERE track_id = ?1 AND role IN ('main', 'featured')",
+                [track_id],
+            )?;
+            conn.execute(
+                "INSERT OR IGNORE INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+                 VALUES(?1, ?2, 'main', '', 0, ?3, 'tag')",
+                rusqlite::params![track_id, artist_id, name],
+            )?;
         }
         Ok(())
     })();
@@ -3367,12 +3391,18 @@ mod tests {
                 bpm_confidence REAL,
                 scanned_at TEXT,
                 last_played_at TEXT,
-                play_count INTEGER
+                play_count INTEGER,
+                artist_credit TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE artist_ratings (artist_id TEXT, user_id TEXT, rating REAL);
             CREATE TABLE album_ratings (album_id TEXT, user_id TEXT, rating REAL);
             CREATE TABLE track_ratings (track_id TEXT, user_id TEXT, rating REAL);
             CREATE TABLE artist_name_aliases (alias_name_normalized TEXT PRIMARY KEY, artist_id TEXT);
+            CREATE TABLE track_artists (
+                track_id TEXT, artist_id TEXT, role TEXT, sub_role TEXT NOT NULL DEFAULT '',
+                position INTEGER NOT NULL DEFAULT 0, credited_name TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'tag', PRIMARY KEY (track_id, role, artist_id, sub_role)
+            );
             CREATE TABLE track_deep_analysis (
                 track_id TEXT PRIMARY KEY,
                 confidence REAL NOT NULL DEFAULT 0.0
@@ -3440,7 +3470,8 @@ mod tests {
                 bpm_confidence REAL,
                 scanned_at TEXT,
                 last_played_at TEXT,
-                play_count INTEGER
+                play_count INTEGER,
+                artist_credit TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE album_ratings (album_id TEXT, user_id TEXT, rating REAL);
             ",

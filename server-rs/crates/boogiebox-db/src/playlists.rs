@@ -476,7 +476,7 @@ const TRACK_ROW_COLUMNS: &str = "t.id, t.file_name, t.file_size, t.format,
      t.duration, t.bitrate, t.sample_rate, t.channels,
      t.title, t.track_number, t.disc_number, t.year, t.genre,
      t.composer, t.comment, t.bpm, t.bpm_detected, t.bpm_source, t.bpm_confidence, t.scanned_at,
-     t.album_id, ar.name AS artist, al.title AS album, l.name AS library_name,
+     t.album_id, COALESCE(NULLIF(t.artist_credit, ''), ar.name) AS artist, al.title AS album, l.name AS library_name,
      (EXISTS (SELECT 1 FROM track_deep_analysis da
               WHERE da.track_id=t.id AND da.confidence>0.25)) AS has_deep_analysis,
      al.artist_id AS album_artist_id, alar.name AS album_artist_name";
@@ -748,7 +748,7 @@ pub fn get_playlist_export_tracks(
     };
     let tracks = conn
         .prepare(
-            "SELECT t.file_path, t.duration, COALESCE(NULLIF(t.title,''), t.file_name) AS title, ar.name AS artist
+            "SELECT t.file_path, t.duration, COALESCE(NULLIF(t.title,''), t.file_name) AS title, COALESCE(NULLIF(t.artist_credit, ''), ar.name) AS artist
              FROM playlist_tracks pt
              JOIN tracks t ON t.id = pt.track_id
              LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -1229,6 +1229,7 @@ mod tests {
               name TEXT NOT NULL
             );
             CREATE TABLE tracks (
+              artist_credit TEXT NOT NULL DEFAULT '',
               id TEXT PRIMARY KEY,
               library_id TEXT,
               artist_id TEXT,
@@ -1517,6 +1518,7 @@ mod tests {
               metadata_locked INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE tracks (
+              artist_credit TEXT NOT NULL DEFAULT '',
               id TEXT PRIMARY KEY,
               album_id TEXT
             );

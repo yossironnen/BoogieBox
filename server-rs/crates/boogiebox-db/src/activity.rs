@@ -230,7 +230,7 @@ pub fn item_summaries(
     lookup(
         conn,
         &tracks,
-        "SELECT t.id, t.title, COALESCE(ar.name, NULLIF(t.album_artist, '')), t.album_id, t.duration
+        "SELECT t.id, t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name, NULLIF(t.album_artist, '')), t.album_id, t.duration
            FROM tracks t LEFT JOIN artists ar ON ar.id = t.artist_id WHERE t.id IN",
         &mut out,
     )?;

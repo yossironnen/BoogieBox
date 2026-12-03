@@ -1365,7 +1365,7 @@ fn load_live_track_snapshot(
     track_id: &EntityId,
 ) -> Result<Option<LiveTrackSnapshot>, JobError> {
     conn.query_row(
-        "SELECT t.title, COALESCE(ar.name, ''), COALESCE(t.duration, 0),
+        "SELECT t.title, COALESCE(COALESCE(NULLIF(t.artist_credit, ''), ar.name), ''), COALESCE(t.duration, 0),
                 COALESCE(t.bpm_detected, t.bpm), t.album_id, COALESCE(al.title, '')
          FROM tracks t
          LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -1734,7 +1734,7 @@ pub fn load_playlist_tracks_for_mix(
     playlist_id: &EntityId,
 ) -> Result<Vec<MixTrackInput>, JobError> {
     let mut stmt = conn.prepare(
-        "SELECT t.id, t.file_path, t.title, ar.name, t.duration, t.bpm, t.bpm_detected,
+        "SELECT t.id, t.file_path, t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.duration, t.bpm, t.bpm_detected,
                 t.file_size, t.scanned_at, pt.position
          FROM playlist_tracks pt
          JOIN tracks t ON t.id=pt.track_id
@@ -2084,7 +2084,7 @@ pub fn claim_next_deep_analysis_job_filtered(
     let claimed = conn
         .query_row(
             "SELECT j.id, j.track_id, j.file_fingerprint, t.file_path, t.duration,
-                    t.title, ar.name, j.priority
+                    t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name), j.priority
              FROM deep_analysis_jobs j
              JOIN tracks t ON t.id=j.track_id
              LEFT JOIN artists ar ON ar.id=t.artist_id
@@ -2578,7 +2578,7 @@ const DEEP_ELIGIBLE_SQL: &str = "(t.duration IS NULL OR t.duration >= 45.0)
 
 fn base_deep_track_select(where_clause: &str) -> String {
     format!(
-        "SELECT t.id, t.file_path, t.title, ar.name, t.duration, t.bpm, t.bpm_detected,
+        "SELECT t.id, t.file_path, t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.duration, t.bpm, t.bpm_detected,
                 t.file_size, t.scanned_at, 0
          FROM tracks t
          LEFT JOIN artists ar ON ar.id=t.artist_id
@@ -2940,6 +2940,7 @@ mod tests {
             CREATE TABLE libraries(id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE tracks(
               id TEXT PRIMARY KEY,
+              artist_credit TEXT NOT NULL DEFAULT '',
               library_id TEXT DEFAULT 'lib1',
               artist_id TEXT,
               file_path TEXT,

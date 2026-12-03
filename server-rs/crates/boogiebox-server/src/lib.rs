@@ -38,6 +38,7 @@ pub mod beat_grid;
 pub mod boogiemix_setup;
 pub mod bpm_analysis;
 pub mod cors;
+pub mod credit_tags;
 pub mod db_maintenance;
 pub mod db_warmup;
 pub mod deep_analysis;
@@ -610,6 +611,9 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         .with_state(shared_state.clone())
         .merge(routes::auth_routes::auth_router(shared_state.clone()))
         .merge(routes::admin_routes::admin_router(shared_state.clone()))
+        .merge(routes::artist_credit_routes::artist_credit_router(
+            shared_state.clone(),
+        ))
         .merge(routes::backup_routes::backup_router(shared_state.clone()))
         .merge(routes::settings_routes::settings_router(
             shared_state.clone(),

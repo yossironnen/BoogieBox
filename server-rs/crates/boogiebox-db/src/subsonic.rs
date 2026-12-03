@@ -584,7 +584,7 @@ pub struct SubsonicGenre {
 }
 
 const SONG_SELECT: &str =
-    "SELECT t.id, t.title, t.album_id, al.title, t.artist_id, ar.name, al.artist_id,
+    "SELECT t.id, t.title, t.album_id, al.title, t.artist_id, COALESCE(NULLIF(t.artist_credit, ''), ar.name), al.artist_id,
        alar.name, t.album_artist, t.track_number, t.disc_number, t.year, t.genre, t.file_path,
        t.file_size, t.duration, t.bitrate, t.sample_rate, t.channels, t.play_count, t.bpm,
        t.bpm_detected, t.comment, t.scanned_at, t.library_id
