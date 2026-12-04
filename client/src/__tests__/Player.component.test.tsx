@@ -80,6 +80,34 @@ describe('Player artist link', () => {
     expect(onOpenArtist).toHaveBeenCalledWith('Tycho');
   });
 
+  it('offers a choice when the playing track credits several artists', async () => {
+    const onOpenArtistById = vi.fn();
+    const onOpenArtist = vi.fn();
+    const credit = (artistId: string, name: string, role: string) => ({ role, subRole: '', artistId, name, creditedName: name, mbid: null, source: 'split' });
+    vi.spyOn(api, 'trackCredits').mockResolvedValue({
+      creditText: 'Tycho feat. Saint Sinner',
+      credits: [credit('t', 'Tycho', 'main'), credit('s', 'Saint Sinner', 'featured')],
+    } as any);
+    const state: PlayerState = {
+      queue: [{
+        id: '12', file_name: 'Epoch.mp3', file_size: 1, format: 'mp3', duration: 200, bitrate: 320, sample_rate: 44100,
+        channels: 2, title: 'Epoch', artist: 'Tycho feat. Saint Sinner', album: 'Epoch', library_name: 'Main',
+        track_number: 1, disc_number: 1, year: 2016, genre: null, composer: null, comment: null, bpm: null, scanned_at: '',
+      }],
+      currentIndex: 0,
+      isPlaying: false,
+      playToken: 1,
+    };
+    render(<Player state={state} onStateChange={vi.fn()} ffmpegAvailable onOpenArtist={onOpenArtist} onOpenArtistById={onOpenArtistById} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open artist Tycho feat. Saint Sinner' }));
+    const menu = await screen.findByRole('menu', { name: 'Go to artist' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /Saint Sinner/ }));
+    expect(onOpenArtistById).toHaveBeenCalledWith('s', 'Saint Sinner');
+    expect(onOpenArtist).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu', { name: 'Go to artist' })).not.toBeInTheDocument();
+  });
+
   it('shows a live badge instead of a seek bar for a radio station', () => {
     const state: PlayerState = {
       queue: [{

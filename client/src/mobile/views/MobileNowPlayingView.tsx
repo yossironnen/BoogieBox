@@ -2,7 +2,7 @@
  * Defines mobile Mobile Now Playing View behavior for the BoogieBox React client.
  */
 
-import { isLiveTrack } from '../../radioStations';
+import { isLibraryTrackId, isLiveTrack } from '../../radioStations';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { PlaybackSnapshot, PlayerEqControls, PlayerState, PlayerTransportControls } from '../../components/Player';
@@ -28,6 +28,9 @@ import { MoonIcon } from '../../components/SleepTimerControl';
 import MobileConfirmationSheet from '../components/MobileConfirmationSheet';
 import { OutputIcon } from '../../remote/OutputIcon';
 import { usePlayOnContext } from '../../remote/usePlayOn';
+import { ArtistChooser } from '../../credits/ArtistChooser';
+import { creditedPerformers } from '../../credits/creditWording';
+import type { ArtistLink } from '../../types';
 
 function fmt(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -96,7 +99,12 @@ export default function MobileNowPlayingView({
   onVinylNeedleDropChange = () => {},
   onVinylAnalogFxDisabledChange = () => {},
   onVinylNeedleDropIntensityChange = () => {},
+  onOpenArtist,
+  onOpenAlbum,
 }: {
+  /** Opens a credited artist in Browse; with several the artist line offers a choice. */
+  onOpenArtist?: (artist: ArtistLink) => void;
+  onOpenAlbum?: (albumId: ClientEntityId) => void;
   currentUser?: AuthUser;
   snapshot: PlaybackSnapshot | null;
   playerState: PlayerState;
@@ -147,6 +155,18 @@ export default function MobileNowPlayingView({
   const [queueGesture, setQueueGesture] = useState<QueueGesture | null>(null);
   const [queueSwipeOffsets, setQueueSwipeOffsets] = useState<Record<string, number>>({});
   const suppressQueueClickRef = useRef(false);
+  const [artistChoices, setArtistChoices] = useState<ArtistLink[] | null>(null);
+  useEffect(() => { setArtistChoices(null); }, [track?.id]);
+  const openTrackArtist = useCallback(async () => {
+    if (!track || !onOpenArtist || !isLibraryTrackId(track.id) || track.stream_url_override) return;
+    try {
+      const list = creditedPerformers((await api.trackCredits(track.id)).credits);
+      if (list.length === 1) onOpenArtist(list[0]);
+      else if (list.length > 1) setArtistChoices(list);
+    } catch {
+      // Nothing to open.
+    }
+  }, [track, onOpenArtist]);
 
   useEffect(() => {
     setPanelMode('cover');
@@ -462,8 +482,29 @@ export default function MobileNowPlayingView({
       </div>
       <section aria-labelledby="mobile-now-playing-track" style={styles.trackIdentity}>
         <h2 id="mobile-now-playing-track" style={styles.title}>{track.title || track.file_name}</h2>
-        <div style={styles.sub}>{[track.artist || 'Unknown artist', track.album || 'Unknown album'].join(' • ')}</div>
+        {onOpenArtist && isLibraryTrackId(track.id) && !track.stream_url_override ? (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`Go to artist ${track.artist || ''}`.trim()}
+            onClick={() => { void openTrackArtist(); }}
+            style={{ ...styles.sub, background: 'none', border: 'none', padding: 0, font: 'inherit', cursor: 'pointer', textDecoration: 'underline dotted', textUnderlineOffset: 3 }}
+          >
+            {[track.artist || 'Unknown artist', track.album || 'Unknown album'].join(' • ')}
+          </button>
+        ) : (
+          <div style={styles.sub}>{[track.artist || 'Unknown artist', track.album || 'Unknown album'].join(' • ')}</div>
+        )}
       </section>
+      {artistChoices && (
+        <ArtistChooser
+          variant="sheet"
+          artists={artistChoices}
+          onChoose={(artist) => onOpenArtist?.(artist)}
+          album={track.album_id && onOpenAlbum ? { title: track.album || 'Album', onOpen: () => onOpenAlbum(track.album_id!) } : null}
+          onClose={() => setArtistChoices(null)}
+        />
+      )}
       <div style={styles.progressShell}>
         <div style={styles.seekArea}>
           <div aria-hidden="true" style={styles.progressTrack}>

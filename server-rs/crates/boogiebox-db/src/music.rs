@@ -691,14 +691,17 @@ pub fn list_artists_needing_external_identity(
     stale_before: &str,
 ) -> rusqlite::Result<Vec<ArtistExternalIdentity>> {
     let mut stmt = conn.prepare(
-        "SELECT DISTINCT ar.id, ar.name, ar.lastfm_mbid, ar.lastfm_canonical_name,
+        "SELECT ar.id, ar.name, ar.lastfm_mbid, ar.lastfm_canonical_name,
                 ar.lastfm_identity_checked_at, ar.deezer_artist_id,
                 ar.deezer_identity_checked_at, ar.spotify_artist_id,
                 ar.spotify_identity_checked_at, ar.discogs_artist_id,
                 ar.discogs_identity_checked_at
          FROM artists ar
-         JOIN tracks t ON t.artist_id=ar.id
-         WHERE t.library_id=?1 AND (
+         -- The track's artist, or one credited as main or featured (D6: featured artists are enriched).
+         WHERE ar.id IN (SELECT t.artist_id FROM tracks t WHERE t.library_id=?1
+                         UNION SELECT ta.artist_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+                         WHERE t.library_id=?1 AND ta.role IN ('main', 'featured'))
+           AND (
            (ar.deezer_artist_id IS NULL AND (ar.deezer_identity_checked_at IS NULL OR ar.deezer_identity_checked_at < ?2)) OR
            (ar.spotify_artist_id IS NULL AND (ar.spotify_identity_checked_at IS NULL OR ar.spotify_identity_checked_at < ?2)) OR
            (ar.discogs_artist_id IS NULL AND (ar.discogs_identity_checked_at IS NULL OR ar.discogs_identity_checked_at < ?2))
@@ -823,6 +826,8 @@ pub struct ListArtistsParams<'a> {
     /// other artists' albums, e.g. Various Artists compilations). Ignored when
     /// `name_query` is set, so a direct name search always finds these artists.
     pub hide_compilation_only: bool,
+    /// Also list artists credited only as featured on tracks (hidden by default, decision D3).
+    pub include_featured: bool,
 }
 
 /// Documents the List Artists public API surface.
@@ -861,7 +866,8 @@ pub fn list_artists(conn: &Connection, p: ListArtistsParams<'_>) -> rusqlite::Re
                 .into(),
         );
     }
-    if p.hide_compilation_only && p.name_query.is_none() {
+    // Showing featured artists means showing artists with no album of their own too.
+    if p.hide_compilation_only && p.name_query.is_none() && !p.include_featured {
         artist_conditions
             .push("EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = ar.id)".into());
     }
@@ -874,9 +880,24 @@ pub fn list_artists(conn: &Connection, p: ListArtistsParams<'_>) -> rusqlite::Re
     // An artist is visible through tracks credited to them or through albums they own
     // (album artist differs from every track artist, e.g. "Bryan Ferry + Roxy Music"),
     // matching the stats-bar artist count.
+    // Also every artist credited as a main artist on a track (a duet's second artist), and with
+    // `include_featured` those credited only as featured.
+    let credited = if crate::table_exists(conn, "track_artists") {
+        let roles = if p.include_featured {
+            "'main', 'featured'"
+        } else {
+            "'main'"
+        };
+        format!(
+            " UNION SELECT ta.artist_id FROM tracks t JOIN track_artists ta ON ta.track_id = t.id \
+             AND ta.role IN ({roles}) {track_where}"
+        )
+    } else {
+        String::new()
+    };
     let artist_source = format!(
         "artists ar JOIN (SELECT t.artist_id AS aid FROM tracks t {track_where} \
-         UNION SELECT oa.artist_id FROM tracks t JOIN albums oa ON oa.id = t.album_id {track_where}) m \
+         UNION SELECT oa.artist_id FROM tracks t JOIN albums oa ON oa.id = t.album_id {track_where}{credited}) m \
          ON m.aid = ar.id"
     );
     let where_clause = if artist_conditions.is_empty() {
@@ -885,7 +906,10 @@ pub fn list_artists(conn: &Connection, p: ListArtistsParams<'_>) -> rusqlite::Re
         format!("WHERE {}", artist_conditions.join(" AND "))
     };
     let mut source_params: Vec<Value> = filter_params.clone();
-    source_params.extend(filter_params);
+    source_params.extend(filter_params.clone());
+    if !credited.is_empty() {
+        source_params.extend(filter_params);
+    }
 
     let wants_paged = p.page_limit.is_some() || p.page_offset > 0;
 
@@ -2196,18 +2220,24 @@ pub fn list_artist_appears_on(
                 COUNT(DISTINCT t.id), ROUND(SUM(t.duration),0), NULL, NULL, al.label
          FROM albums al JOIN tracks t ON t.album_id = al.id
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
-         WHERE t.artist_id = ?
+         WHERE (t.artist_id = ?
+                OR EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?
+                           AND ta.role IN ('main', 'featured')))
            AND al.album_artist IS NOT NULL AND al.album_artist != ''
            AND LOWER(al.album_artist) != LOWER(?)
+           AND al.artist_id IS NOT ?
            {lib_where}
          GROUP BY al.id
          ORDER BY al.year ASC, al.title ASC"
     );
 
+    // Tracks the artist is credited on as main or featured artist, on albums owned by someone else.
     let mut params: Vec<Value> = vec![
         Value::Text(user_id.to_owned()),
         id_to_value(artist_id),
+        id_to_value(artist_id),
         Value::Text(artist_name.to_owned()),
+        id_to_value(artist_id),
     ];
     for id in library_ids {
         params.push(id_to_value(id));
@@ -2305,6 +2335,10 @@ pub struct TrackRow {
     /// detail fetch) — left `None` on every list/search query to keep those payloads
     /// small, since nothing besides the track detail popup needs it.
     pub file_path: Option<String>,
+    /// Main then featured artists, each a link. Only on album track lists, the track detail and an artist's
+    /// credits; `None` elsewhere (show `artist`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artists: Option<Vec<crate::credits::view::ArtistLink>>,
 }
 
 pub(crate) fn map_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
@@ -2339,6 +2373,7 @@ pub(crate) fn map_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
         has_deep_analysis: row.get(26)?,
         rating: row.get(27)?,
         file_path: None,
+        artists: None,
     })
 }
 
@@ -2367,9 +2402,12 @@ pub fn list_album_tracks(
          WHERE t.album_id = ?
          ORDER BY COALESCE(t.disc_number,1) ASC, COALESCE(t.track_number,9999) ASC, t.title ASC"
     );
-    conn.prepare(&sql)?
+    let mut rows: Vec<TrackRow> = conn
+        .prepare(&sql)?
         .query_map(rusqlite::params![user_id, album_id], map_track)?
-        .collect()
+        .collect::<rusqlite::Result<_>>()?;
+    crate::credits::view::attach_artist_links(conn, &mut rows)?;
+    Ok(rows)
 }
 
 /// Documents the List Albums By Group Tracks public API surface.
@@ -2418,9 +2456,12 @@ pub fn list_albums_by_group_tracks(
         params.push(id_to_value(id));
     }
 
-    conn.prepare(&sql)?
+    let mut rows: Vec<TrackRow> = conn
+        .prepare(&sql)?
         .query_map(params_from_iter(params), map_track)?
-        .collect()
+        .collect::<rusqlite::Result<_>>()?;
+    crate::credits::view::attach_artist_links(conn, &mut rows)?;
+    Ok(rows)
 }
 
 /// Documents the Get Track public API surface.
@@ -2453,6 +2494,7 @@ pub fn get_track(
             row.file_path = Some(file_path);
             row.bits_per_sample = bits;
         }
+        crate::credits::view::attach_artist_links(conn, std::slice::from_mut(row))?;
     }
     Ok(track)
 }
@@ -2538,21 +2580,74 @@ pub fn update_track_metadata(
         // Resolve the artist first: a simultaneous album rename is owned by
         // whichever artist name applies after this update, not the old one.
         let mut effective_artist_name = current_artist_name;
-        let mut new_main: Option<(EntityId, String)> = None;
+        let mut new_credits: Option<Vec<crate::credits::ResolvedCredit>> = None;
         if let Some(artist_name) = update.artist.as_deref().and_then(blank_to_none) {
-            let artist_id =
-                crate::jobs::upsert_artist(conn, artist_name).map_err(job_err_to_rusqlite)?;
+            // Split like a scan of that text ("A feat. B" → A main, B featured); A is the track's artist.
+            let links = crate::table_exists(conn, "track_artists");
+            let credits = if links {
+                crate::credits::resolve_edited_artist(conn, artist_name)
+                    .map_err(job_err_to_rusqlite)?
+            } else {
+                Vec::new()
+            };
+            let artist_id = match credits
+                .iter()
+                .find(|c| c.credit.role == crate::credits::CreditRole::Main)
+            {
+                Some(main) => main.artist_id.clone(),
+                None => {
+                    crate::jobs::upsert_artist(conn, artist_name).map_err(job_err_to_rusqlite)?
+                }
+            };
             sets.push("artist_id=?");
             values.push(id_to_value(&artist_id));
             sets.push("artist_credit=?");
             values.push(Value::Text(artist_name.to_owned()));
             effective_artist_name = artist_name.to_owned();
-            new_main = Some((artist_id, artist_name.to_owned()));
+            new_credits = Some(if credits.is_empty() {
+                vec![crate::credits::ResolvedCredit {
+                    credit: crate::credits::Credit {
+                        role: crate::credits::CreditRole::Main,
+                        name: artist_name.to_owned(),
+                        mbid: None,
+                        sub_role: String::new(),
+                        source: "text",
+                    },
+                    artist_id,
+                }]
+            } else {
+                credits
+            });
         }
 
         if let Some(album_title) = update.album.as_deref().and_then(blank_to_none) {
-            let album_id = crate::jobs::upsert_album(conn, album_title, &effective_artist_name)
-                .map_err(job_err_to_rusqlite)?;
+            // Owned by the first main artist the name credits ("A feat. B" → A), like a scan.
+            let ctx = crate::credits::CreditContext::load(conn)?;
+            let owner = crate::credits::album_credits(
+                &effective_artist_name,
+                &crate::credits::CreditTags::default(),
+                &ctx,
+            )
+            .into_iter()
+            .find(|c| c.role == crate::credits::CreditRole::Main)
+            .map(|c| c.name);
+            let album_id = crate::jobs::upsert_album_owned(
+                conn,
+                album_title,
+                &effective_artist_name,
+                owner.as_deref(),
+            )
+            .map_err(job_err_to_rusqlite)?;
+            let linked: bool = !crate::table_exists(conn, "album_artists")
+                || conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM album_artists WHERE album_id = ?1)",
+                    [&album_id],
+                    |row| row.get(0),
+                )?;
+            if !linked {
+                crate::credits::relink_album_artists(conn, &album_id, &effective_artist_name)
+                    .map_err(job_err_to_rusqlite)?;
+            }
             sets.push("album_id=?");
             values.push(id_to_value(&album_id));
         }
@@ -2590,16 +2685,29 @@ pub fn update_track_metadata(
             conn.execute(&sql, params_from_iter(values))?;
         }
         // An edited artist replaces the main and featured credits until the next scan reads the tags again.
-        if let Some((artist_id, name)) = new_main {
+        if let Some(credits) = new_credits.filter(|_| crate::table_exists(conn, "track_artists")) {
             conn.execute(
                 "DELETE FROM track_artists WHERE track_id = ?1 AND role IN ('main', 'featured')",
                 [track_id],
             )?;
-            conn.execute(
-                "INSERT OR IGNORE INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
-                 VALUES(?1, ?2, 'main', '', 0, ?3, 'tag')",
-                rusqlite::params![track_id, artist_id, name],
-            )?;
+            let mut positions: HashMap<&'static str, i64> = HashMap::new();
+            for resolved in &credits {
+                let role = resolved.credit.role.as_str();
+                let position = positions.entry(role).or_insert(0);
+                conn.execute(
+                    "INSERT OR IGNORE INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+                     VALUES(?1, ?2, ?3, '', ?4, ?5, ?6)",
+                    rusqlite::params![
+                        track_id,
+                        resolved.artist_id,
+                        role,
+                        *position,
+                        resolved.credit.name,
+                        resolved.credit.source
+                    ],
+                )?;
+                *position += 1;
+            }
         }
         Ok(())
     })();
@@ -2972,12 +3080,16 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
         let sql = format!(
             "SELECT ar.id, ar.name,
                     MAX(arr.rating) AS rating,
-                    (SELECT COUNT(*) FROM tracks t JOIN albums al ON al.id = t.album_id WHERE al.artist_id = ar.id) AS track_count,
+                    COALESCE(NULLIF((SELECT COUNT(*) FROM tracks t JOIN albums al ON al.id = t.album_id WHERE al.artist_id = ar.id), 0),
+                             (SELECT COUNT(DISTINCT ta.track_id) FROM track_artists ta
+                              WHERE ta.artist_id = ar.id AND ta.role IN ('main', 'featured'))) AS track_count,
                     (SELECT COUNT(*) FROM albums al WHERE al.artist_id = ar.id) AS album_count
              FROM artists ar
              LEFT JOIN artist_ratings arr ON arr.artist_id = ar.id AND arr.user_id = ?1
              WHERE ar.name LIKE ?2 ESCAPE '\\'
-               AND EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = ar.id)
+               AND (EXISTS (SELECT 1 FROM albums al WHERE al.artist_id = ar.id)
+                    OR EXISTS (SELECT 1 FROM track_artists ta
+                               WHERE ta.artist_id = ar.id AND ta.role IN ('main', 'featured')))
              GROUP BY ar.id
              ORDER BY ar.name COLLATE NOCASE {order_dir}
              LIMIT 10"
@@ -4301,12 +4413,20 @@ mod tests {
         insert_test_artist(&conn, "performer", "Roxy Music");
         insert_test_album(&conn, "alb", "Collab", "owner", "Bryan Ferry + Roxy Music");
         insert_test_track(&conn, "t1", "lib", "performer", "alb", "Song");
+        insert_test_artist(&conn, "guest", "Guest");
+        conn.execute(
+            "INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+             VALUES('t1', 'guest', 'featured', '', 0, 'Guest', 'split')",
+            [],
+        )
+        .unwrap();
 
         let library_ids = [coerce_entity_id("lib")];
-        for (hide, library_ids, expected) in [
-            (true, &[][..], vec!["owner"]),
-            (false, &[][..], vec!["owner", "performer"]),
-            (true, &library_ids[..], vec!["owner"]),
+        for (hide, featured, library_ids, expected) in [
+            (true, false, &[][..], vec!["owner"]),
+            (false, false, &[][..], vec!["owner", "performer"]),
+            (true, false, &library_ids[..], vec!["owner"]),
+            (true, true, &[][..], vec!["owner", "guest", "performer"]),
         ] {
             let params = ListArtistsParams {
                 user_id: "u",
@@ -4320,6 +4440,7 @@ mod tests {
                 page_offset: 0,
                 sonic_fingerprint_only: false,
                 hide_compilation_only: hide,
+                include_featured: featured,
             };
             let ArtistList::Page(page) = list_artists(&conn, params).unwrap() else {
                 panic!("expected page");

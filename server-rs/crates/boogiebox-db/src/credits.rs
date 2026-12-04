@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 pub mod discogs;
 pub mod provider;
+pub mod view;
 
 /// What an artist did on a track or album.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -240,11 +241,23 @@ impl CreditContext {
     /// list such as "Earth, Wind & Fire" whole). Names that contain an enabled separator are not "known":
     /// they are most likely combined rows an older scan made.
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
+        Self::load_with(conn, SplitRules::load(conn), None)
+    }
+
+    /// [`CreditContext::load`] with these rules, and these never-split names instead of the stored list when
+    /// given (the settings preview reads rules that aren't saved yet).
+    pub fn load_with(
+        conn: &Connection,
+        rules: SplitRules,
+        exceptions: Option<&[String]>,
+    ) -> rusqlite::Result<Self> {
         let mut ctx = Self {
-            rules: SplitRules::load(conn),
+            rules,
             ..Self::default()
         };
-        if crate::table_exists(conn, "artist_split_exceptions") {
+        if let Some(names) = exceptions {
+            ctx.exceptions = names.iter().map(|n| norm(n)).collect();
+        } else if crate::table_exists(conn, "artist_split_exceptions") {
             let mut stmt = conn.prepare("SELECT name_normalized FROM artist_split_exceptions")?;
             ctx.exceptions = stmt
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -270,6 +283,37 @@ impl CreditContext {
     fn is_exception(&self, name: &str) -> bool {
         self.exceptions.contains(&norm(name))
     }
+
+    /// Why a text stays one artist although an enabled separator is in it: `neverSplit` (on the list) or
+    /// `knownArtist` (an existing artist name). `None` when nothing protects it or there is nothing to split.
+    pub fn protection(&self, text: &str) -> Option<&'static str> {
+        if split_points(text, &self.rules, true).is_empty() {
+            return None;
+        }
+        if self.is_exception(text) {
+            Some("neverSplit")
+        } else if self.known.contains(&norm(text)) {
+            Some("knownArtist")
+        } else {
+            None
+        }
+    }
+}
+
+/// Separators that are off but appear in `text` (the preview says "& is off").
+pub fn disabled_separators_in(text: &str, rules: &SplitRules) -> Vec<&'static str> {
+    ALL_SEPARATORS
+        .iter()
+        .copied()
+        .filter(|s| !rules.enabled(s))
+        .filter(|s| {
+            let only = SplitRules {
+                separators: vec![(*s).to_owned()],
+                title_feat: false,
+            };
+            !split_points(text, &only, true).is_empty()
+        })
+        .collect()
 }
 
 /// Lower-cased, trimmed name: the key used for name matches and the never-split list.
@@ -881,6 +925,43 @@ pub fn replace_album_artists(
     Ok(())
 }
 
+/// The main and featured artists an edited artist text credits, resolved to artist rows (main first), as a
+/// scan of that text would split it. Never empty for a non-empty text.
+pub fn resolve_edited_artist(
+    conn: &Connection,
+    artist_text: &str,
+) -> Result<Vec<ResolvedCredit>, crate::jobs::JobError> {
+    let ctx = CreditContext::load(conn)?;
+    let credits: Vec<Credit> = track_credits(artist_text, "", &CreditTags::default(), &ctx)
+        .into_iter()
+        .filter(|c| matches!(c.role, CreditRole::Main | CreditRole::Featured))
+        .collect();
+    resolve_credits(conn, credits)
+}
+
+/// Rebuilds an album's artist list from album-artist text, as a scan would (split rules, never-split list,
+/// compilation spellings), and points `albums.artist_id` at the first main artist. Used when an edit, not a
+/// scan, sets the album artist.
+pub fn relink_album_artists(
+    conn: &Connection,
+    album_id: &EntityId,
+    album_artist_text: &str,
+) -> Result<(), crate::jobs::JobError> {
+    if !crate::table_exists(conn, "album_artists") {
+        return Ok(());
+    }
+    let text = album_artist_text.trim();
+    let text = if text.is_empty() {
+        "Unknown Artist"
+    } else {
+        text
+    };
+    let ctx = CreditContext::load(conn)?;
+    let resolved = resolve_credits(conn, album_credits(text, &CreditTags::default(), &ctx))?;
+    replace_album_artists(conn, album_id, &resolved)?;
+    Ok(())
+}
+
 // -- Combined artists left over from older scans ---------------------------------------------------
 
 const ORPHAN_ARTIST_SQL: &str = "NOT EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)
@@ -1136,9 +1217,29 @@ pub fn keep_combined_artist(
 pub fn add_split_exception(conn: &Connection, name: &str) -> rusqlite::Result<()> {
     let key = norm(name);
     if !key.is_empty() {
-        conn.execute(
-            "INSERT OR IGNORE INTO artist_split_exceptions(name_normalized) VALUES(?1)",
-            [key],
+        if crate::column_exists(conn, "artist_split_exceptions", "name")? {
+            conn.execute(
+                "INSERT OR IGNORE INTO artist_split_exceptions(name_normalized, name) VALUES(?1, ?2)",
+                params![key, name.trim()],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT OR IGNORE INTO artist_split_exceptions(name_normalized) VALUES(?1)",
+                [key],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Migration `2026-12-07-split-exception-names`: never-split names keep their spelling for Settings
+/// (rows already listed show their lower-cased key until edited).
+pub(crate) fn ensure_split_exception_names_schema(conn: &Connection) -> rusqlite::Result<()> {
+    if crate::table_exists(conn, "artist_split_exceptions")
+        && !crate::column_exists(conn, "artist_split_exceptions", "name")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE artist_split_exceptions ADD COLUMN name TEXT NOT NULL DEFAULT '';",
         )?;
     }
     Ok(())

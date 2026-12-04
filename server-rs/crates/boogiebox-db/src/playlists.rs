@@ -1020,6 +1020,15 @@ pub fn update_album_metadata(
         values.push(entity_id_to_value(target_id));
         let sql = format!("UPDATE albums SET {} WHERE id=?", sets.join(", "));
         conn.execute(&sql, params_from_iter(values))?;
+        // A changed album artist re-links the album to the artists it names, as a scan of that tag would.
+        if next_album_artist != current_album_artist.trim() {
+            crate::credits::relink_album_artists(conn, target_id, &next_album_artist).map_err(
+                |err| match err {
+                    crate::jobs::JobError::Db(inner) => inner,
+                    other => rusqlite::Error::InvalidParameterName(other.to_string()),
+                },
+            )?;
+        }
         if let Some(conflict_id) = conflicting_album.clone() {
             conn.execute(
                 "UPDATE tracks SET album_id=? WHERE album_id=?",

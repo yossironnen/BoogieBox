@@ -901,7 +901,7 @@ fn handle_browse(
                 .unwrap()
                 .filter_map(|r| r.ok())
                 .collect();
-            let items: Vec<String> = rows
+            let mut items: Vec<String> = rows
                 .iter()
                 .map(|(alid, title, count)| {
                     container_xml(
@@ -912,6 +912,27 @@ fn handle_browse(
                         Some(*count),
                     )
                 })
+                .collect();
+            // After the albums: "Appears on", the tracks the artist is featured on elsewhere.
+            let appears = count_appears_on_tracks(conn, artist_id);
+            if appears > 0 && start + rows.len() as i64 >= total && (items.len() as i64) < limit {
+                items.push(container_xml(
+                    &format!("appears:{artist_id}"),
+                    id,
+                    "Appears on",
+                    "object.container",
+                    Some(appears),
+                ));
+            }
+            wrap_browse_response(&items, items.len(), total + i64::from(appears > 0))
+        }
+        id if id.starts_with("appears:") => {
+            let artist_id = &id["appears:".len()..];
+            let total = count_appears_on_tracks(conn, artist_id);
+            let tracks = query_appears_on_tracks(conn, artist_id, start, limit);
+            let items: Vec<String> = tracks
+                .iter()
+                .map(|t| track_to_didl(t, id, local_ip, port))
                 .collect();
             wrap_browse_response(&items, items.len(), total)
         }
@@ -1006,6 +1027,33 @@ fn query_album_tracks(conn: &Connection, album_id: &str, start: i64, limit: i64)
         "{TRACK_SELECT} WHERE t.album_id=?1 ORDER BY t.track_number, t.title LIMIT ?2 OFFSET ?3"
     );
     query_tracks_sql(conn, &sql, &[&album_id, &limit, &start])
+}
+
+/// Tracks an artist is credited on (main or featured) on albums someone else owns.
+const APPEARS_ON_WHERE: &str =
+    "WHERE EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?1
+                   AND ta.role IN ('main', 'featured'))
+       AND COALESCE(t.album_id, '') NOT IN (SELECT id FROM albums WHERE artist_id = ?1)";
+
+fn query_appears_on_tracks(
+    conn: &Connection,
+    artist_id: &str,
+    start: i64,
+    limit: i64,
+) -> Vec<TrackRow> {
+    let sql = format!(
+        "{TRACK_SELECT} {APPEARS_ON_WHERE} ORDER BY al.title, t.track_number, t.title LIMIT ?2 OFFSET ?3"
+    );
+    query_tracks_sql(conn, &sql, &[&artist_id, &limit, &start])
+}
+
+fn count_appears_on_tracks(conn: &Connection, artist_id: &str) -> i64 {
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM tracks t {APPEARS_ON_WHERE}"),
+        rusqlite::params![artist_id],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
 }
 
 fn query_genre_tracks(conn: &Connection, genre: &str, start: i64, limit: i64) -> Vec<TrackRow> {
@@ -1491,6 +1539,29 @@ mod tests {
             8200,
         );
         assert!(artist_container_xml.contains("Test Album"));
+        assert!(!artist_container_xml.contains("Appears on"));
+    }
+
+    #[test]
+    fn an_artist_featured_elsewhere_gets_an_appears_on_container() {
+        let conn = temp_db("browse-appears");
+        let (_artist_id, _album_id, track_id) = seed_track(&conn);
+        conn.execute_batch("INSERT INTO artists(id, name) VALUES ('guest', 'Guest Singer');")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+             VALUES(?1, 'guest', 'featured', '', 0, 'Guest Singer', 'split')",
+            [&track_id],
+        )
+        .unwrap();
+        let browse =
+            |id: &str| handle_browse(&conn, id, "BrowseDirectChildren", 0, 0, &local_ip(), 8200);
+        let guest = browse("artist:guest");
+        assert!(guest.contains("Appears on"));
+        assert!(guest.contains("<TotalMatches>1</TotalMatches>"));
+        let tracks = browse("appears:guest");
+        assert!(tracks.contains("Test Track"));
+        assert!(tracks.contains("<NumberReturned>1</NumberReturned>"));
     }
 
     #[test]

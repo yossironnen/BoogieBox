@@ -17,6 +17,8 @@ import { HeartIcon, HeartToggle, RadioIcon } from '../../components/FavouriteIco
 import { useFavourites } from '../../favourites';
 import type { RadioStation } from '../../radioStations';
 import { MobileFavouritesSection, MobileRadioSection } from './MobileLibraryExtras';
+import { MobileArtistCredits, MobileArtistStats } from './MobileArtistCredits';
+import type { ArtistCredits } from '../../types';
 
 type RootMode = 'artists' | 'favourites' | 'radio';
 
@@ -61,7 +63,18 @@ export default function MobileBrowseView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [rootMode, setRootMode] = useState<RootMode>('artists');
+  const [artistCredits, setArtistCredits] = useState<ArtistCredits | null>(null);
   const favourites = useFavourites();
+
+  useEffect(() => {
+    setArtistCredits(null);
+    if (!selection.artist || selection.album) return;
+    let cancelled = false;
+    api.artistCredits(selection.artist.id)
+      .then((credits) => { if (!cancelled) setArtistCredits(credits); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [selection.artist, selection.album]);
 
   useEffect(() => {
     api.playlists.list().then(setPlaylists).catch(() => {});
@@ -290,7 +303,13 @@ export default function MobileBrowseView({
               <div style={hybridMobileContentStyles.detailMeta}>
                 {selection.album
                   ? `${selection.album.year ?? 'Unknown year'} • ${selection.album.track_count} tracks`
-                  : `${selection.artist?.album_count ?? 0} albums • ${selection.artist?.track_count ?? 0} tracks`}
+                  : (
+                    <MobileArtistStats
+                      albums={selection.artist?.album_count ?? 0}
+                      tracks={selection.artist?.track_count ?? 0}
+                      credits={artistCredits}
+                    />
+                  )}
               </div>
               {atArtist && selection.artist ? (
                 <div style={{ marginTop: 10 }}>
@@ -404,6 +423,13 @@ export default function MobileBrowseView({
             No albums are available for this artist.
           </div>
         )
+      ) : null}
+
+      {atArtist && !loading ? (
+        <MobileArtistCredits
+          credits={artistCredits}
+          onPlay={(list, start) => onPlayTrack(list[start], list)}
+        />
       ) : null}
 
       {atArtist && similarArtists.length > 0 ? (

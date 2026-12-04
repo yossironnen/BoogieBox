@@ -10,12 +10,22 @@ import type { ClientEntityId, Track } from '../types';
 import { fmtTrackDur } from './BrowseView';
 import { formatBytes } from '../utils';
 import { parseTrackTimestamp } from './HomeView';
+import { TrackCreditsPanel } from '../credits/TrackCreditsPanel';
 
 interface Props {
   trackId: ClientEntityId;
   onClose: () => void;
   onSaved?: () => void;
+  /** Opens a credited artist (the Credits tab's names become links). */
+  onOpenArtist?: (artistId: ClientEntityId, name: string) => void;
 }
+
+type InfoTab = 'details' | 'credits';
+
+const TAB_ICONS: Record<InfoTab, string> = {
+  details: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16v-4M12 8h.01',
+  credits: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+};
 
 const inputStyle: React.CSSProperties = {
   background: 'var(--bg)',
@@ -77,7 +87,8 @@ function fmtDateTime(value?: string | null): string {
 }
 
 /** Track Info Modal is part of this module's public API. */
-export default function TrackInfoModal({ trackId, onClose, onSaved }: Props) {
+export default function TrackInfoModal({ trackId, onClose, onSaved, onOpenArtist }: Props) {
+  const [tab, setTab]             = useState<InfoTab>('details');
   const [track, setTrack]         = useState<Track | null>(null);
   const [loading, setLoading]     = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -221,13 +232,49 @@ export default function TrackInfoModal({ trackId, onClose, onSaved }: Props) {
           <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 20, lineHeight: 1, padding: 4, flexShrink: 0 }}>✕</button>
         </div>
 
+        {/* Tabs */}
+        <div role="tablist" style={{ display: 'flex', gap: 4, padding: '8px 24px 0', borderBottom: '1px solid var(--border)' }}>
+          {(['details', 'credits'] as InfoTab[]).map((key) => {
+            const active = tab === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(key)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6,
+                  padding: '8px 12px', marginBottom: -1,
+                  background: 'none', border: 'none',
+                  borderBottom: `2px solid ${active ? 'var(--accent)' : 'transparent'}`,
+                  color: active ? 'var(--text)' : 'var(--text-muted)',
+                  fontSize: 14, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
+                }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={TAB_ICONS[key]} />
+                </svg>
+                {key === 'details' ? 'Details' : 'Credits'}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Body */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 20 }}>
 
           {loading && <div style={{ fontSize: 14, color: 'var(--text-muted)' }}>Loading…</div>}
           {loadError && <div style={{ fontSize: 14, color: '#f87171' }}>{loadError}</div>}
 
-          {track && (<>
+          {tab === 'credits' && (
+            <TrackCreditsPanel
+              trackId={trackId}
+              onOpenArtist={onOpenArtist ? (id, name) => { onOpenArtist(id, name); onClose(); } : undefined}
+            />
+          )}
+
+          {track && tab === 'details' && (<>
             {/* File */}
             <div>
               <SectionLabel>File</SectionLabel>
@@ -367,7 +414,7 @@ export default function TrackInfoModal({ trackId, onClose, onSaved }: Props) {
         </div>
 
         {/* Footer */}
-        <div style={{ padding: '14px 24px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+        <div style={{ padding: '14px 24px', borderTop: '1px solid var(--border)', display: tab === 'details' ? 'flex' : 'none', justifyContent: 'flex-end', gap: 10 }}>
           <button
             onClick={onClose}
             style={{ padding: '8px 18px', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, color: 'var(--text)', fontSize: 15, cursor: 'pointer', fontFamily: 'var(--font), monospace' }}

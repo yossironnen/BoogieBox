@@ -337,7 +337,9 @@ pub fn list_artists_needing_musicbrainz_id(
          FROM artists ar
          WHERE ar.musicbrainz_artist_id IS NULL
            AND TRIM(ar.name) <> ''
-           AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)
+           -- Featured artists are enriched too (decision D6); composer-only ones are not.
+           AND (EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)
+                OR EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = ar.id AND ta.role IN ('main', 'featured')))
            AND (ar.musicbrainz_identity_checked_at IS NULL
                 OR ar.musicbrainz_identity_checked_at < datetime('now', ?1))
          ORDER BY ar.play_count DESC, ar.track_count DESC, ar.id
@@ -446,24 +448,37 @@ pub fn seed_audio_profile(conn: &Connection, artist_id: &EntityId) -> rusqlite::
 
 // ── Candidate pools ─────────────────────────────────────────────────────────
 
-/// Up to `per_artist` random track ids for each artist.
+/// Up to `per_artist` random track ids for each artist: tracks they're the artist of, or credited on as a
+/// main or featured artist.
 pub fn radio_ids_for_artists(
     conn: &Connection,
     artist_ids: &[EntityId],
     per_artist: i64,
 ) -> rusqlite::Result<Vec<EntityId>> {
+    let links = crate::table_exists(conn, "track_artists");
     let mut out = Vec::new();
     for chunk in artist_ids.chunks(200) {
+        let ph = placeholders(chunk.len());
+        let credited = if links {
+            format!(
+                " UNION SELECT ta.track_id, ta.artist_id FROM track_artists ta
+                   WHERE ta.artist_id IN ({ph}) AND ta.role IN ('main', 'featured')"
+            )
+        } else {
+            String::new()
+        };
         let sql = format!(
-            "WITH ranked AS (
-               SELECT t.id AS id,
-                      ROW_NUMBER() OVER (PARTITION BY t.artist_id ORDER BY RANDOM()) AS rn
-               FROM tracks t WHERE t.artist_id IN ({})
+            "WITH credited AS (
+               SELECT t.id AS id, t.artist_id AS artist FROM tracks t WHERE t.artist_id IN ({ph}){credited}
+             ), ranked AS (
+               SELECT id, ROW_NUMBER() OVER (PARTITION BY artist ORDER BY RANDOM()) AS rn FROM credited
              )
-             SELECT id FROM ranked WHERE rn <= ?",
-            placeholders(chunk.len())
+             SELECT DISTINCT id FROM ranked WHERE rn <= ?"
         );
         let mut values: Vec<Value> = chunk.iter().map(id_to_value).collect();
+        if links {
+            values.extend(chunk.iter().map(id_to_value));
+        }
         values.push(Value::Integer(per_artist));
         let ids: Vec<EntityId> = conn
             .prepare(&sql)?
@@ -1004,6 +1019,23 @@ mod tests {
 
         let seed_ids = radio_ids_for_artists(&conn, std::slice::from_ref(&seed), 5).unwrap();
         assert_eq!(seed_ids, vec![EntityId::Str("s1".into())]);
+        // A track the seed artist is featured on joins the seed pool.
+        conn.execute(
+            "INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+             VALUES('c1', ?1, 'featured', '', 0, 'Seed', 'split')",
+            [&seed],
+        )
+        .unwrap();
+        let mut with_featured: Vec<String> =
+            radio_ids_for_artists(&conn, std::slice::from_ref(&seed), 5)
+                .unwrap()
+                .iter()
+                .map(|i| i.to_string())
+                .collect();
+        with_featured.sort();
+        assert_eq!(with_featured, vec!["c1", "s1"]);
+        conn.execute("DELETE FROM track_artists WHERE track_id = 'c1'", [])
+            .unwrap();
         let capped = radio_ids_for_artists(&conn, &[EntityId::Str("b".into())], 1).unwrap();
         assert_eq!(capped.len(), 1);
 

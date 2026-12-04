@@ -58,6 +58,7 @@ describe('smart playlist rules', () => {
     const cases: [Partial<DraftRule> & Pick<DraftRule, 'field'>, string][] = [
       [{ field: 'artist', text: '  ' }, 'Enter an artist name.'],
       [{ field: 'album', text: '' }, 'Enter an album name.'],
+      [{ field: 'composer', text: ' ' }, 'Enter a composer name.'],
       [{ field: 'genre', text: '' }, 'Choose a genre.'],
       [{ field: 'year', text: '0' }, 'Enter a year from 1 to 9999.'],
       [{ field: 'year', operator: 'between', text: '2001', text2: '1994' }, COPY.between],
@@ -76,6 +77,7 @@ describe('smart playlist rules', () => {
     }
     expect(ruleValue({ ...newRule('last_played_at'), operator: 'is_missing' })).toEqual({});
     expect(ruleValue({ ...newRule('bpm'), text: '120.5' })).toEqual({ value: 120.5 });
+    expect(ruleValue({ ...newRule('composer'), text: ' Bach ' })).toEqual({ value: 'Bach' });
   });
 
   it('checks the limits', () => {

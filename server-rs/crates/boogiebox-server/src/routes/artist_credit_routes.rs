@@ -10,7 +10,7 @@ use axum::{
     Json, Router,
 };
 use boogiebox_db::{
-    credits::{self, provider, ReviewOutcome},
+    credits::{self, provider, view, ReviewOutcome},
     music::coerce_entity_id,
 };
 
@@ -32,7 +32,86 @@ pub fn artist_credit_router(state: SharedState) -> Router {
             "/api/admin/artist-credits/libraries/{id}",
             get(get_switches_handler).put(put_switches_handler),
         )
+        .route(
+            "/api/admin/artist-credits/rules",
+            get(get_rules_handler).put(put_rules_handler),
+        )
+        .route("/api/admin/artist-credits/preview", post(preview_handler))
         .with_state(state)
+}
+
+async fn get_rules_handler(State(state): State<SharedState>, _admin: AdminUser) -> Response {
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    match tokio::task::spawn_blocking(move || {
+        view::credit_rules(&db.lock().unwrap_or_else(|p| p.into_inner()))
+    })
+    .await
+    {
+        Ok(Ok(rules)) => (StatusCode::OK, Json(rules)).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
+}
+
+/// Saves the separators, the title "(feat. X)" switch and the never-split list (applied from the next scan).
+async fn put_rules_handler(
+    State(state): State<SharedState>,
+    _admin: AdminUser,
+    Json(rules): Json<view::CreditRules>,
+) -> Response {
+    if rules.exceptions.len() > 2000 {
+        return error(StatusCode::BAD_REQUEST, "Too many never-split names");
+    }
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    match tokio::task::spawn_blocking(move || {
+        view::save_credit_rules(&db.lock().unwrap_or_else(|p| p.into_inner()), rules)
+    })
+    .await
+    {
+        Ok(Ok(saved)) => (StatusCode::OK, Json(saved)).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct PreviewRequest {
+    rules: view::CreditRules,
+    names: Vec<String>,
+}
+
+/// How unsaved rules read some artist names.
+async fn preview_handler(
+    State(state): State<SharedState>,
+    _admin: AdminUser,
+    Json(request): Json<PreviewRequest>,
+) -> Response {
+    if request.rules.exceptions.len() > 2000 {
+        return error(StatusCode::BAD_REQUEST, "Too many never-split names");
+    }
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    let names: Vec<String> = request
+        .names
+        .into_iter()
+        .take(view::PREVIEW_LIMIT)
+        .map(|n| n.chars().take(256).collect())
+        .collect();
+    match tokio::task::spawn_blocking(move || {
+        view::preview(
+            &db.lock().unwrap_or_else(|p| p.into_inner()),
+            request.rules,
+            &names,
+        )
+    })
+    .await
+    {
+        Ok(Ok(lines)) => (StatusCode::OK, Json(lines)).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
 }
 
 /// A library's provider-credit switches (MusicBrainz exact ids, MusicBrainz search matches, Discogs).
@@ -306,6 +385,129 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    fn json_request(
+        method: &str,
+        uri: &str,
+        cookie: &str,
+        body: serde_json::Value,
+    ) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rules_save_and_preview_for_admins_only() {
+        let (app, pool) = new_test_app_with_pool("credit-rules");
+        let cookie = admin_cookie(&pool);
+        let (status, body) =
+            send(app.clone(), get("/api/admin/artist-credits/rules", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let rules = json_body(&body);
+        assert_eq!(
+            rules["separators"],
+            serde_json::json!(["feat.", "ft.", "featuring", ";"])
+        );
+        assert_eq!(rules["titleFeat"], true);
+        assert_eq!(rules["available"].as_array().unwrap().len(), 10);
+
+        let next = serde_json::json!({
+            "separators": ["feat.", "&"], "titleFeat": false, "exceptions": ["Simon & Garfunkel"]
+        });
+        let user = seed_user_session(&pool, "u1");
+        let (status, _) = send(
+            app.clone(),
+            json_request(
+                "PUT",
+                "/api/admin/artist-credits/rules",
+                &user,
+                next.clone(),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(
+            app.clone(),
+            json_request(
+                "PUT",
+                "/api/admin/artist-credits/rules",
+                &cookie,
+                next.clone(),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = send(app.clone(), get("/api/admin/artist-credits/rules", &cookie)).await;
+        assert_eq!(json_body(&body)["exceptions"][0], "Simon & Garfunkel");
+
+        let (status, body) = send(
+            app,
+            json_request(
+                "POST",
+                "/api/admin/artist-credits/preview",
+                &cookie,
+                serde_json::json!({ "rules": next, "names": ["A & B", "Simon & Garfunkel"] }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let lines = json_body(&body);
+        assert_eq!(lines[0]["credits"].as_array().unwrap().len(), 2);
+        assert_eq!(lines[1]["kept"], "neverSplit");
+    }
+
+    #[tokio::test]
+    async fn track_and_artist_credits_are_readable_by_any_user() {
+        let (app, pool) = new_test_app_with_pool("credit-reads");
+        pool.lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO libraries(id, name, path) VALUES('lib', 'Lib', '/m');
+                 INSERT INTO artists(id, name) VALUES('a1', 'Main'), ('a2', 'Guest');
+                 INSERT INTO albums(id, title, artist_id, album_artist) VALUES('al', 'Album', 'a1', 'Main');
+                 INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, artist_credit)
+                   VALUES('t1', 'lib', 'a1', 'al', 'Song', '/m/1.mp3', 'Main feat. Guest');
+                 DELETE FROM track_artists;
+                 INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source)
+                   VALUES('t1', 'a1', 'main', '', 0, 'Main', 'split'), ('t1', 'a2', 'featured', '', 0, 'Guest', 'split');",
+            )
+            .unwrap();
+        let cookie = seed_user_session(&pool, "u1");
+        let (status, body) = send(app.clone(), get("/api/tracks/t1/credits", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let view = json_body(&body);
+        assert_eq!(view["creditText"], "Main feat. Guest");
+        assert_eq!(view["credits"][1]["role"], "featured");
+        let (status, _) = send(app.clone(), get("/api/tracks/nope/credits", &cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (_, body) = send(app.clone(), get("/api/artists/a2/credits", &cookie)).await;
+        let credits = json_body(&body);
+        assert_eq!(credits["counts"]["featured"], 1);
+        assert_eq!(credits["tracks"][0]["roles"][0], "featured");
+        assert_eq!(credits["tracks"][0]["artists"][1]["name"], "Guest");
+        let (_, body) = send(app.clone(), get("/api/artists/a2/tracks", &cookie)).await;
+        assert_eq!(json_body(&body).as_array().unwrap().len(), 1);
+        let (_, body) = send(
+            app.clone(),
+            get("/api/artists/a2/tracks?scope=main", &cookie),
+        )
+        .await;
+        assert!(json_body(&body).as_array().unwrap().is_empty());
+        let (status, _) = send(
+            app.clone(),
+            get("/api/artists/a2/tracks?scope=bad", &cookie),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, body) = send(app, get("/api/albums/al/tracks", &cookie)).await;
+        assert_eq!(json_body(&body)[0]["artists"][0]["role"], "main");
     }
 
     #[tokio::test]

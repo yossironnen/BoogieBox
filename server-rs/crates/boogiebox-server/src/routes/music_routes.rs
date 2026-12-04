@@ -54,6 +54,8 @@ pub fn music_router(state: SharedState) -> Router {
         .route("/api/artists/{id}", get(get_artist_handler))
         .route("/api/artists/{id}/similar", get(similar_artists_handler))
         .route("/api/artists/{id}/albums", get(artist_albums_handler))
+        .route("/api/artists/{id}/credits", get(artist_credits_handler))
+        .route("/api/artists/{id}/tracks", get(artist_tracks_handler))
         .route(
             "/api/artists/{id}/appears-on",
             get(artist_appears_on_handler),
@@ -102,6 +104,7 @@ pub fn music_router(state: SharedState) -> Router {
         )
         .route("/api/tracks/{id}", get(get_track_handler))
         .route("/api/tracks/{id}/metadata", put(track_metadata_handler))
+        .route("/api/tracks/{id}/credits", get(track_credits_handler))
         // Library radio ("Play library radio"). `/api/auto-dj/tracks` is the pre-0.9.57 path, kept one release.
         .route("/api/library-radio/tracks", get(library_radio_handler))
         .route("/api/auto-dj/tracks", get(library_radio_handler))
@@ -206,6 +209,7 @@ struct ArtistBrowseQuery {
     paged: Option<String>,
     sonic_fingerprint_only: Option<String>,
     hide_compilation_only: Option<String>,
+    include_featured: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -605,6 +609,11 @@ async fn list_artists_handler(
         .as_deref()
         .map(|s| s == "true" || s == "1")
         .unwrap_or(false);
+    let include_featured = q
+        .include_featured
+        .as_deref()
+        .map(|s| s == "true" || s == "1")
+        .unwrap_or(false);
 
     let user_id = user.id.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -627,6 +636,7 @@ async fn list_artists_handler(
                 page_offset,
                 sonic_fingerprint_only,
                 hide_compilation_only,
+                include_featured,
             },
         )
     })
@@ -889,6 +899,103 @@ async fn artist_albums_handler(
     .await
     {
         Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        _ => internal_error(),
+    }
+}
+
+/// An artist's Credits section (tracks they are credited on other than as the track's own artist).
+async fn artist_credits_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<ArtistAlbumsQuery>,
+) -> impl IntoResponse {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let artist_id = coerce_entity_id(&id);
+    let library_ids = parse_library_ids(q.library_ids.as_deref(), q.library_id.as_deref());
+    let user_id = user.id;
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::credits::view::artist_credits(
+            &db.lock().unwrap_or_else(|p| p.into_inner()),
+            &user_id,
+            &artist_id,
+            &library_ids,
+        )
+    })
+    .await
+    {
+        Ok(Ok(credits)) => (StatusCode::OK, Json(credits)).into_response(),
+        _ => internal_error(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ArtistTracksQuery {
+    library_id: Option<String>,
+    library_ids: Option<String>,
+    /// `all` (default: every track the artist performs on) or `main` (only their own tracks).
+    scope: Option<String>,
+}
+
+/// The artist page's Play: every track the artist performs on, their own albums first.
+async fn artist_tracks_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<ArtistTracksQuery>,
+) -> impl IntoResponse {
+    let main_only = match q.scope.as_deref().unwrap_or("all") {
+        "all" => false,
+        "main" => true,
+        _ => return bad_request("scope must be all or main"),
+    };
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let artist_id = coerce_entity_id(&id);
+    let library_ids = parse_library_ids(q.library_ids.as_deref(), q.library_id.as_deref());
+    let user_id = user.id;
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::credits::view::artist_play_tracks(
+            &db.lock().unwrap_or_else(|p| p.into_inner()),
+            &user_id,
+            &artist_id,
+            &library_ids,
+            main_only,
+        )
+    })
+    .await
+    {
+        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        _ => internal_error(),
+    }
+}
+
+/// A track's credits for Track Info: the tagged artist text and every credited artist with role and source.
+async fn track_credits_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let track_id = coerce_entity_id(&id);
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::credits::view::track_credits_view(
+            &db.lock().unwrap_or_else(|p| p.into_inner()),
+            &track_id,
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(view))) => (StatusCode::OK, Json(view)).into_response(),
+        Ok(Ok(None)) => not_found("Track not found"),
         _ => internal_error(),
     }
 }

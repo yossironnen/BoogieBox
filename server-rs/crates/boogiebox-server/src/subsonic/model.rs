@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use boogiebox_db::subsonic::{Annotations, SubsonicAlbum, SubsonicArtist, SubsonicSong};
+use boogiebox_db::subsonic::{
+    Annotations, CreditLink, SubsonicAlbum, SubsonicArtist, SubsonicSong,
+};
 
 use super::response::Node;
 use crate::ffmpeg;
@@ -109,6 +111,64 @@ fn id_name(id: Option<&str>, name: Option<&str>) -> Vec<Node> {
     }
 }
 
+fn performer(link: &CreditLink) -> bool {
+    matches!(link.role.as_str(), "main" | "featured")
+}
+
+fn artist_ref(link: &CreditLink) -> Node {
+    Node::new("x")
+        .attr("id", link.artist_id.as_str())
+        .attr("name", link.name.as_str())
+}
+
+/// OpenSubsonic `artists`: the credited main and featured artists, else the one stored artist.
+fn credited_artists(links: Option<&Vec<CreditLink>>, fallback: Vec<Node>) -> Vec<Node> {
+    let credited: Vec<Node> = links
+        .into_iter()
+        .flatten()
+        .filter(|l| performer(l))
+        .map(artist_ref)
+        .collect();
+    if credited.is_empty() {
+        fallback
+    } else {
+        credited
+    }
+}
+
+/// OpenSubsonic `contributors`: composer, remixer, conductor, producer and performer credits.
+fn contributors(links: Option<&Vec<CreditLink>>) -> Vec<Node> {
+    links
+        .into_iter()
+        .flatten()
+        .filter(|l| !performer(l))
+        .map(|l| {
+            Node::new("x")
+                .attr("role", l.role.as_str())
+                .opt(
+                    "subRole",
+                    Some(l.sub_role.clone()).filter(|s| !s.is_empty()),
+                )
+                .object(
+                    Node::new("artist")
+                        .attr("id", l.artist_id.as_str())
+                        .attr("name", l.name.as_str()),
+                )
+        })
+        .collect()
+}
+
+/// OpenSubsonic `displayComposer`: the composers' names joined.
+fn display_composer(links: Option<&Vec<CreditLink>>) -> Option<String> {
+    let names: Vec<&str> = links
+        .into_iter()
+        .flatten()
+        .filter(|l| l.role == "composer")
+        .map(|l| l.name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
 fn genre_list(genres: &[String]) -> Vec<Node> {
     genres
         .iter()
@@ -125,6 +185,7 @@ pub fn song_node(song: &SubsonicSong, ann: &Annotations) -> Node {
         .as_deref()
         .map(album_cover_id)
         .unwrap_or_else(|| format!("tr-{}", song.id));
+    let credits = ann.credits.get(&song.id);
     let mut node = Node::new("song")
         .attr("id", &song.id)
         .opt("parent", song.album_id.clone())
@@ -167,19 +228,27 @@ pub fn song_node(song: &SubsonicSong, ann: &Annotations) -> Node {
         .opt("channelCount", song.channels)
         .opt("displayArtist", song.artist.clone())
         .opt("displayAlbumArtist", song.album_artist.clone())
+        .opt("displayComposer", display_composer(credits))
         .list("genres", genre_list(&genres))
         .opt_object(ann.loudness.get(&song.id).map(replay_gain_node))
         .list(
             "artists",
-            id_name(song.artist_id.as_deref(), song.artist.as_deref()),
+            credited_artists(
+                credits,
+                id_name(song.artist_id.as_deref(), song.artist.as_deref()),
+            ),
         )
         .list(
             "albumArtists",
-            id_name(
-                song.album_artist_id.as_deref(),
-                song.album_artist.as_deref(),
+            credited_artists(
+                ann.album_artists.get(&song.id),
+                id_name(
+                    song.album_artist_id.as_deref(),
+                    song.album_artist.as_deref(),
+                ),
             ),
         )
+        .list("contributors", contributors(credits))
 }
 
 /// OpenSubsonic `replayGain` for a song. Gains are relative to the ReplayGain 2.0 reference
@@ -279,9 +348,12 @@ pub fn album_id3_node(album: &SubsonicAlbum, ann: &Annotations) -> Node {
         .list("genres", genre_list(&genres))
         .list(
             "artists",
-            id_name(
-                album.artist_id.as_deref(),
-                Some(album.artist.as_str()).filter(|a| !a.is_empty()),
+            credited_artists(
+                ann.credits.get(&album.id),
+                id_name(
+                    album.artist_id.as_deref(),
+                    Some(album.artist.as_str()).filter(|a| !a.is_empty()),
+                ),
             ),
         )
 }

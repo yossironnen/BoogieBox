@@ -13,6 +13,7 @@ const { apiMock } = vi.hoisted(() => ({
     albumArtUrl: vi.fn(() => '/cover.jpg'),
     trackLyrics: vi.fn(),
     trackSonicFingerprint: vi.fn(),
+    trackCredits: vi.fn(),
   },
 }));
 
@@ -233,6 +234,29 @@ describe('MobileNowPlayingView', () => {
     expect(Math.min(...bins)).toBe(0);
     expect(Math.max(...bins)).toBe(1);
     expect(bins.some((value) => value === 0.5)).toBe(true);
+  });
+
+  it('opens the only credited artist, or lets the user choose among several', async () => {
+    const track = { id: '1', file_path: 'x', file_name: 'song.mp3', title: 'Song', artist: 'A feat. B', album: 'Album', album_id: '9', duration: 120 } as any;
+    const props = {
+      snapshot: { currentTrack: track, currentTime: 0, duration: 120, isPlaying: true, volume: 0.5, muted: false, loading: false, audioError: null },
+      playerState: { queue: [track], currentIndex: 0, isPlaying: true, playToken: 1 },
+      onStateChange: vi.fn(),
+    };
+    const credit = (artistId: string, name: string, role: string) => ({ role, subRole: '', artistId, name, creditedName: name, mbid: null, source: 'split' });
+    const onOpenArtist = vi.fn();
+    const onOpenAlbum = vi.fn();
+    apiMock.trackCredits.mockResolvedValueOnce({ creditText: 'A', credits: [credit('a', 'A', 'main'), credit('w', 'W', 'composer')] });
+    render(<MobileNowPlayingView {...props} onOpenArtist={onOpenArtist} onOpenAlbum={onOpenAlbum} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Go to artist A feat. B' }));
+    await waitFor(() => expect(onOpenArtist).toHaveBeenCalledWith({ id: 'a', name: 'A', role: 'main' }));
+
+    apiMock.trackCredits.mockResolvedValueOnce({ creditText: 'A feat. B', credits: [credit('a', 'A', 'main'), credit('b', 'B', 'featured')] });
+    fireEvent.click(screen.getByRole('button', { name: 'Go to artist A feat. B' }));
+    const sheet = await screen.findByRole('menu', { name: 'Go to artist' });
+    fireEvent.click(within(sheet).getByRole('menuitem', { name: /BFeatured/ }));
+    expect(onOpenArtist).toHaveBeenLastCalledWith({ id: 'b', name: 'B', role: 'featured' });
+    expect(screen.queryByRole('menu', { name: 'Go to artist' })).not.toBeInTheDocument();
   });
 
   it('opens the Sleep tool and shows a running timer', () => {

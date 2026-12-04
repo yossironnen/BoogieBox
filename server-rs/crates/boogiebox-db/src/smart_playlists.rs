@@ -180,6 +180,7 @@ pub(crate) fn err(path: impl Into<String>, code: RuleErrorCode) -> RuleError {
 enum TextField {
     Artist,
     Album,
+    Composer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -487,7 +488,7 @@ fn allowed_operators(field: &str) -> Option<&'static [&'static str]> {
     const TEXT: &[&str] = &["is", "is_not", "contains", "not_contains"];
     const KNOWN_NUMBER: &[&str] = &["is", "gte", "lte", "between", "is_missing", "is_present"];
     Some(match field {
-        "artist" | "album" => TEXT,
+        "artist" | "album" | "composer" => TEXT,
         "genre" => &["is", "is_not", "is_missing", "is_present"],
         "style" => &["is", "is_not", "is_within"],
         "year" | "rating" | "bpm" => KNOWN_NUMBER,
@@ -541,15 +542,15 @@ fn check_rule(rule: &mut Rule, path: &str, errors: &mut Vec<RuleError>) -> Optio
     let present = op == "is_present";
     let field = rule.field.clone();
     match field.as_str() {
-        "artist" | "album" => {
+        "artist" | "album" | "composer" => {
             let Some(text) = text_value(rule.value.as_ref()) else {
                 return bad(errors, RuleErrorCode::BadValue);
             };
             rule.value = Some(Json::String(text.clone()));
-            let text_field = if field == "artist" {
-                TextField::Artist
-            } else {
-                TextField::Album
+            let text_field = match field.as_str() {
+                "artist" => TextField::Artist,
+                "album" => TextField::Album,
+                _ => TextField::Composer,
             };
             let text_op = match op {
                 "is" => TextOp::Is,
@@ -771,6 +772,7 @@ const ARTIST_NAME: &str = "TRIM(COALESCE(ar.name, ''))";
 const ALBUM_ARTIST: &str = "TRIM(t.album_artist)";
 const ALBUM_TITLE: &str = "TRIM(COALESCE(al.title, ''))";
 const GENRE: &str = "TRIM(COALESCE(t.genre, ''))";
+const COMPOSER: &str = "TRIM(COALESCE(t.composer, ''))";
 pub(crate) const BPM: &str =
     "(CASE WHEN t.bpm > 0 THEN t.bpm WHEN t.bpm_detected > 0 THEN t.bpm_detected END)";
 const LAST_PLAYED: &str = "NULLIF(s.last_played_at, '')";
@@ -854,33 +856,44 @@ fn compile_condition(
 ) -> rusqlite::Result<String> {
     Ok(match cond {
         Condition::Text(field, op, value) => {
-            let cols: &[&str] = match field {
+            // Artist and composer rules also match every artist credited in that role on the track.
+            let (cols, link_roles): (&[&str], Option<&str>) = match field {
                 TextField::Artist => {
                     c.artists = true;
-                    &[ARTIST_NAME, ALBUM_ARTIST]
+                    (&[ARTIST_NAME, ALBUM_ARTIST], Some("'main', 'featured'"))
                 }
                 TextField::Album => {
                     c.albums = true;
-                    &[ALBUM_TITLE]
+                    (&[ALBUM_TITLE], None)
                 }
+                TextField::Composer => (&[COMPOSER], Some("'composer'")),
             };
+            let link_roles = link_roles.filter(|_| crate::table_exists(ctx.conn, "track_artists"));
             let slot = c.bind(value.clone());
-            let test = |col: &&str| match op {
+            let test = |col: &str| match op {
                 TextOp::Is | TextOp::IsNot => format!("{col} = {slot} COLLATE NOCASE"),
                 TextOp::Contains | TextOp::NotContains => {
                     format!("instr(lower({col}), lower({slot})) > 0")
                 }
             };
-            let matched = cols.iter().map(test).collect::<Vec<_>>().join(" OR ");
+            let linked = |cond: String| {
+                link_roles.map(|roles| {
+                    format!(
+                        "EXISTS (SELECT 1 FROM track_artists ta JOIN artists la ON la.id = ta.artist_id
+                                 WHERE ta.track_id = t.id AND ta.role IN ({roles}){cond})"
+                    )
+                })
+            };
+            let mut tests: Vec<String> = cols.iter().map(|col| test(col)).collect();
+            tests.extend(linked(format!(" AND {}", test("TRIM(la.name)"))));
+            let matched = tests.join(" OR ");
             match op {
                 TextOp::Is | TextOp::Contains => matched,
                 TextOp::IsNot | TextOp::NotContains => {
-                    let known = cols
-                        .iter()
-                        .map(|col| format!("{col} <> ''"))
-                        .collect::<Vec<_>>()
-                        .join(" OR ");
-                    format!("({known}) AND NOT ({matched})")
+                    let mut known: Vec<String> =
+                        cols.iter().map(|col| format!("{col} <> ''")).collect();
+                    known.extend(linked(String::new()));
+                    format!("({}) AND NOT ({matched})", known.join(" OR "))
                 }
             }
         }
@@ -2430,6 +2443,39 @@ mod tests {
         assert!(
             one("artist", "is", "x' OR 1=1 --").is_empty(),
             "values are bound"
+        );
+    }
+
+    #[test]
+    fn artist_rules_match_featured_credits_and_composer_rules_match_text_and_links() {
+        let conn = fixture();
+        conn.execute_batch(
+            "INSERT INTO artists(id, name) VALUES ('a4', 'Horace Andy'), ('a5', 'Robert Del Naja');
+             INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source) VALUES
+               ('t1', 'a1', 'main', '', 0, 'Massive Attack', 'split'),
+               ('t1', 'a4', 'featured', '', 0, 'Horace Andy', 'split'),
+               ('t1', 'a5', 'composer', '', 0, 'Robert Del Naja', 'role_tag');
+             UPDATE tracks SET composer = 'Simon Green' WHERE id = 't2';",
+        )
+        .unwrap();
+        let one = |field: &str, op: &str, value: &str| {
+            titles(
+                &conn,
+                "alice",
+                def("all", vec![rule(field, op, Some(json!(value)))]),
+            )
+        };
+        assert_eq!(one("artist", "is", "horace andy"), ["Arc"]);
+        assert_eq!(
+            one("artist", "is_not", "Horace Andy"),
+            ["Bloom", "Cove", "Dusk", "Echo"]
+        );
+        assert_eq!(one("composer", "contains", "del naja"), ["Arc"]);
+        assert_eq!(one("composer", "is", "Simon Green"), ["Bloom"]);
+        assert_eq!(
+            one("composer", "is_not", "Simon Green"),
+            ["Arc"],
+            "only tracks with a composer"
         );
     }
 

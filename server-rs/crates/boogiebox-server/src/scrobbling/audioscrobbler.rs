@@ -215,6 +215,7 @@ mod tests {
             title: "Army of Me".into(),
             album: Some("Post".into()),
             duration_secs: Some(234),
+            ..Default::default()
         }
     }
 

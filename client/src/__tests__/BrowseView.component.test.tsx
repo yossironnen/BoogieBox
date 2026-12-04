@@ -18,6 +18,8 @@ const { apiMock } = vi.hoisted(() => ({
     albumChangeCursor: vi.fn(),
     artistAlbums: vi.fn(),
     artistAppearsOn: vi.fn(),
+    artistCredits: vi.fn(),
+    artistTracks: vi.fn(),
     artistSimilar: vi.fn(),
     resolveArtistReleaseTypes: vi.fn(),
     albumTracks: vi.fn(),
@@ -102,6 +104,8 @@ describe('BrowseView component flows', () => {
     apiMock.scanJobs.active.mockResolvedValue([]);
     apiMock.artistAlbums.mockResolvedValue([album]);
     apiMock.artistAppearsOn.mockResolvedValue([]);
+    apiMock.artistCredits.mockResolvedValue({ counts: {}, performed_tracks: 0, tracks: [] });
+    apiMock.artistTracks.mockResolvedValue([]);
     apiMock.artistSimilar.mockResolvedValue({ sourceArtistId: '1', artists: [] });
     apiMock.resolveArtistReleaseTypes.mockResolvedValue({ updated: false });
     apiMock.albumTracks.mockResolvedValue(tracks);
@@ -660,6 +664,55 @@ describe('BrowseView component flows', () => {
 
     fireEvent.keyDown(screen.getByRole('slider', { name: 'Top Song track rating' }), { key: 'Home' });
     await waitFor(() => expect(apiMock.setTrackRating).toHaveBeenCalledWith('1', 0.5));
+  });
+
+  it('shows credit stats, plays featured tracks too and lists the Credits section on the artist page', async () => {
+    const playTrack = vi.fn();
+    const own = makeTrack('1', 'Top Song');
+    const guestSpot = { ...makeTrack('7', 'Guest Spot'), artist: 'Other feat. Artist One', artists: [{ id: 'o1', name: 'Other', role: 'main' as const }, { id: '1', name: 'Artist One', role: 'featured' as const }] };
+    apiMock.artistCredits.mockResolvedValue({
+      counts: { featured: 1, composer: 2 },
+      performed_tracks: 3,
+      tracks: [{ ...guestSpot, roles: ['featured'] }],
+    });
+    apiMock.artistTracks.mockResolvedValue([own, guestSpot]);
+    apiMock.artist.mockImplementation(async (id: string) => ({ id, name: id === 'o1' ? 'Other' : 'Artist One', track_count: 1, album_count: 1 }));
+
+    render(<BrowseView playTrack={playTrack} playAlbumInVinylMode={vi.fn()} addToQueue={vi.fn()} libraries={[]} />);
+    await waitFor(() => expect(apiMock.artists).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('Artist One'));
+
+    expect(await screen.findByTestId('artist-stat-featured')).toHaveTextContent('1 featured on');
+    expect(screen.getByTestId('artist-stat-written')).toHaveTextContent('2 written');
+    expect(screen.getByTestId('artist-stat-tracks')).toHaveTextContent('3 tracks');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play Artist One' }));
+    await waitFor(() => expect(playTrack).toHaveBeenCalledWith(own, [own, guestSpot]));
+    expect(apiMock.artistTracks).toHaveBeenCalledWith('1', 'all', undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Main tracks only' }));
+    await waitFor(() => expect(apiMock.artistTracks).toHaveBeenCalledWith('1', 'main', undefined));
+
+    const section = await screen.findByTestId('artist-credits');
+    expect(section).toHaveTextContent('Guest Spot');
+    fireEvent.click(within(section).getByRole('button', { name: 'Open artist Other' }));
+    await waitFor(() => expect(apiMock.artist).toHaveBeenCalledWith('o1'));
+  });
+
+  it('links each credited artist in an album track row and hides an artist equal to the album artist', async () => {
+    const plain = makeTrack('1', 'Plain Song');
+    const duet = { ...makeTrack('2', 'Duet'), artist: 'Artist One feat. Guest', artists: [{ id: '1', name: 'Artist One', role: 'main' as const }, { id: 'g1', name: 'Guest', role: 'featured' as const }] };
+    apiMock.albumTracks.mockResolvedValue([plain, duet]);
+    apiMock.artist.mockResolvedValue({ id: 'g1', name: 'Guest', track_count: 0, album_count: 0 });
+
+    render(<BrowseView playTrack={vi.fn()} playAlbumInVinylMode={vi.fn()} addToQueue={vi.fn()} libraries={[]} />);
+    await waitFor(() => expect(apiMock.artists).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('Artist One'));
+    fireEvent.click(await screen.findByText('Album One'));
+
+    expect(await screen.findByText('Duet')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Open artist Guest' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Open artist Guest' }));
+    await waitFor(() => expect(apiMock.artist).toHaveBeenCalledWith('g1'));
   });
 
   it('saves artist ratings from the artist detail header', async () => {

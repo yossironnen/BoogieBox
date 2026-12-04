@@ -8,7 +8,7 @@ import type { SmartSteer } from './smartSteer';
 // ─── API contract (schema version 1, see docs/API.md) ─────────────────────────
 
 export type SmartField =
-  | 'artist' | 'album' | 'genre' | 'style' | 'year' | 'library_id' | 'rating'
+  | 'artist' | 'album' | 'composer' | 'genre' | 'style' | 'year' | 'library_id' | 'rating'
   | 'added_at' | 'last_played_at' | 'play_count' | 'bpm' | 'favourite';
 
 export type SmartSortField =
@@ -113,6 +113,10 @@ export const FIELDS: FieldSpec[] = [
   {
     field: 'album', label: 'Album', icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0zM12 12h.01M12 8a4 4 0 0 1 4 4',
     conditions: TEXT_CONDITIONS, error: 'Enter an album name.', valueLabel: 'Album name', placeholder: 'Album name',
+  },
+  {
+    field: 'composer', label: 'Composer', icon: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+    conditions: TEXT_CONDITIONS, error: 'Enter a composer name.', valueLabel: 'Composer name', placeholder: 'Composer name',
   },
   {
     field: 'genre', label: 'Genre', icon: 'M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01',

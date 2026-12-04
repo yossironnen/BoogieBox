@@ -1513,6 +1513,18 @@ export default function App() {
     }
   }, []);
 
+  // A credited artist (a link in a track's artists, Track Info, the Now Playing chooser).
+  const openArtistById = useCallback(async (artistId: ClientEntityId, name: string) => {
+    let artist: Artist = { id: artistId, name, track_count: 0, album_count: 0 };
+    try {
+      artist = await api.artist(artistId);
+    } catch {
+      // Open with what we know; the page loads its albums by id either way.
+    }
+    setBrowseOpenArtistRequest({ artist, token: Date.now() });
+    setView('browse');
+  }, []);
+
   const openAlbumFromPlayer = useCallback(async (albumTitle: string, artistName?: string | null) => {
     const normalizedTitle = normalizeAlbumLookupTitle(albumTitle);
     if (!normalizedTitle) return;
@@ -2090,6 +2102,7 @@ export default function App() {
         onStateChange={dispatchPlayerState}
         ffmpegAvailable={ffmpegAvailable}
         onOpenArtist={openArtistFromPlayer}
+        onOpenArtistById={openArtistById}
         onOpenAlbum={openAlbumFromPlayer}
         playbackMode={playbackMode}
         vinylHardcore={vinylHardcore}
@@ -2111,6 +2124,7 @@ export default function App() {
           trackId={infoTrackId}
           onClose={() => setInfoTrackId(null)}
           onSaved={() => setHomeRefreshKey((prev) => prev + 1)}
+          onOpenArtist={(id, name) => { void openArtistById(id, name); }}
         />
       )}
     </div>

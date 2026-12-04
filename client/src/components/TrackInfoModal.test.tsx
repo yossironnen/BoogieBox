@@ -9,6 +9,7 @@ const { apiMock } = vi.hoisted(() => ({
     updateTrackMetadata: vi.fn(),
     artists: vi.fn(),
     getArtistMergeInfo: vi.fn(),
+    trackCredits: vi.fn(),
   },
 }));
 
@@ -52,6 +53,35 @@ describe('TrackInfoModal', () => {
     apiMock.updateTrackMetadata.mockResolvedValue({ ok: true });
     apiMock.artists.mockResolvedValue([]);
     apiMock.getArtistMergeInfo.mockResolvedValue({ merged: false, members: [] });
+  });
+
+  it('shows every credit with its role, MusicBrainz ID and source on the Credits tab', async () => {
+    apiMock.trackCredits.mockResolvedValue({
+      creditText: 'deadmau5 feat. Kaskade',
+      credits: [
+        { role: 'main', subRole: '', artistId: 'a1', name: 'deadmau5', creditedName: 'deadmau5', mbid: 'mb-1', source: 'split' },
+        { role: 'featured', subRole: '', artistId: 'a2', name: 'Kaskade', creditedName: 'Kaskade', mbid: null, source: 'split' },
+        { role: 'performer', subRole: 'guitar', artistId: 'a3', name: 'Player', creditedName: 'Player', mbid: null, source: 'mb_recording' },
+      ],
+    });
+    const onOpenArtist = vi.fn();
+    const onClose = vi.fn();
+    render(<TrackInfoModal trackId="track-1" onClose={onClose} onOpenArtist={onOpenArtist} />);
+    await screen.findByDisplayValue('Strobe');
+    expect(apiMock.trackCredits).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Credits' }));
+    expect(await screen.findByText('deadmau5 feat. Kaskade')).toBeInTheDocument();
+    expect(screen.getByTestId('credit-row-main')).toHaveTextContent('MBID');
+    expect(screen.getByTestId('credit-row-featured')).toHaveTextContent('Split from "deadmau5 feat. Kaskade"');
+    expect(screen.getByTestId('credit-row-performer')).toHaveTextContent('(guitar)');
+    expect(screen.getByTestId('credit-row-performer')).toHaveTextContent('MusicBrainz recording');
+    // The editor's Save belongs to Details; hidden here.
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Kaskade' }));
+    expect(onOpenArtist).toHaveBeenCalledWith('a2', 'Kaskade');
+    expect(onClose).toHaveBeenCalled();
   });
 
   it('loads and displays read-only track detail', async () => {

@@ -36,6 +36,10 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     systemStatus: vi.fn(),
     systemSwitchDb: vi.fn(),
     radioMetadataStatus: vi.fn(),
+    creditRules: vi.fn(),
+    previewCreditRules: vi.fn(),
+    libraryCreditSwitches: vi.fn(),
+    combinedArtistReview: vi.fn(),
     subsonic: { credentials: vi.fn(), setPassword: vi.fn(), clearPassword: vi.fn() },
     scrobble: { accounts: vi.fn(), connectListenBrainz: vi.fn(), connectLibreFm: vi.fn(), disconnect: vi.fn() },
   },
@@ -74,6 +78,10 @@ describe('SettingsPage component flows', () => {
     // Subsonic panels are covered by ConnectedAppsPanel.test.tsx / SubsonicSettings.test.tsx.
     apiMock.subsonic.credentials.mockResolvedValue({ enabled: false, hasPassword: false, updatedAt: null, lastUsedAt: null, lastClient: null, serverUrls: [] });
     apiMock.radioMetadataStatus.mockResolvedValue({ mode: 'full', keylessEnabled: true, tracksChecked: 0, tracksTotal: 0, artistsTagged: 0, artistsTotal: 0 });
+    apiMock.creditRules.mockResolvedValue({ separators: ['feat.'], titleFeat: true, exceptions: [], available: ['feat.', '&'] });
+    apiMock.previewCreditRules.mockResolvedValue([]);
+    apiMock.libraryCreditSwitches.mockResolvedValue({ exact: true, matched: false, discogs: false });
+    apiMock.combinedArtistReview.mockResolvedValue([]);
     apiMock.systemStatus.mockResolvedValue({ setupRequired: false, ffmpegAvailable: true, dbFolder: 'D:\\BoogieData' });
     apiMock.systemSwitchDb.mockResolvedValue({ ok: true });
     apiMock.admin.logs.list.mockResolvedValue({ folder: 'C:\\ProgramData\\BoogieBox\\logs', sources: [] });
@@ -404,7 +412,8 @@ describe('SettingsPage component flows', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Libraries/i }));
     await waitFor(() => expect(apiMock.libraries.list).toHaveBeenCalled());
-    expect(screen.getByText('Main Library')).toBeInTheDocument();
+    // Listed by the library manager and again by Artist credits' per-library sources.
+    expect(screen.getAllByText('Main Library').length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByPlaceholderText(/Folder path/i), { target: { value: 'D:\\More' } });
     expect(screen.queryByRole('option', { name: 'Movies' })).not.toBeInTheDocument();

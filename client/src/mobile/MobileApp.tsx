@@ -126,6 +126,22 @@ export default function MobileApp(props: MobileSharedProps) {
       )}
       {tab === 'now-playing' && (
         <MobileNowPlayingView
+          onOpenArtist={(link) => {
+            api.artist(link.id)
+              .catch(() => ({ id: link.id, name: link.name, track_count: 0, album_count: 0 }))
+              .then((artist) => {
+                setBrowseSelection({ artist, album: null, tracks: [] });
+                setTab('browse');
+              });
+          }}
+          onOpenAlbum={(albumId) => {
+            api.album(albumId)
+              .then((album) => {
+                setBrowseSelection({ artist: null, album, tracks: [] });
+                setTab('browse');
+              })
+              .catch(() => {});
+          }}
           currentUser={props.currentUser}
           snapshot={playbackSnapshot}
           playerState={props.playerState}

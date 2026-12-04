@@ -399,6 +399,178 @@ fn links(conn: &Connection, track: &EntityId) -> Vec<(String, String)> {
 }
 
 #[test]
+fn search_and_appears_on_find_an_artist_credited_only_as_featured() {
+    let f = fixture("featured-only");
+    jobs::upsert_scanned_track(
+        &f.conn,
+        &track(
+            &f,
+            "/1",
+            "Massive Attack feat. Horace Andy",
+            "Massive Attack",
+        ),
+    )
+    .unwrap();
+    let mut other = track(&f, "/2", "Tricky feat. Horace Andy", "Tricky");
+    other.album = "Maxinquaye".into();
+    jobs::upsert_scanned_track(&f.conn, &other).unwrap();
+    let result = crate::music::search_music(
+        &f.conn,
+        crate::music::SearchMusicParams {
+            user_id: "u1",
+            q: "horace",
+            library_id: None,
+            genre: None,
+            year: None,
+            format: None,
+            sort: "title",
+            order: "asc",
+            page: 1,
+            limit: 10,
+            include_artists: true,
+            include_albums: false,
+            include_total: false,
+            mobile_tracks_mode: false,
+            sonic_fingerprint_only: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(result["artists"][0]["name"], "Horace Andy");
+    assert_eq!(result["artists"][0]["track_count"], 2);
+    let horace = artist_id(&f.conn, "Horace Andy").unwrap();
+    let albums =
+        crate::music::list_artist_appears_on(&f.conn, "u1", &horace, "Horace Andy", &[]).unwrap();
+    let titles: Vec<&str> = albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(titles, vec!["Album", "Maxinquaye"]);
+    // The owner's own album is not "appears on".
+    let massive = artist_id(&f.conn, "Massive Attack").unwrap();
+    assert!(
+        crate::music::list_artist_appears_on(&f.conn, "u1", &massive, "Massive Attack", &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn album_links(conn: &Connection, album: &EntityId) -> (String, Vec<(String, String)>) {
+    let owner: String = conn
+        .query_row(
+            "SELECT ar.name FROM albums al JOIN artists ar ON ar.id = al.artist_id WHERE al.id = ?1",
+            [album],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let links = conn
+        .prepare(
+            "SELECT ar.name, aa.role FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+             WHERE aa.album_id = ?1 ORDER BY aa.position",
+        )
+        .unwrap()
+        .query_map([album], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    (owner, links)
+}
+
+fn album_of(conn: &Connection, track: &EntityId) -> EntityId {
+    conn.query_row(
+        "SELECT album_id FROM tracks WHERE id = ?1",
+        [track],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn featured_artists_are_enriched_and_composers_are_not() {
+    let f = fixture("enrich");
+    let mut input = track(&f, "/1", "A feat. B", "A");
+    input.credits.roles.push(RoleTag {
+        role: Composer,
+        value: "Writer".into(),
+        sub_role: None,
+    });
+    jobs::upsert_scanned_track(&f.conn, &input).unwrap();
+    let names: Vec<String> = crate::radio::list_artists_needing_musicbrainz_id(&f.conn, 30, 50)
+        .unwrap()
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect();
+    assert!(names.contains(&"A".to_owned()));
+    assert!(names.contains(&"B".to_owned()));
+    assert!(!names.contains(&"Writer".to_owned()));
+    let identity: Vec<String> =
+        crate::music::list_artists_needing_external_identity(&f.conn, &f.library_id, "2000-01-01")
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+    assert_eq!(identity, vec!["A", "B"]);
+}
+
+#[test]
+fn editing_the_album_artist_relinks_the_album() {
+    let f = fixture("album-edit");
+    let track_id = jobs::upsert_scanned_track(&f.conn, &track(&f, "/1", "A", "A")).unwrap();
+    let album = album_of(&f.conn, &track_id);
+    crate::playlists::update_album_metadata(
+        &f.conn,
+        &album,
+        crate::playlists::AlbumMetadataUpdate {
+            album_artist: Some("B; C".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        album_links(&f.conn, &album),
+        (
+            "B".to_owned(),
+            vec![("B".into(), "main".into()), ("C".into(), "main".into())]
+        )
+    );
+    // An edit that leaves the album artist alone keeps the links.
+    crate::playlists::update_album_metadata(
+        &f.conn,
+        &album,
+        crate::playlists::AlbumMetadataUpdate {
+            year: Some(1999),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(album_links(&f.conn, &album).1.len(), 2);
+}
+
+#[test]
+fn a_track_edit_that_makes_a_new_album_links_its_album_artists() {
+    let f = fixture("track-edit");
+    let track_id = jobs::upsert_scanned_track(&f.conn, &track(&f, "/1", "A", "A")).unwrap();
+    crate::music::update_track_metadata(
+        &f.conn,
+        &track_id,
+        crate::music::TrackMetadataUpdate {
+            artist: Some("X feat. Y".into()),
+            album: Some("New Album".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let album = album_of(&f.conn, &track_id);
+    assert_eq!(
+        album_links(&f.conn, &album),
+        (
+            "X".to_owned(),
+            vec![("X".into(), "main".into()), ("Y".into(), "featured".into())]
+        )
+    );
+    assert!(artist_id(&f.conn, "X feat. Y").is_none());
+}
+
+#[test]
 fn scan_links_every_artist_and_keeps_the_credit_text() {
     let f = fixture("scan");
     let id =

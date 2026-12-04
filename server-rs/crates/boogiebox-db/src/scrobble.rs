@@ -345,12 +345,66 @@ pub fn mark_delivered(
 // ── Queue ──────────────────────────────────────────────────────────────────────
 
 /// What a scrobble says about a play.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScrobbleTrack {
     pub artist: String,
     pub title: String,
     pub album: Option<String>,
     pub duration_secs: Option<i64>,
+    /// MusicBrainz ids of the credited main and featured artists, in credit order (ListenBrainz only).
+    pub artist_mbids: Vec<String>,
+    /// MusicBrainz recording id, only when the file's tags carry it (ListenBrainz only).
+    pub recording_mbid: Option<String>,
+}
+
+fn join_mbids(mbids: &[String]) -> String {
+    mbids.join(",")
+}
+
+fn split_mbids(raw: Option<String>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// MusicBrainz ids of a track's main and featured artists, main first, in credit order.
+fn credited_artist_mbids(conn: &Connection, track: &Value) -> rusqlite::Result<Vec<String>> {
+    if !crate::table_exists(conn, "track_artists") {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT ar.musicbrainz_artist_id FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+         WHERE ta.track_id = ?1 AND ta.role IN ('main', 'featured')
+           AND ar.musicbrainz_artist_id IS NOT NULL AND ar.musicbrainz_artist_id <> ''
+         ORDER BY ta.role = 'featured', ta.position",
+    )?;
+    let mut out: Vec<String> = Vec::new();
+    for mbid in stmt.query_map([track], |row| row.get::<_, String>(0))? {
+        let mbid = mbid?.trim().to_ascii_lowercase();
+        if !out.contains(&mbid) {
+            out.push(mbid);
+        }
+    }
+    Ok(out)
+}
+
+/// Migration `2026-12-06-scrobble-mbids`: queued plays keep their MusicBrainz ids.
+pub(crate) fn ensure_scrobble_mbids_schema(conn: &Connection) -> rusqlite::Result<()> {
+    if !crate::table_exists(conn, "scrobble_queue") {
+        return Ok(());
+    }
+    if !crate::column_exists(conn, "scrobble_queue", "artist_mbids")? {
+        conn.execute_batch(
+            "ALTER TABLE scrobble_queue ADD COLUMN artist_mbids TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if !crate::column_exists(conn, "scrobble_queue", "recording_mbid")? {
+        conn.execute_batch("ALTER TABLE scrobble_queue ADD COLUMN recording_mbid TEXT;")?;
+    }
+    Ok(())
 }
 
 /// One queued play.
@@ -369,22 +423,31 @@ pub fn track_meta(conn: &Connection, track_id: &str) -> rusqlite::Result<Option<
     let id = id_to_value(&coerce_entity_id(track_id));
     let row = conn
         .query_row(
-            "SELECT COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.title, al.title, t.duration FROM tracks t
-             LEFT JOIN artists ar ON ar.id = t.artist_id
-             LEFT JOIN albums al ON al.id = t.album_id
-             WHERE t.id = ?1",
-            [id],
+            &format!(
+                "SELECT COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.title, al.title, t.duration, {}
+                 FROM tracks t
+                 LEFT JOIN artists ar ON ar.id = t.artist_id
+                 LEFT JOIN albums al ON al.id = t.album_id
+                 WHERE t.id = ?1",
+                if crate::column_exists(conn, "tracks", "musicbrainz_recording_source")? {
+                    "CASE WHEN t.musicbrainz_recording_source = 'tag' THEN t.musicbrainz_recording_id END"
+                } else {
+                    "NULL"
+                }
+            ),
+            [&id],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<f64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((artist, title, album, duration)) = row else {
+    let Some((artist, title, album, duration, recording)) = row else {
         return Ok(None);
     };
     let clean = |s: Option<String>| s.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
@@ -398,6 +461,8 @@ pub fn track_meta(conn: &Connection, track_id: &str) -> rusqlite::Result<Option<
         duration_secs: duration
             .filter(|d| d.is_finite() && *d > 0.0)
             .map(|d| d.round() as i64),
+        artist_mbids: credited_artist_mbids(conn, &id)?,
+        recording_mbid: clean(recording).map(|r| r.to_ascii_lowercase()),
     }))
 }
 
@@ -412,8 +477,8 @@ pub fn enqueue(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO scrobble_queue(user_id, service, artist, title, album, duration_secs, played_at,
-                                    next_attempt_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                                    next_attempt_at, created_at, artist_mbids, recording_mbid)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10)",
         params![
             user_id,
             service.as_str(),
@@ -422,7 +487,9 @@ pub fn enqueue(
             track.album,
             track.duration_secs,
             played_at,
-            now
+            now,
+            join_mbids(&track.artist_mbids),
+            track.recording_mbid
         ],
     )?;
     conn.execute(
@@ -436,7 +503,8 @@ pub fn enqueue(
 /// Plays due for delivery, grouped by account (user, service) and oldest first within each.
 pub fn due(conn: &Connection, now: i64, limit: i64) -> rusqlite::Result<Vec<QueuedScrobble>> {
     let mut stmt = conn.prepare(
-        "SELECT q.id, q.user_id, q.service, q.artist, q.title, q.album, q.duration_secs, q.played_at, q.attempts
+        "SELECT q.id, q.user_id, q.service, q.artist, q.title, q.album, q.duration_secs, q.played_at, q.attempts,
+                q.artist_mbids, q.recording_mbid
          FROM scrobble_queue q
          JOIN scrobble_accounts a ON a.user_id = q.user_id AND a.service = q.service AND a.needs_reconnect = 0
          WHERE q.next_attempt_at <= ?1
@@ -453,6 +521,8 @@ pub fn due(conn: &Connection, now: i64, limit: i64) -> rusqlite::Result<Vec<Queu
                 title: row.get(4)?,
                 album: row.get(5)?,
                 duration_secs: row.get(6)?,
+                artist_mbids: split_mbids(row.get(9)?),
+                recording_mbid: row.get(10)?,
             },
             row.get::<_, i64>(7)?,
             row.get::<_, i64>(8)?,
@@ -543,6 +613,7 @@ mod tests {
             title: "Opening".into(),
             album: Some("First".into()),
             duration_secs: Some(200),
+            ..Default::default()
         }
     }
 
@@ -730,6 +801,41 @@ mod tests {
         assert_eq!(meta, track());
         assert!(track_meta(&conn, "t2").unwrap().is_none());
         assert!(track_meta(&conn, "missing").unwrap().is_none());
+    }
+
+    #[test]
+    fn track_meta_lists_credited_artist_ids_and_a_tagged_recording_and_the_queue_keeps_them() {
+        let conn = db();
+        conn.execute_batch(
+            "INSERT INTO artists(id, name, musicbrainz_artist_id) VALUES ('ar2', 'Guest', 'MB-GUEST'),
+                    ('ar3', 'No Id', NULL);
+             UPDATE artists SET musicbrainz_artist_id = 'mb-band' WHERE id = 'ar1';
+             DELETE FROM track_artists WHERE track_id = 't1';
+             INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source) VALUES
+               ('t1', 'ar2', 'featured', '', 0, 'Guest', 'split'),
+               ('t1', 'ar1', 'main', '', 0, 'The Band', 'split'),
+               ('t1', 'ar3', 'main', '', 1, 'No Id', 'split');
+             UPDATE tracks SET musicbrainz_recording_id = 'REC-1', musicbrainz_recording_source = 'tag'
+             WHERE id = 't1';",
+        )
+        .unwrap();
+        let meta = track_meta(&conn, "t1").unwrap().unwrap();
+        assert_eq!(meta.artist_mbids, vec!["mb-band", "mb-guest"]);
+        assert_eq!(meta.recording_mbid.as_deref(), Some("rec-1"));
+        upsert_account(&conn, "u1", ScrobbleService::ListenBrainz, b"c", b"n", None).unwrap();
+        enqueue(&conn, "u1", ScrobbleService::ListenBrainz, &meta, 10, 10).unwrap();
+        assert_eq!(due(&conn, 10, 5).unwrap()[0].track, meta);
+        // A search-found recording id is not sent.
+        conn.execute(
+            "UPDATE tracks SET musicbrainz_recording_source = 'search' WHERE id = 't1'",
+            [],
+        )
+        .unwrap();
+        assert!(track_meta(&conn, "t1")
+            .unwrap()
+            .unwrap()
+            .recording_mbid
+            .is_none());
     }
 
     #[test]

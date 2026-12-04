@@ -1706,19 +1706,10 @@ pub(crate) fn upsert_artist(conn: &Connection, name: &str) -> Result<EntityId, J
     Ok(artist_id)
 }
 
-/// Finds an existing album by case-insensitive (title, album_artist) match, or
-/// creates one. Shared by the scanner and by the track-metadata edit path (Track
-/// Info popup) so a manual album rename resolves the same way an auto-scan would.
-pub(crate) fn upsert_album(
-    conn: &Connection,
-    title: &str,
-    album_artist: &str,
-) -> Result<EntityId, JobError> {
-    upsert_album_owned(conn, title, album_artist, None)
-}
-
-/// [`upsert_album`] with the owning artist given: the first main album artist when the album-artist text
-/// credits several ("A feat. B" is owned by A). `None` owns it by the whole album-artist text.
+/// Finds an existing album by case-insensitive (title, album_artist) match, or creates one owned by `owner`:
+/// the first main album artist when the album-artist text credits several ("A feat. B" is owned by A).
+/// `None` owns it by the whole album-artist text. Shared by the scanner and by the track-metadata edit path
+/// (Track Info popup) so a manual album rename resolves the same way an auto-scan would.
 pub(crate) fn upsert_album_owned(
     conn: &Connection,
     title: &str,

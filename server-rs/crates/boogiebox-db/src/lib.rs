@@ -905,6 +905,14 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-05-discogs-credits",
             apply: credits::discogs::ensure_discogs_credits_schema,
         },
+        Migration {
+            id: "2026-12-06-scrobble-mbids",
+            apply: scrobble::ensure_scrobble_mbids_schema,
+        },
+        Migration {
+            id: "2026-12-07-split-exception-names",
+            apply: credits::ensure_split_exception_names_schema,
+        },
     ]
 }
 

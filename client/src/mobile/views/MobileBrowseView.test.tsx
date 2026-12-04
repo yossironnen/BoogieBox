@@ -12,6 +12,7 @@ const { apiMock } = vi.hoisted(() => ({
     artists: vi.fn(),
     artistAlbums: vi.fn(),
     artistSimilar: vi.fn(),
+    artistCredits: vi.fn(),
     artistRadio: vi.fn(),
     artistRadioOptions: vi.fn(),
     albumTracks: vi.fn(),
@@ -37,6 +38,7 @@ describe('MobileBrowseView', () => {
     apiMock.artists.mockResolvedValue([]);
     apiMock.artistAlbums.mockResolvedValue([]);
     apiMock.artistSimilar.mockResolvedValue({ sourceArtistId: '2', artists: [] });
+    apiMock.artistCredits.mockResolvedValue({ counts: {}, performed_tracks: 0, tracks: [] });
     apiMock.albumTracks.mockResolvedValue([]);
     apiMock.playlists.list.mockResolvedValue([{ id: '77', name: 'Pocket Mix', track_count: 2, total_duration: 500, created_at: '2026-01-01', updated_at: '2026-01-01', description: null }]);
     apiMock.playlists.addTrack.mockResolvedValue({ ok: true });

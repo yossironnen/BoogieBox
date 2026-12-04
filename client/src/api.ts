@@ -29,6 +29,13 @@ import type {
   ArtistRadioOptionsSnapshot,
   ArtistRadioResponse,
   RadioMetadataStatus,
+  ArtistCredits,
+  CombinedArtistReview,
+  CreditPreviewLine,
+  CreditRules,
+  CreditRulesView,
+  LibraryCreditSwitches,
+  TrackCredits,
   Album,
   LatestAlbum,
   HomeTopRated,
@@ -463,7 +470,7 @@ export const api = {
       library_id: params.library_id,
       limit: params.limit,
     }),
-  artists: (params?: ApiEntityId | { library_id?: ApiEntityId; library_ids?: ApiEntityId[]; genres?: string[]; sonic_fingerprint_only?: boolean; hide_compilation_only?: boolean }) => {
+  artists: (params?: ApiEntityId | { library_id?: ApiEntityId; library_ids?: ApiEntityId[]; genres?: string[]; sonic_fingerprint_only?: boolean; hide_compilation_only?: boolean; include_featured?: boolean }) => {
     const query: Record<string, string | number | boolean | undefined> = {};
     if (typeof params === 'string' || typeof params === 'number') {
       query.library_id = params;
@@ -473,6 +480,7 @@ export const api = {
       query.genres = encodeGenresParam(params.genres);
       if (params.sonic_fingerprint_only) query.sonic_fingerprint_only = true;
       if (params.hide_compilation_only) query.hide_compilation_only = true;
+      if (params.include_featured) query.include_featured = true;
     }
     return get<Artist[]>('/artists', Object.keys(query).length ? query : undefined);
   },
@@ -488,6 +496,8 @@ export const api = {
     view?: 'summary' | 'full';
     sonic_fingerprint_only?: boolean;
     hide_compilation_only?: boolean;
+    /** Also list artists credited only as featured on tracks. */
+    include_featured?: boolean;
   }) =>
     get<ArtistBrowsePage>('/artists', {
       library_id: params?.library_id,
@@ -502,6 +512,7 @@ export const api = {
       paged: 1,
       sonic_fingerprint_only: params?.sonic_fingerprint_only || undefined,
       hide_compilation_only: params?.hide_compilation_only || undefined,
+      include_featured: params?.include_featured || undefined,
     } as any),
   albums: (params?: { artist_id?: ApiEntityId; library_id?: ApiEntityId; library_ids?: ApiEntityId[]; group_by?: 'artist' | 'album_artist'; genres?: string[]; sonic_fingerprint_only?: boolean; after_album_rowid?: number; through_album_rowid?: number }) =>
     get<Album[]>('/albums', {
@@ -527,6 +538,24 @@ export const api = {
     get<any[]>(`/artists/${artistId}/albums`, { library_ids: encodeLibraryIdsParam(libraryIds) }),
   artistAppearsOn: (artistId: ApiEntityId, libraryIds?: ApiEntityId[]) =>
     get<any[]>(`/artists/${artistId}/appears-on`, { library_ids: encodeLibraryIdsParam(libraryIds) }),
+  /** Tracks the artist is credited on other than as the track's own artist, with role counts. */
+  artistCredits: (artistId: ApiEntityId, libraryIds?: ApiEntityId[]) =>
+    get<ArtistCredits>(`/artists/${artistId}/credits`, { library_ids: encodeLibraryIdsParam(libraryIds) }),
+  /** The artist page's Play: every track they perform on, or (`main`) only their own. */
+  artistTracks: (artistId: ApiEntityId, scope: 'all' | 'main' = 'all', libraryIds?: ApiEntityId[]) =>
+    get<Track[]>(`/artists/${artistId}/tracks`, { scope, library_ids: encodeLibraryIdsParam(libraryIds) }),
+  trackCredits: (trackId: ApiEntityId) => get<TrackCredits>(`/tracks/${trackId}/credits`),
+  creditRules: () => get<CreditRulesView>('/admin/artist-credits/rules'),
+  saveCreditRules: (rules: CreditRules) => put<CreditRules>('/admin/artist-credits/rules', rules),
+  previewCreditRules: (rules: CreditRules, names: string[]) =>
+    post<CreditPreviewLine[]>('/admin/artist-credits/preview', { rules, names }),
+  libraryCreditSwitches: (libraryId: ApiEntityId) =>
+    get<LibraryCreditSwitches>(`/admin/artist-credits/libraries/${libraryId}`),
+  saveLibraryCreditSwitches: (libraryId: ApiEntityId, switches: LibraryCreditSwitches) =>
+    put<LibraryCreditSwitches>(`/admin/artist-credits/libraries/${libraryId}`, switches),
+  combinedArtistReview: () => get<CombinedArtistReview[]>('/admin/artist-credits/review'),
+  splitCombinedArtist: (id: string) => post<{ ok: boolean }>(`/admin/artist-credits/review/${encodeURIComponent(id)}/split`),
+  keepCombinedArtist: (id: string) => post<{ ok: boolean }>(`/admin/artist-credits/review/${encodeURIComponent(id)}/keep`),
   artistSimilar: (artistId: ApiEntityId, limit = 12) =>
     get<SimilarArtistsResponse>(`/artists/${artistId}/similar`, { limit }),
   resolveArtistReleaseTypes: (artistId: ApiEntityId) =>

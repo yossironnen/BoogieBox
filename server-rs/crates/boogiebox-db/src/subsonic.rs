@@ -930,20 +930,40 @@ pub fn get_album(conn: &Connection, id: &str) -> rusqlite::Result<Option<Subsoni
     .next())
 }
 
-/// Albums owned by an artist, oldest first.
+/// Albums an artist owns or is a main album artist of, oldest first. An artist with none (credited only on
+/// tracks, e.g. featured) gets the albums those tracks are on, so the artist page isn't empty.
 pub fn artist_albums(conn: &Connection, artist_id: &str) -> rusqlite::Result<Vec<SubsonicAlbum>> {
-    query_albums(
-        conn,
-        AlbumQuery {
-            joins: "",
-            join_params: Vec::new(),
-            conds: vec!["al.artist_id = ?".into()],
-            params: vec![id_to_value(&coerce_entity_id(artist_id))],
-            library: None,
-            order: "COALESCE(al.year, 0), al.title COLLATE NOCASE, al.id",
-            limit: -1,
-            offset: 0,
-        },
+    let id = id_to_value(&coerce_entity_id(artist_id));
+    let links = crate::table_exists(conn, "album_artists");
+    let by = |cond: &str, params: Vec<Value>| {
+        query_albums(
+            conn,
+            AlbumQuery {
+                joins: "",
+                join_params: Vec::new(),
+                conds: vec![cond.into()],
+                params,
+                library: None,
+                order: "COALESCE(al.year, 0), al.title COLLATE NOCASE, al.id",
+                limit: -1,
+                offset: 0,
+            },
+        )
+    };
+    if !links {
+        return by("al.artist_id = ?", vec![id]);
+    }
+    let own = by(
+        "(al.artist_id = ? OR al.id IN (SELECT album_id FROM album_artists WHERE artist_id = ? AND role = 'main'))",
+        vec![id.clone(), id.clone()],
+    )?;
+    if !own.is_empty() {
+        return Ok(own);
+    }
+    by(
+        "al.id IN (SELECT t.album_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+                   WHERE ta.artist_id = ? AND ta.role IN ('main', 'featured'))",
+        vec![id],
     )
 }
 
@@ -1088,8 +1108,9 @@ fn map_artist(row: &Row<'_>) -> rusqlite::Result<SubsonicArtist> {
     })
 }
 
-/// Album artists (artists owning at least one album with tracks), name order. `name_query` filters by
-/// substring; `limit` of -1 lists all.
+/// Album artists (artists owning, or credited as a main album artist on, at least one album with tracks),
+/// name order. `name_query` filters by substring and also finds artists credited only on tracks (main or
+/// featured, `albumCount` 0); `limit` of -1 lists all.
 pub fn list_artists(
     conn: &Connection,
     library: Option<&str>,
@@ -1103,19 +1124,55 @@ pub fn list_artists(
         track_cond.push_str(" AND t.library_id = ?");
         params.push(id_to_value(&coerce_entity_id(lib)));
     }
-    let mut name_cond = String::new();
-    if let Some(q) = name_query.map(str::trim).filter(|q| !q.is_empty()) {
-        name_cond.push_str(" AND ar.name LIKE ? ESCAPE '\\'");
-        params.push(Value::Text(format!("%{}%", like_escape(q))));
-    }
-    let sql = format!(
-        "SELECT ar.id, ar.name, COUNT(DISTINCT al.id)
-         FROM artists ar JOIN albums al ON al.artist_id = ar.id
-         WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id{track_cond}){name_cond}
-         GROUP BY ar.id
-         ORDER BY ar.name COLLATE NOCASE, ar.id
-         LIMIT ? OFFSET ?"
-    );
+    let query = name_query.map(str::trim).filter(|q| !q.is_empty());
+    let links = crate::table_exists(conn, "album_artists");
+    let owners = if links {
+        ALBUM_OWNERS_SQL
+    } else {
+        "(SELECT id AS album_id, artist_id FROM albums)"
+    };
+    // A search also finds artists credited only as main or featured on tracks (no album of their own).
+    let sql = match query {
+        Some(q) => {
+            let pattern = Value::Text(format!("%{}%", like_escape(q)));
+            let mut search_params = params.clone();
+            search_params.push(pattern.clone());
+            let featured = if links {
+                format!(
+                    " UNION SELECT ar.id, ar.name, 0 FROM artists ar
+                     WHERE EXISTS (SELECT 1 FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+                                   WHERE ta.artist_id = ar.id AND ta.role IN ('main', 'featured'){track_cond})
+                       AND ar.name LIKE ? ESCAPE '\\'
+                       AND NOT EXISTS (SELECT 1 FROM {owners} ow WHERE ow.artist_id = ar.id)"
+                )
+            } else {
+                String::new()
+            };
+            if links {
+                search_params.extend(params.iter().cloned());
+                search_params.push(pattern);
+            }
+            params = search_params;
+            format!(
+                "SELECT id, name, albums FROM (
+                   SELECT ar.id AS id, ar.name AS name, COUNT(DISTINCT al.id) AS albums
+                   FROM artists ar JOIN {owners} ow ON ow.artist_id = ar.id JOIN albums al ON al.id = ow.album_id
+                   WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id{track_cond})
+                     AND ar.name LIKE ? ESCAPE '\\'
+                   GROUP BY ar.id{featured})
+                 ORDER BY name COLLATE NOCASE, id
+                 LIMIT ? OFFSET ?"
+            )
+        }
+        None => format!(
+            "SELECT ar.id, ar.name, COUNT(DISTINCT al.id)
+             FROM artists ar JOIN {owners} ow ON ow.artist_id = ar.id JOIN albums al ON al.id = ow.album_id
+             WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id{track_cond})
+             GROUP BY ar.id
+             ORDER BY ar.name COLLATE NOCASE, ar.id
+             LIMIT ? OFFSET ?"
+        ),
+    };
     params.push(Value::Integer(limit));
     params.push(Value::Integer(offset.max(0)));
     let mut stmt = conn.prepare(&sql)?;
@@ -1125,11 +1182,18 @@ pub fn list_artists(
 
 /// One artist by id (including artists that own no album).
 pub fn get_artist(conn: &Connection, id: &str) -> rusqlite::Result<Option<SubsonicArtist>> {
+    let owners = if crate::table_exists(conn, "album_artists") {
+        ALBUM_OWNERS_SQL
+    } else {
+        "(SELECT id AS album_id, artist_id FROM albums)"
+    };
     conn.query_row(
-        "SELECT ar.id, ar.name,
-                (SELECT COUNT(*) FROM albums al WHERE al.artist_id = ar.id
-                   AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id))
-         FROM artists ar WHERE ar.id = ?1",
+        &format!(
+            "SELECT ar.id, ar.name,
+                    (SELECT COUNT(DISTINCT ow.album_id) FROM {owners} ow WHERE ow.artist_id = ar.id
+                       AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = ow.album_id))
+             FROM artists ar WHERE ar.id = ?1"
+        ),
         [id_to_value(&coerce_entity_id(id))],
         map_artist,
     )
@@ -1248,7 +1312,57 @@ pub struct Annotations {
     pub plays: HashMap<String, i64>,
     /// Tracks only: levelling values, sent as OpenSubsonic `replayGain`.
     pub loudness: HashMap<String, crate::loudness::TrackLoudness>,
+    /// Tracks: every credited artist (main, featured, then other roles). Albums: the album artists.
+    pub credits: HashMap<String, Vec<CreditLink>>,
+    /// Tracks only: the album artists of the track's album.
+    pub album_artists: HashMap<String, Vec<CreditLink>>,
 }
+
+/// One artist credited on a track or album.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreditLink {
+    /// `main`, `featured`, `composer`, `remixer`, `conductor`, `producer` or `performer`.
+    pub role: String,
+    /// Instrument or vocal part for a performer.
+    pub sub_role: String,
+    pub artist_id: String,
+    pub name: String,
+}
+
+/// Credit links grouped by the first column, in query order.
+fn collect_credit_links(
+    conn: &Connection,
+    sql: &str,
+    ids: &[String],
+) -> rusqlite::Result<HashMap<String, Vec<CreditLink>>> {
+    let mut out: HashMap<String, Vec<CreditLink>> = HashMap::new();
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params_from_iter(id_values(ids)), |row| {
+        Ok((
+            text_id(row, 0)?,
+            CreditLink {
+                role: opt_text(row, 1)?.unwrap_or_default(),
+                sub_role: opt_text(row, 2)?.unwrap_or_default(),
+                artist_id: text_id(row, 3)?,
+                name: opt_text(row, 4)?.unwrap_or_default(),
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, link) = row?;
+        out.entry(id).or_default().push(link);
+    }
+    Ok(out)
+}
+
+const ROLE_ORDER_SQL: &str =
+    "CASE ta.role WHEN 'main' THEN 0 WHEN 'featured' THEN 1 WHEN 'composer' THEN 2 WHEN 'remixer' THEN 3
+                  WHEN 'conductor' THEN 4 WHEN 'producer' THEN 5 ELSE 6 END";
+
+/// Albums an artist is an album artist of: the album's owner, or a main album-artist link.
+pub(crate) const ALBUM_OWNERS_SQL: &str =
+    "(SELECT al0.id AS album_id, al0.artist_id AS artist_id FROM albums al0 WHERE al0.artist_id IS NOT NULL
+      UNION SELECT aa0.album_id, aa0.artist_id FROM album_artists aa0 WHERE aa0.role = 'main')";
 
 fn collect_pairs<T: rusqlite::types::FromSql>(
     conn: &Connection,
@@ -1297,6 +1411,45 @@ pub fn annotations(
     let mut played = HashMap::new();
     let mut plays = HashMap::new();
     let mut loudness = HashMap::new();
+    let mut credits = HashMap::new();
+    let mut album_artists = HashMap::new();
+    let has_links = crate::table_exists(conn, "track_artists");
+    match kind {
+        ItemKind::Track if has_links => {
+            credits = collect_credit_links(
+                conn,
+                &format!(
+                    "SELECT ta.track_id, ta.role, ta.sub_role, ta.artist_id, ar.name
+                     FROM track_artists ta JOIN artists ar ON ar.id = ta.artist_id
+                     WHERE ta.track_id IN ({ph})
+                     ORDER BY ta.track_id, {ROLE_ORDER_SQL}, ta.position, ta.sub_role"
+                ),
+                ids,
+            )?;
+            album_artists = collect_credit_links(
+                conn,
+                &format!(
+                    "SELECT t.id, aa.role, '', aa.artist_id, ar.name
+                     FROM tracks t JOIN album_artists aa ON aa.album_id = t.album_id
+                     JOIN artists ar ON ar.id = aa.artist_id
+                     WHERE t.id IN ({ph}) ORDER BY t.id, aa.role <> 'main', aa.position"
+                ),
+                ids,
+            )?;
+        }
+        ItemKind::Album if has_links => {
+            credits = collect_credit_links(
+                conn,
+                &format!(
+                    "SELECT aa.album_id, aa.role, '', aa.artist_id, ar.name
+                     FROM album_artists aa JOIN artists ar ON ar.id = aa.artist_id
+                     WHERE aa.album_id IN ({ph}) ORDER BY aa.album_id, aa.role <> 'main', aa.position"
+                ),
+                ids,
+            )?;
+        }
+        _ => {}
+    }
     match kind {
         ItemKind::Track => {
             let mut stmt = conn.prepare(&format!(
@@ -1356,6 +1509,8 @@ pub fn annotations(
         played,
         plays,
         loudness,
+        credits,
+        album_artists,
     })
 }
 

@@ -8,7 +8,11 @@ import RadioStationsView from './RadioStationsView';
 import { HeartIcon, RadioIcon } from './FavouriteIcons';
 import type { RadioStation } from '../radioStations';
 import { api } from '../api';
-import type { About, AboutSource, Artist, ArtistRadioOptions, ArtistTopSongs, Album, ClientEntityId, Track, Genre, Library, SimilarArtist, ArtistMergeInfo, UnmergeResult } from '../types';
+import type { About, AboutSource, Artist, ArtistCredits, ArtistLink, ArtistRadioOptions, ArtistTopSongs, Album, ClientEntityId, Track, Genre, Library, SimilarArtist, ArtistMergeInfo, UnmergeResult } from '../types';
+import { ArtistLinks } from '../credits/ArtistLinks';
+import { ArtistCreditsSection } from '../credits/ArtistCreditsSection';
+import { CreditRoleIcon } from '../credits/CreditIcons';
+import { sameArtistText } from '../credits/creditWording';
 import type { EntityId } from '../entityId';
 import { KebabButton } from './ContextMenu';
 import MetadataRefreshModal from './MetadataRefreshModal';
@@ -360,6 +364,8 @@ export function fitChipCount(chipWidths: number[], available: number, moreChipWi
   return count;
 }
 
+const INCLUDE_FEATURED_KEY = 'boogiebox.browse.includeFeaturedArtists';
+
 /** Server-side filter identity of a root list fetch. A tab's count is only shown
  * while its loaded list was fetched under the current key (cache-only counts,
  * plan §5.4). */
@@ -369,13 +375,15 @@ export function buildRootListFilterKey(tab: 'artists' | 'albums', state: {
   sonicFingerprintOnly: boolean;
   groupBy: 'artist' | 'album_artist';
   hideCompilationOnlyArtists: boolean;
+  /** Artists credited only as featured are listed too. */
+  includeFeatured?: boolean;
 }): string {
   return JSON.stringify([
     tab,
     [...state.genres].map((genre) => genre.toLowerCase()).sort(),
     (state.libraryIds ?? []).map(String).sort(),
     state.sonicFingerprintOnly,
-    tab === 'albums' ? state.groupBy : state.hideCompilationOnlyArtists,
+    tab === 'albums' ? state.groupBy : [state.hideCompilationOnlyArtists, !!state.includeFeatured],
   ]);
 }
 
@@ -2179,10 +2187,48 @@ function LockBadge() {
   );
 }
 
+const ARTIST_STAT_ICONS = {
+  album: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+  track: 'M9 18V5l12-2v13M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+};
+
+/** Header stats: albums and tracks, plus featured-on and written counts when the artist has them. */
+function ArtistStats({ artist, credits }: { artist: Artist; credits?: ArtistCredits | null }) {
+  const featured = credits?.counts.featured ?? 0;
+  const written = credits?.counts.composer ?? 0;
+  const tracks = Math.max(artist.track_count, credits?.performed_tracks ?? 0);
+  const stat = (key: string, icon: React.ReactNode, value: number, label: string) => (
+    <span key={key} data-testid={`artist-stat-${key}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+      {icon}
+      <b style={{ color: 'var(--text)', fontWeight: 700 }}>{value}</b> {label}
+    </span>
+  );
+  const svg = (path: string) => (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"
+      strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--accent)', opacity: 0.85 }}>
+      <path d={path} />
+    </svg>
+  );
+  const accent = { color: 'var(--accent)', opacity: 0.85 };
+  return (
+    <div style={{ ...L.albumMeta, display: 'flex', flexWrap: 'wrap', gap: '4px 16px', alignItems: 'center' }}>
+      {stat('albums', svg(ARTIST_STAT_ICONS.album), artist.album_count, artist.album_count === 1 ? 'album' : 'albums')}
+      {stat('tracks', svg(ARTIST_STAT_ICONS.track), tracks, tracks === 1 ? 'track' : 'tracks')}
+      {featured > 0 && stat('featured', <CreditRoleIcon role="featured" size={15} style={accent} />, featured, 'featured on')}
+      {written > 0 && stat('written', <CreditRoleIcon role="composer" size={15} style={accent} />, written, 'written')}
+    </div>
+  );
+}
+
 function ArtistHeader({
   artist, onPlayRadio, radioLoading, radioNotice, onRefreshed, onRateArtist, adaptiveAccentEnabled, canEditMetadata = false,
+  credits, onPlayCredited,
 }: {
   artist: Artist;
+  /** The artist's credits (header stats and Play). */
+  credits?: ArtistCredits | null;
+  /** Play every track the artist performs on (`all`), or only their own (`main`); `shuffle` shuffles. */
+  onPlayCredited?: (scope: 'all' | 'main', shuffle: boolean) => void;
   onPlayRadio: (options: ArtistRadioOptions) => void;
   radioLoading: boolean;
   /** Non-blocking note when the last radio was built from less data than usual. */
@@ -2246,9 +2292,7 @@ function ArtistHeader({
             {artist.name}
             {!!artist.metadata_locked && <LockBadge />}
           </div>
-          <div style={L.albumMeta}>
-            {artist.album_count} {artist.album_count === 1 ? 'album' : 'albums'} · {artist.track_count} tracks
-          </div>
+          <ArtistStats artist={artist} credits={credits} />
           {!!artist.identity_lock_pending && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 14, color: 'var(--text-muted)', marginTop: 6 }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', backgroundColor: 'var(--accent)', opacity: 0.6, animation: 'pulse 1.2s ease-in-out infinite' }} />
@@ -2301,7 +2345,27 @@ function ArtistHeader({
               showValue={true}
             />
           </div>
-          <div style={{ display: 'flex', gap: 6, marginTop: 12 }}>
+          <div style={{ display: 'flex', gap: 6, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+            {onPlayCredited && (
+              <>
+                <button
+                  className="icon-action-btn icon-action-btn--primary"
+                  data-tip="Play"
+                  aria-label={`Play ${artist.name}`}
+                  onClick={() => onPlayCredited('all', false)}
+                >
+                  <PlayIcon size={15} />
+                </button>
+                <button
+                  className="icon-action-btn"
+                  data-tip="Shuffle"
+                  aria-label={`Shuffle everything ${artist.name} is on`}
+                  onClick={() => onPlayCredited('all', true)}
+                >
+                  <ShuffleIcon />
+                </button>
+              </>
+            )}
             <ArtistRadioSplitButton
               artistId={artist.id}
               artistName={artist.name}
@@ -2315,6 +2379,18 @@ function ArtistHeader({
               <RefreshIcon />
             </button>
           </div>
+          {onPlayCredited && (credits?.counts.featured ?? 0) > 0 && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 8 }}>
+              Play includes featured tracks ·{' '}
+              <button
+                type="button"
+                onClick={() => onPlayCredited('main', false)}
+                style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', color: 'var(--accent)', cursor: 'pointer' }}
+              >
+                Main tracks only
+              </button>
+            </div>
+          )}
           {radioNotice && (
             <div role="status" data-testid="radio-notice" style={{ marginTop: 8, fontSize: 13, color: 'var(--text-muted)', maxWidth: 520 }}>
               {radioNotice}
@@ -2367,6 +2443,7 @@ function ArtistHeader({
 function TrackList({
   tracks, loading, album,
   onPlayTrack, onQueueTrack, onPlayAll, onShuffle, onQueueAll, onPlayVinyl, onRefreshed, onArtistClick, onRateAlbum, onRateTrack, adaptiveAccentEnabled,
+  onOpenArtist,
 }: {
   tracks: Track[]; loading: boolean; album: Album;
   onPlayTrack: (t: Track) => void;
@@ -2380,6 +2457,8 @@ function TrackList({
   onRateAlbum: (rating: number | null) => void | Promise<void>;
   onRateTrack: (track: Track, rating: number | null) => void | Promise<void>;
   adaptiveAccentEnabled: boolean;
+  /** Opens one of a track's credited artists. */
+  onOpenArtist?: (artist: ArtistLink) => void;
 }) {
   const [showMeta, setShowMeta] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
@@ -2494,8 +2573,10 @@ function TrackList({
             </button>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={L.trackTitle}>{track.title || track.file_name}</div>
-              {track.artist && track.artist !== album.artist && (
-                <div style={L.secondaryText}>{track.artist}</div>
+              {track.artist && !sameArtistText(track.artist, album.album_artist || album.artist) && (
+                <div style={L.secondaryText}>
+                  <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
+                </div>
               )}
             </div>
             {track.bitrate && (
@@ -2665,8 +2746,16 @@ export default function BrowseView({
   const [allAlbums, setAllAlbums] = useState<Album[]>([]);
   const [artistAlbums, setArtistAlbums] = useState<Album[]>([]);
   const [appearsOnAlbums, setAppearsOnAlbums] = useState<Album[]>([]);
+  const [artistCredits, setArtistCredits] = useState<ArtistCredits | null>(null);
   const [albumTracks, setAlbumTracks]   = useState<Track[]>([]);
   const [sonicFingerprintOnly, setSonicFingerprintOnly] = useState(false);
+  // Artists credited only as featured are hidden from the list by default (decision D3).
+  const [includeFeatured, setIncludeFeatured] = useState<boolean>(() => {
+    try { return localStorage.getItem(INCLUDE_FEATURED_KEY) === 'true'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(INCLUDE_FEATURED_KEY, String(includeFeatured)); } catch { /* private mode */ }
+  }, [includeFeatured]);
   const [artistRatingFilter, setArtistRatingFilter] = useState<RatingFilter>('all');
   const [albumRatingFilter, setAlbumRatingFilter] = useState<RatingFilter>('all');
   const [loading, setLoading] = useState(false);
@@ -2759,10 +2848,11 @@ export default function BrowseView({
       sonicFingerprintOnly,
       groupBy,
       hideCompilationOnlyArtists,
+      includeFeatured,
     });
     if (showLoading) setLoading(true);
     if (tab === 'artists') {
-      api.artists({ genres: selectedGenres, library_ids: activeLibraryIds, sonic_fingerprint_only: sonicFingerprintOnly || undefined, hide_compilation_only: hideCompilationOnlyArtists })
+      api.artists({ genres: selectedGenres, library_ids: activeLibraryIds, sonic_fingerprint_only: sonicFingerprintOnly || undefined, hide_compilation_only: hideCompilationOnlyArtists, include_featured: includeFeatured || undefined })
         .then((rows) => {
           if (!shouldApplyBrowseRootFetchResult(fetchToken, rootFetchTokenRef.current)) return;
           rootLoadedKeyRef.current.artists = requestKey;
@@ -2794,7 +2884,7 @@ export default function BrowseView({
         }
       })();
     }
-  }, [activeLibraryIds, drill.level, tab, groupBy, selectedGenres, sonicFingerprintOnly, hideCompilationOnlyArtists]);
+  }, [activeLibraryIds, drill.level, tab, groupBy, selectedGenres, sonicFingerprintOnly, hideCompilationOnlyArtists, includeFeatured]);
 
   const loadRootAlbumChanges = useCallback(async () => {
     if (drill.level !== 'root' || tab !== 'albums') return;
@@ -2859,6 +2949,17 @@ export default function BrowseView({
   useEffect(() => {
     loadArtistData(true);
   }, [loadArtistData]);
+
+  // The artist's credits (header stats, Play, Credits section); loaded beside the albums, never blocking them.
+  useEffect(() => {
+    if (drill.level !== 'artist') { setArtistCredits(null); return; }
+    let cancelled = false;
+    setArtistCredits(null);
+    api.artistCredits(drill.artist.id, activeLibraryIds ?? undefined)
+      .then((credits) => { if (!cancelled) setArtistCredits(credits); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [drill, activeLibraryIds]);
 
   useEffect(() => {
     if (drill.level !== 'artist') return;
@@ -2931,6 +3032,12 @@ export default function BrowseView({
     setSpecial(openSpecialRequest.special);
   }, [openSpecialRequest, goRoot]);
   const goArtist = useCallback((artist: Artist) => { setCurrentArtist(artist); setCurrentAlbum(null); setDrill({ level: 'artist', artist }); }, []);
+  // A credited artist's link (track rows, Credits section).
+  const openArtistLink = useCallback((link: ArtistLink) => {
+    api.artist(link.id)
+      .then(goArtist)
+      .catch(() => goArtist({ id: link.id, name: link.name, track_count: 0, album_count: 0 }));
+  }, [goArtist]);
   const goArtistByName = useCallback((artistName: string) => {
     const normalizedName = artistName.trim().toLowerCase();
     if (!normalizedName) return;
@@ -3021,6 +3128,7 @@ export default function BrowseView({
     if (tab === 'artists') {
       setArtistRatingFilter('all');
       setArtistSortDir('asc');
+      setIncludeFeatured(false);
     } else {
       setAlbumRatingFilter('all');
       setAlbumSortField('title');
@@ -3093,6 +3201,27 @@ export default function BrowseView({
       setArtistRadioLoading(false);
     }
   }, [playTrack]);
+
+  // Artist page Play: every track the artist performs on (featured included), or only their own.
+  const playCredited = useCallback(async (artist: Artist, scope: 'all' | 'main', shuffle: boolean) => {
+    try {
+      const tracks = await api.artistTracks(artist.id, scope, activeLibraryIds ?? undefined);
+      if (!tracks.length) {
+        setInfoAlert(`No tracks found for "${artist.name}".`);
+        return;
+      }
+      const list = [...tracks];
+      if (shuffle) {
+        for (let i = list.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [list[i], list[j]] = [list[j], list[i]];
+        }
+      }
+      playTrack(list[0], list);
+    } catch (e: any) {
+      setInfoAlert(e.message || 'Could not load the artist\'s tracks.');
+    }
+  }, [playTrack, activeLibraryIds]);
 
   const playTopTracks = useCallback(async (artist: Artist, topTracks: { name: string }[]) => {
     if (!topTracks.length) return;
@@ -3374,8 +3503,29 @@ export default function BrowseView({
     </div>
   );
 
+  const featuredArtistsControl = (
+    <div style={L.toggleWrap} title="Artists credited only as featured on other artists' tracks">
+      <span style={{ ...L.toggleLabel, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+        <CreditRoleIcon role="featured" size={13} />Featured
+      </span>
+      <div style={L.togglePill}>
+        {([[false, 'Hide'], [true, 'Show']] as const).map(([value, label]) => (
+          <button
+            key={label}
+            style={{ ...L.toggleOpt, ...(includeFeatured === value ? L.toggleOptActive : {}) }}
+            onClick={() => setIncludeFeatured(value)}
+            aria-pressed={includeFeatured === value}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   const libraryRefineActive = !isLibraryScopeForced && selectedLibraryIds.length > 0;
-  const artistRefineActive = artistRatingFilter !== 'all'
+  const artistRefineActive = includeFeatured
+    || artistRatingFilter !== 'all'
     || artistSortDir !== 'asc'
     || selectedGenres.length > 0
     || libraryRefineActive;
@@ -3502,6 +3652,7 @@ export default function BrowseView({
       sonicFingerprintOnly,
       groupBy,
       hideCompilationOnlyArtists,
+      includeFeatured,
     });
     if (rootLoadedKeyRef.current[target] !== key) return null;
     return target === 'artists' ? sortedArtists.length : sortedAlbums.length;
@@ -3583,6 +3734,7 @@ export default function BrowseView({
               <div style={L.refineSectionTitle}>Filters</div>
               <div style={L.refineSectionBody}>
                 {tab === 'artists' ? artistRatingFilterControl : albumRatingFilterControl}
+                {tab === 'artists' && featuredArtistsControl}
                 {genreFilterControl}
                 {libraryFilterControl}
               </div>
@@ -3826,6 +3978,8 @@ export default function BrowseView({
               }}
               adaptiveAccentEnabled={adaptiveAccentEnabled}
               canEditMetadata={canEditMetadata}
+              credits={artistCredits}
+              onPlayCredited={(scope, shuffle) => { void playCredited(currentArtist ?? drill.artist, scope, shuffle); }}
             />
             <ArtistTopSongs
               artistId={drill.artist.id}
@@ -3895,6 +4049,12 @@ export default function BrowseView({
                 />
               </>
             )}
+            <ArtistCreditsSection
+              credits={artistCredits}
+              headingStyle={L.sectionHeading}
+              onPlay={(tracks, start) => playTrack(tracks[start], tracks)}
+              onOpenArtist={openArtistLink}
+            />
             <SimilarArtistsSection artistId={drill.artist.id} onSelect={goArtist} />
           </div>
         </div>
@@ -3920,6 +4080,7 @@ export default function BrowseView({
           onRateAlbum={(rating) => handleAlbumRatingChange(currentAlbum ?? drill.album, rating)}
           onRateTrack={handleTrackRatingChange}
           adaptiveAccentEnabled={adaptiveAccentEnabled}
+          onOpenArtist={openArtistLink}
           onArtistClick={() => {
             if (drill.artist) { goArtist(drill.artist); return; }
             const name = drill.album.album_artist || drill.album.artist;
@@ -3936,7 +4097,7 @@ export default function BrowseView({
           onMerged={() => {
             setShowMergeModal(false);
             exitArtistSelectMode();
-            api.artists({ genres: selectedGenres, library_ids: activeLibraryIds, sonic_fingerprint_only: sonicFingerprintOnly || undefined, hide_compilation_only: hideCompilationOnlyArtists })
+            api.artists({ genres: selectedGenres, library_ids: activeLibraryIds, sonic_fingerprint_only: sonicFingerprintOnly || undefined, hide_compilation_only: hideCompilationOnlyArtists, include_featured: includeFeatured || undefined })
               .then(setArtists)
               .catch(() => {});
           }}

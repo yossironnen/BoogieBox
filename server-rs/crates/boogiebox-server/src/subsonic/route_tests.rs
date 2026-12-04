@@ -1535,3 +1535,68 @@ async fn time_offset_starts_transcodes_and_is_ignored_for_raw() {
         .iter()
         .any(|e| e["name"] == "transcodeOffset"));
 }
+
+#[tokio::test]
+async fn multi_artist_songs_list_every_artist_album_artist_and_contributor() {
+    let fx = Fixture::new("subsonic-credits").await;
+    fx.pool
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO artists(id, name) VALUES ('ar3', 'Featured Singer'), ('ar4', 'Writer'),
+                    ('ar5', 'Guitarist'), ('ar6', 'Co-Owner');
+             DELETE FROM track_artists WHERE track_id = 't1';
+             INSERT INTO track_artists(track_id, artist_id, role, sub_role, position, credited_name, source) VALUES
+               ('t1', 'ar1', 'main', '', 0, 'The Band', 'split'),
+               ('t1', 'ar3', 'featured', '', 0, 'Featured Singer', 'split'),
+               ('t1', 'ar4', 'composer', '', 0, 'Writer', 'role_tag'),
+               ('t1', 'ar5', 'performer', 'guitar', 0, 'Guitarist', 'role_tag');
+             DELETE FROM album_artists WHERE album_id = 'al1';
+             INSERT INTO album_artists(album_id, artist_id, role, position) VALUES
+               ('al1', 'ar1', 'main', 0), ('al1', 'ar6', 'main', 1);",
+        )
+        .unwrap();
+
+    let song = fx.rest("getSong", "id=t1").await["song"].clone();
+    let names = |list: &Json| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&song["artists"]), vec!["The Band", "Featured Singer"]);
+    assert_eq!(names(&song["albumArtists"]), vec!["The Band", "Co-Owner"]);
+    assert_eq!(song["displayComposer"], "Writer");
+    assert_eq!(song["contributors"][0]["role"], "composer");
+    assert_eq!(song["contributors"][0]["artist"]["id"], "ar4");
+    assert_eq!(song["contributors"][1]["role"], "performer");
+    assert_eq!(song["contributors"][1]["subRole"], "guitar");
+    // A song without links keeps its one stored artist.
+    let other = fx.rest("getSong", "id=t2").await["song"].clone();
+    assert_eq!(names(&other["artists"]), vec!["Guest"]);
+
+    let album = fx.rest("getAlbum", "id=al1").await["album"].clone();
+    assert_eq!(names(&album["artists"]), vec!["The Band", "Co-Owner"]);
+    // The second album artist is an artist with this album.
+    let co_owner = fx.rest("getArtist", "id=ar6").await;
+    assert_eq!(co_owner["artist"]["album"][0]["id"], "al1");
+
+    // Search finds an artist credited only as featured; their page lists the album they appear on.
+    let found = fx
+        .rest("search3", "query=Featured&songCount=0&albumCount=0")
+        .await;
+    assert_eq!(found["searchResult3"]["artist"][0]["id"], "ar3");
+    assert_eq!(found["searchResult3"]["artist"][0]["albumCount"], 0);
+    let featured = fx.rest("getArtist", "id=ar3").await;
+    assert_eq!(featured["artist"]["album"][0]["id"], "al1");
+    // The full artist list stays album artists only.
+    let listed: Vec<String> = fx.rest("getArtists", "").await["artists"]["index"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|i| names(&i["artist"]))
+        .collect();
+    assert!(listed.contains(&"Co-Owner".to_owned()));
+    assert!(!listed.contains(&"Featured Singer".to_owned()));
+}

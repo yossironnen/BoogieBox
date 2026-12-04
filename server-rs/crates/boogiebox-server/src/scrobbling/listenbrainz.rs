@@ -34,6 +34,13 @@ fn metadata(track: &ScrobbleTrack) -> Value {
     if let Some(d) = track.duration_secs {
         info["duration_ms"] = json!(d * 1000);
     }
+    // Every credited artist, so a featured artist's listen counts for them too.
+    if !track.artist_mbids.is_empty() {
+        info["artist_mbids"] = json!(track.artist_mbids);
+    }
+    if let Some(recording) = &track.recording_mbid {
+        info["recording_mbid"] = json!(recording);
+    }
     let mut meta = json!({
         "artist_name": track.artist,
         "track_name": track.title,
@@ -218,6 +225,7 @@ mod tests {
             title: "Teardrop".into(),
             album: Some("Mezzanine".into()),
             duration_secs: Some(330),
+            ..Default::default()
         }
     }
 
@@ -234,6 +242,7 @@ mod tests {
         let m = metadata(&track());
         assert_eq!(m["release_name"], "Mezzanine");
         assert_eq!(m["additional_info"]["duration_ms"], 330_000);
+        assert!(m["additional_info"].get("artist_mbids").is_none());
         let bare = metadata(&ScrobbleTrack {
             album: None,
             duration_secs: None,
@@ -241,6 +250,16 @@ mod tests {
         });
         assert!(bare.get("release_name").is_none());
         assert!(bare["additional_info"].get("duration_ms").is_none());
+        let credited = metadata(&ScrobbleTrack {
+            artist_mbids: vec!["a1".into(), "a2".into()],
+            recording_mbid: Some("r1".into()),
+            ..track()
+        });
+        assert_eq!(
+            credited["additional_info"]["artist_mbids"],
+            serde_json::json!(["a1", "a2"])
+        );
+        assert_eq!(credited["additional_info"]["recording_mbid"], "r1");
     }
 
     #[tokio::test]

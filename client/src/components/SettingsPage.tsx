@@ -25,6 +25,7 @@ import ConfirmModal from './ConfirmModal';
 import BoogieMixSetupCard from './BoogieMixSetupCard';
 import CommandBar from './CommandBar';
 import RadioMetadataSettings from './RadioMetadataSettings';
+import ArtistCreditSettings from './ArtistCreditSettings';
 import FreeMusicSourcesSetting from './FreeMusicSourcesSetting';
 import PlayOnSettings from './PlayOnSettings';
 import SubsonicSettings from './SubsonicSettings';
@@ -1502,6 +1503,12 @@ export default function SettingsPage({
       {activeTab === 'libraries' && canManageLibraries && (
         <div style={P.section}>
           <LibrarySettingsTab libraries={libraries as Library[]} onRefresh={refreshLibraries} />
+          {isAdmin && (
+            <>
+              <div id="libraries-artist-credits" style={P.advancedSectionTitle}>Artist credits</div>
+              <ArtistCreditSettings libraries={libraries as Library[]} />
+            </>
+          )}
         </div>
       )}
 

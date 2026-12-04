@@ -364,7 +364,10 @@ async fn run_cache_artist_images(
     let artist_ids = if artist_ids.is_empty() {
         get_library_entity_ids(
             &state.db,
-            "SELECT DISTINCT artist_id FROM tracks WHERE library_id=?1 AND artist_id IS NOT NULL",
+            // Featured artists get photos too (decision D6).
+            "SELECT artist_id FROM tracks WHERE library_id=?1 AND artist_id IS NOT NULL
+             UNION SELECT ta.artist_id FROM track_artists ta JOIN tracks t ON t.id = ta.track_id
+             WHERE t.library_id=?1 AND ta.role IN ('main', 'featured')",
             library_id.clone(),
         )
         .await

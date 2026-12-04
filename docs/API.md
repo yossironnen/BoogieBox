@@ -20,6 +20,26 @@ BoogieBox exposes a JSON REST API under `/api`. The React client uses `client/sr
 | `POST` | `/api/system/backups/inspect` | First-run only: validate a backup folder (`{path}`) and summarize it. |
 | `POST` | `/api/system/setup-restore` | First-run only: restore a backup into an empty database folder (`{backupPath, dbFolder, remaps}`). |
 
+## Artist Credits (Admin)
+
+A track or album can credit several artists, each with a role (`main`, `featured`, `composer`, `remixer`,
+`conductor`, `producer`, `performer`), read from tags at scan time and, where a library allows it, from
+MusicBrainz recordings and Discogs tracklists.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/artist-credits/review` | Combined artists ("A feat. B") from older scans that carry user data, with the artists they now split into. |
+| `POST` | `/api/admin/artist-credits/review/{id}/split` | Move the rating/favourite/star to the main artist (never overwriting) and remove the combined artist. `404` when it isn't listed. |
+| `POST` | `/api/admin/artist-credits/review/{id}/keep` | Keep the name as one artist (added to the never-split list; the next scan re-links it). |
+| `GET` | `/api/admin/artist-credits/libraries/{id}` | The library's credit sources `{ exact, matched, discogs }`: MusicBrainz for recording ids in tags (default on), for ids a search found (off), Discogs tracklists (off; needs the Discogs token). |
+| `PUT` | `/api/admin/artist-credits/libraries/{id}` | Save them; tracks with credits already fetched are re-linked at once. |
+| `GET` | `/api/admin/artist-credits/rules` | Split rules: `{ separators, titleFeat, exceptions, available }` (enabled separators, "(feat. X)" in titles, never-split names, every separator that can be turned on). |
+| `PUT` | `/api/admin/artist-credits/rules` | Save `{ separators, titleFeat, exceptions }` (unknown separators dropped, names de-duplicated); applied from the next scan. |
+| `POST` | `/api/admin/artist-credits/preview` | `{ rules, names[] }` → how unsaved rules read up to 20 names: `[{ text, credits: [{ name, role }], kept, off }]` (`kept`: `neverSplit`/`knownArtist`; `off`: separators in the name that are off). |
+
+Album artist edits, and track edits that create an album or change the artist, re-link the artists the new text
+names, split like a scan of that text.
+
 ## Backups (Admin)
 
 While a restore swaps the database, every `/api` and `/rest` call except `/api/system/status` answers
@@ -77,15 +97,18 @@ keeps them; `remove-missing-tracks` is the explicit way to delete them.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/search` | Search tracks, artists, albums, and playlists. |
-| `GET` | `/api/artists` | Browse artists. |
+| `GET` | `/api/artists` | Browse artists: those that own an album or are a main artist on a track. `include_featured=true` also lists artists credited only as featured (and those owning no album). |
 | `GET` | `/api/artists/{id}` | Fetch artist detail. |
 | `GET` | `/api/albums` | Browse albums. |
 | `GET` | `/api/albums/{id}` | Fetch album detail. |
 | `GET` | `/api/albums/latest` | Fetch recently added albums. |
 | `GET` | `/api/artists/{id}/similar` | Similar artists owned locally (Deezer, ListenBrainz). |
+| `GET` | `/api/artists/{id}/credits` | The artist's Credits: `{ counts, performed_tracks, tracks }` — tracks they are credited on other than as the track's own artist (up to 500, each with `roles` and `artists`), track counts per role, and how many tracks they perform on in all. `library_ids` filters. |
+| `GET` | `/api/artists/{id}/tracks` | The artist page's Play: every track the artist performs on (own albums first, then those they are a main or featured artist on); `scope=main` only their own. Up to 2000. |
 | `GET` | `/api/artists/{id}/radio` | Build an Artist Radio queue. Query: `limit` (10-300, default 100), `focus` (`similar`\|`mood`), `moods` (comma-separated: `chill,melancholic,uplifting,energetic,dark,dreamy,romantic,aggressive`), `variety` (0-1). Returns `artist`, `tags`, `moods`, `mix`, `coverage`, `degraded` (non-error notice when data is thin) and `tracks`, each with a `radio_reason` (`seed`\|`similar`\|`mood`\|`style`). Never 404s for a known artist. |
 | `GET` | `/api/artists/{id}/radio/options` | What the radio options popover offers: seed `tags`, `autoMoods`, per-mood availability and library-wide tagging progress. |
 | `GET` | `/api/tracks/{id}` | Fetch track detail. |
+| `GET` | `/api/tracks/{id}/credits` | Track Info credits: `{ creditText, credits: [{ role, subRole, artistId, name, creditedName, mbid, source }] }`, main first. `404` for an unknown track. |
 | `GET` | `/api/genres` | List library genres. |
 | `GET` | `/api/library-radio/tracks` | A library radio queue for Home's genre cards: `genres` (comma-separated) and/or `library_id`, `limit` (default 200, at most 500). The old `/api/auto-dj/tracks` path still answers for one release. |
 | `GET` | `/api/stats` | Fetch library statistics. |
@@ -110,6 +133,10 @@ keeps them; `remove-missing-tracks` is the explicit way to delete them.
 Per-user play counts: every row in `play_history` also updates `user_track_stats` (database triggers), so each
 user's own counts are available without scanning the history. Subsonic `playCount`/`played` use them; the web UI's
 counts stay global.
+
+Album track lists (`/api/albums/{id}/tracks`, `/api/albums/by-group/tracks`) and the single-track detail carry
+`artists: [{ id, name, role }]` (main then featured) so each name can be a link; other lists show `artist`, the
+tagged text.
 
 `GET /api/tracks/{id}` (the single-track detail) also carries `bits_per_sample` for lossless files (FLAC, WAV,
 AIFF, ALAC), filled by the scanner; list rows leave it out. Existing tracks get it at their next scan.
@@ -184,7 +211,7 @@ passes the same threshold as the web player.
 | `POST` | `/api/playlists/import/preview` | Match an M3U/M3U8 file (`{ contentBase64, remaps? }`, ≤ 2 MB, ≤ 10,000 entries) against library tracks. Returns each entry's status (`matched` / `ambiguous` / `unmatched` / `remote` / `duplicate`), candidates for ambiguous lines, totals, and up to 3 suggested folder swaps. File problems answer `413`/`422` with `code` `too_big` / `too_long` / `empty`. Nothing is written. |
 | `POST` | `/api/playlists/import/commit` | Create a playlist from `{ name, description?, trackIds }` in that order, in one transaction (unknown ids and repeats skipped). Returns `{ playlist, added }`; `409` when the name is taken. |
 | `POST` | `/api/playlists/smart-preview` | Evaluate unsaved rules `{ definition }` for the signed-in user: `{ trackCount, totalDuration, tracks (first 20), missingLibraryIds }`. Nothing is written. `429` `busy` when too many previews are waiting. |
-| `GET` | `/api/playlists/smart-styles` | Styles in the library for a `style` rule, most tracks first: `[{ style, trackCount }]`. Up to 500, each with at least 3 tracks. A `style` rule reads track, album and artist tags: operators `is`, `is_not`, and `is_within` (also narrower kinds, such as "atmospheric black metal" within "black metal"). |
+| `GET` | `/api/playlists/smart-styles` | Styles in the library for a `style` rule, most tracks first: `[{ style, trackCount }]`. Up to 500, each with at least 3 tracks. A `style` rule reads track, album and artist tags: operators `is`, `is_not`, and `is_within` (also narrower kinds, such as "atmospheric black metal" within "black metal"). An `artist` rule matches the track's artist, album artist or any artist credited as main or featured; a `composer` rule (`is`, `is_not`, `contains`, `not_contains`) matches the composer tag text or any credited composer. |
 | `GET` | `/api/playlists/{id}/smart-definition` | The owner's rules with `schemaVersion`, `editRevision`, `membershipRevision`, `evaluatedAt`, `supported` (false when a newer version stored them) and `missingLibraryIds`. |
 | `PUT` | `/api/playlists/{id}/smart-definition` | Replace the rules `{ definition, expectedEditRevision }` and re-evaluate, all or nothing. `409` `edit_conflict` (with the current `editRevision`) when they changed meanwhile; `409` `unsupported` for rules from a newer version. |
 | `GET` | `/api/playlists/{id}/steer` | A smart playlist's steering pills, after refreshing it: `{ active, pills, pool, tagged, fewTags, popularSource, addedTrackIds, editRevision }`. Each entry in `pills` is a pill plus its `count`; send it back without `count` to turn it on. `popularSource` is `external` when at least half the matching tracks have an outside play count (ListenBrainz listens, or Last.fm scrobbles kept from before), otherwise `local`. Empty when every match already fits or no pill would change enough. `429` `busy` when too many are waiting. `404` for other users' and manual playlists. |
@@ -331,6 +358,13 @@ mixes, are left out when the queue is read, and the saved position is dropped if
 player does not share this queue).
 
 `playCount` and `played` are the signed-in user's own (album `playCount` sums the user's plays of its tracks).
+
+Multiple artists: a song's `artists` lists every main and featured artist, `albumArtists` every album artist,
+and `contributors` the composer, remixer, conductor, producer and performer credits (`role`, `subRole` for a
+performer's instrument, `artist`); `displayComposer` joins the composers. `artist`/`displayArtist` stay the tagged
+text ("A feat. B"). An album belongs to each of its album artists (`getArtists`, `getArtist`). `search2`/`search3`
+also find artists credited only on songs (`albumCount` 0); `getArtist` for one lists the albums they appear on.
+`getArtists` lists album artists only.
 
 Jukebox: `jukeboxControl` drives the Play On speaker chosen in `subsonicJukeboxRenderer` as the requesting user.
 Actions `get` (status plus `entry` songs), `status`, `set` (replace the queue; keeps playing if it was),

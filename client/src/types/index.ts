@@ -91,6 +91,90 @@ export interface Track {
   remoteQid?: number;
   /** A live stream with no fixed length (an internet radio station, see `radioStations.ts`). */
   live?: boolean;
+  /** Main then featured artists, each a link. Only on album track lists, the track detail and an
+   * artist's credits; elsewhere show `artist` (the tagged text). */
+  artists?: ArtistLink[];
+}
+
+/** What an artist did on a track. */
+export type CreditRole = 'main' | 'featured' | 'composer' | 'remixer' | 'conductor' | 'producer' | 'performer';
+
+/** A main or featured artist of a track. */
+export interface ArtistLink {
+  id: ClientEntityId;
+  name: string;
+  role: 'main' | 'featured';
+}
+
+/** One credit in Track Info (`GET /tracks/:id/credits`). */
+export interface TrackCredit {
+  role: CreditRole;
+  /** Instrument or vocal part for a performer. */
+  subRole: string;
+  artistId: ClientEntityId;
+  name: string;
+  creditedName: string;
+  mbid: string | null;
+  /** `tag`, `mbid`, `text`, `split`, `role_tag`, `mb_recording`, `mb_search` or `discogs`. */
+  source: string;
+}
+
+/** Response of `GET /tracks/:id/credits`. */
+export interface TrackCredits {
+  creditText: string;
+  credits: TrackCredit[];
+}
+
+/** A track in an artist's Credits section, with the artist's roles on it. */
+export interface CreditedTrack extends Track {
+  roles: CreditRole[];
+}
+
+/** Response of `GET /artists/:id/credits`. */
+export interface ArtistCredits {
+  /** Tracks per role, other than the artist's own tracks. */
+  counts: Partial<Record<CreditRole, number>>;
+  /** Every track the artist performs on (own + main/featured elsewhere). */
+  performed_tracks: number;
+  tracks: CreditedTrack[];
+}
+
+/** Split rules and the never-split list (`/admin/artist-credits/rules`). */
+export interface CreditRules {
+  separators: string[];
+  titleFeat: boolean;
+  exceptions: string[];
+}
+
+export interface CreditRulesView extends CreditRules {
+  /** Every separator that can be turned on. */
+  available: string[];
+}
+
+/** How the rules read one name (`/admin/artist-credits/preview`). */
+export interface CreditPreviewLine {
+  text: string;
+  credits: { name: string; role: CreditRole }[];
+  kept: 'neverSplit' | 'knownArtist' | null;
+  off: string[];
+}
+
+/** A library's online credit sources. */
+export interface LibraryCreditSwitches {
+  exact: boolean;
+  matched: boolean;
+  discogs: boolean;
+}
+
+/** A combined artist ("A feat. B") from older scans that carries user data. */
+export interface CombinedArtistReview {
+  id: string;
+  name: string;
+  creditedTo: { name: string; role: CreditRole }[];
+  rating: number | null;
+  favourite: boolean;
+  locked: boolean;
+  mergeMaster: boolean;
 }
 
 /** Why a track is in an Artist Radio queue — rendered as a chip in the queue. */
@@ -152,6 +236,12 @@ export interface RadioMetadataStatus {
   tracksTotal: number;
   artistsTagged: number;
   artistsTotal: number;
+  /** MusicBrainz recordings whose credits were fetched, of those the library settings ask for. */
+  creditRecordingsChecked?: number;
+  creditRecordingsTotal?: number;
+  /** Albums looked up on Discogs for credits. */
+  creditAlbumsChecked?: number;
+  creditAlbumsTotal?: number;
 }
 
 /** Artist is part of this module's public API. */

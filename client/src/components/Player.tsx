@@ -60,6 +60,9 @@ import {
   type SleepTimerControls,
 } from '../audio/sleepTimer';
 import { MoonIcon, SleepTimerPanel } from './SleepTimerControl';
+import { ArtistChooser } from '../credits/ArtistChooser';
+import { creditedPerformers } from '../credits/creditWording';
+import type { ArtistLink } from '../types';
 
 /** Player State is part of this module's public API. */
 export interface PlayerState {
@@ -145,6 +148,8 @@ interface PlayerProps {
   onStateChange: (s: PlayerState) => void;
   ffmpegAvailable: boolean | null;
   onOpenArtist?: (artistName: string) => void;
+  /** Opens a credited artist by id; with several credited artists the artist line offers a choice. */
+  onOpenArtistById?: (artistId: ClientEntityId, name: string) => void;
   onOpenAlbum?: (albumName: string, artistName?: string | null) => void;
   playbackMode?: 'standard' | 'vinyl';
   vinylHardcore?: boolean;
@@ -2113,6 +2118,7 @@ export default function Player({
   onStateChange,
   ffmpegAvailable,
   onOpenArtist,
+  onOpenArtistById,
   onOpenAlbum,
   playbackMode = 'standard',
   vinylHardcore = false,
@@ -2529,6 +2535,23 @@ export default function Player({
 
   const currentTrack = queue[currentIndex] ?? null;
   const currentTrackMeta = getTrackMetaDisplay(currentTrack);
+  const [artistChooser, setArtistChooser] = useState<ArtistLink[] | null>(null);
+  useEffect(() => { setArtistChooser(null); }, [currentTrack?.id]);
+  // The artist line opens the credited artist; with several, it offers a choice instead of a combined name.
+  const openCurrentArtist = useCallback(async () => {
+    const name = currentTrackMeta.artist;
+    if (onOpenArtistById && currentTrack && isLibraryTrackId(currentTrack.id) && !currentTrack.stream_url_override) {
+      try {
+        const view = await api.trackCredits(currentTrack.id);
+        const list = creditedPerformers(view.credits);
+        if (list.length === 1) { onOpenArtistById(list[0].id, list[0].name); return; }
+        if (list.length > 1) { setArtistChooser(list); return; }
+      } catch {
+        // Fall back to the name lookup.
+      }
+    }
+    if (name) onOpenArtist?.(name);
+  }, [currentTrack, currentTrackMeta.artist, onOpenArtist, onOpenArtistById]);
   const currentTrackAlbumArt = currentTrack?.album_id ? api.albumArtUrl(currentTrack.album_id, 300) : null;
   // BoogieMix tracks carry a multi-album collage snapshot (mixOutputToTrack)
   // instead of one album's art — show the actual 2x2 collage in the playbar
@@ -4086,16 +4109,26 @@ export default function Player({
             : (
               <div style={P.trackSub}>
                 {currentTrackMeta.artist ? (
-                  onOpenArtist ? (
-                    <button
-                      type="button"
-                      style={P.trackArtistLink}
-                      onClick={() => onOpenArtist(currentTrackMeta.artist)}
-                      title={`Open ${currentTrackMeta.artist}`}
-                      aria-label={`Open artist ${currentTrackMeta.artist}`}
-                    >
-                      {currentTrackMeta.artist}
-                    </button>
+                  onOpenArtist || onOpenArtistById ? (
+                    <span style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        style={P.trackArtistLink}
+                        onClick={() => { void openCurrentArtist(); }}
+                        title={`Open ${currentTrackMeta.artist}`}
+                        aria-label={`Open artist ${currentTrackMeta.artist}`}
+                        aria-haspopup="menu"
+                      >
+                        {currentTrackMeta.artist}
+                      </button>
+                      {artistChooser && (
+                        <ArtistChooser
+                          artists={artistChooser}
+                          onChoose={(artist) => onOpenArtistById?.(artist.id, artist.name)}
+                          onClose={() => setArtistChooser(null)}
+                        />
+                      )}
+                    </span>
                   ) : (
                     <span style={P.trackSubText}>{currentTrackMeta.artist}</span>
                   )

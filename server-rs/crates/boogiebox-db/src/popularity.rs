@@ -117,7 +117,8 @@ pub fn list_artists_needing_listenbrainz_popularity(
          FROM artists ar
          LEFT JOIN artist_popularity_sync s ON s.artist_id = ar.id
          WHERE COALESCE(NULLIF(TRIM(ar.musicbrainz_artist_id), ''), NULLIF(TRIM(ar.lastfm_mbid), '')) IS NOT NULL
-           AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)
+           AND (EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)
+                OR EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = ar.id AND ta.role IN ('main', 'featured')))
            AND (s.artist_id IS NULL
                 OR s.source IS NOT 'listenbrainz'
                 OR (s.status = 'ok' AND s.checked_at < datetime('now', ?1))
