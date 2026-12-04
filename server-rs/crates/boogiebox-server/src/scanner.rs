@@ -187,7 +187,7 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
     // Split rules, the never-split list and existing artist names, read once for the whole scan.
     let credit_ctx = {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-        boogiebox_db::credits::CreditContext::load(&conn)?
+        boogiebox_db::credits::CreditContext::load_for_library(&conn, &claimed.library_id)?
     };
     let files = discover_audio_files(&claimed.folders, &mut counters);
     counters.files_found = files.len() as i64;

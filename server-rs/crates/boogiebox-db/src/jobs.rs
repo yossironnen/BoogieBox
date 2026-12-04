@@ -719,10 +719,44 @@ pub fn upsert_scanned_track_with(
     input: &ScannedTrackInput,
     ctx: &crate::credits::CreditContext,
 ) -> Result<EntityId, JobError> {
-    use crate::credits::{self, CreditRole};
+    use crate::credits::{self, provider::LookupKind, CreditRole};
+    // MusicBrainz credits cached for this recording merge in (the files win): exactly when the tags carry the
+    // recording id, cautiously when a search found it.
+    let stored_recording: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT musicbrainz_recording_id, musicbrainz_recording_source FROM tracks WHERE file_path=?1",
+            [&input.file_path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let recording = match (&input.musicbrainz.recording, &stored_recording) {
+        (Some(id), _) => Some((id.as_str(), LookupKind::Exact)),
+        (None, Some((Some(id), Some(source)))) if source == "search" => {
+            Some((id.as_str(), LookupKind::Matched))
+        }
+        _ => None,
+    };
+    let file_credits = credits::track_credits(&input.artist, &input.title, &input.credits, ctx);
+    let with_musicbrainz = credits::provider::with_cached_provider_credits(
+        conn,
+        file_credits,
+        recording,
+        ctx,
+        &input.artist,
+    )?;
     let mut track_credits = credits::resolve_credits(
         conn,
-        credits::track_credits(&input.artist, &input.title, &input.credits, ctx),
+        credits::discogs::with_cached_discogs_credits(
+            conn,
+            with_musicbrainz,
+            credits::discogs::TrackAlbum {
+                album_artist: &input.album_artist,
+                album: &input.album,
+                title: &input.title,
+            },
+            ctx,
+            &input.artist,
+        )?,
     )?;
     let album_credits = credits::resolve_credits(
         conn,
@@ -828,8 +862,9 @@ pub fn upsert_scanned_track_with(
             genre, composer, duration, bitrate, sample_rate, channels,
             file_path, file_size, format,
             track_number, disc_number, year, comment, bpm, bits_per_sample,
-            musicbrainz_recording_id, artist_credit, scanned_at, added_at
-         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,datetime('now'),datetime('now'))
+            musicbrainz_recording_id, artist_credit, musicbrainz_recording_source, scanned_at, added_at
+         ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,
+                  CASE WHEN ?23 IS NOT NULL THEN 'tag' END,datetime('now'),datetime('now'))
          ON CONFLICT(file_path) DO UPDATE SET
             library_id=excluded.library_id,
             artist_id=excluded.artist_id,
@@ -854,6 +889,10 @@ pub fn upsert_scanned_track_with(
             bpm=excluded.bpm,
             -- A tag wins; without one, an id the metadata lane found stays.
             musicbrainz_recording_id=COALESCE(excluded.musicbrainz_recording_id, tracks.musicbrainz_recording_id),
+            musicbrainz_recording_source=CASE
+                WHEN excluded.musicbrainz_recording_id IS NOT NULL THEN 'tag'
+                ELSE tracks.musicbrainz_recording_source
+            END,
             scanned_at=CASE
                 WHEN tracks.file_size IS excluded.file_size THEN tracks.scanned_at
                 ELSE datetime('now')

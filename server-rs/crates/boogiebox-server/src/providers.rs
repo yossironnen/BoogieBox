@@ -1796,6 +1796,143 @@ async fn fetch_musicbrainz_entity_tags(
     Ok(merged)
 }
 
+/// Fetches a MusicBrainz recording's credits: artist credit with join phrases, artist relations (remixer,
+/// producer, conductor, instruments, vocals) and the composers and writers of its works. A recording
+/// MusicBrainz doesn't know gives no credits.
+pub async fn fetch_musicbrainz_recording_credits(
+    client: &Client,
+    mbid: &str,
+) -> Result<Vec<boogiebox_db::credits::provider::ProviderCredit>, ProviderFetchError> {
+    if !is_valid_mbid(mbid) {
+        return Ok(Vec::new());
+    }
+    let url = format!(
+        "{}/recording/{mbid}?inc=artist-credits+artist-rels+work-rels+work-level-rels&fmt=json",
+        musicbrainz_api_base()
+    );
+    let t0 = log_request("musicbrainz", "recording_credits", mbid);
+    let response = crate::musicbrainz_gate::send(
+        client
+            .get(&url)
+            .header("User-Agent", MUSICBRAINZ_USER_AGENT)
+            .timeout(PROVIDER_TIMEOUT),
+        crate::musicbrainz_gate::Priority::Background,
+    )
+    .await
+    .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
+    log_response("musicbrainz", "recording_credits", t0, response.status());
+    if response.status().as_u16() == 404 {
+        return Ok(Vec::new());
+    }
+    check_metabrainz_status(&response)?;
+    let data: Value = response
+        .json()
+        .await
+        .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
+    Ok(boogiebox_db::credits::provider::parse_musicbrainz_recording(&data))
+}
+
+/// Album-artist spellings Discogs lists as "Various".
+fn discogs_artist_key(name: &str) -> String {
+    let key = boogiebox_db::credits::discogs::title_key(name);
+    match key.as_str() {
+        "various artists" | "various" | "va" | "v a" => "various".to_owned(),
+        _ => key,
+    }
+}
+
+/// True when a Discogs search hit ("Artist - Title") names exactly this album; brackets, punctuation and
+/// Discogs' numbered name suffixes are ignored.
+fn discogs_release_matches(result: &Value, album_artist: &str, album: &str) -> bool {
+    let Some((left, right)) = result["title"].as_str().and_then(|t| t.split_once(" - ")) else {
+        return false;
+    };
+    let title_key = boogiebox_db::credits::discogs::title_key;
+    let artist = discogs_artist_key(album_artist);
+    let title = title_key(album);
+    !artist.is_empty()
+        && !title.is_empty()
+        && discogs_artist_key(left) == artist
+        && title_key(right) == title
+}
+
+async fn discogs_get(client: &Client, token: &str, url: &str) -> Result<Value, ProviderFetchError> {
+    let response = client
+        .get(url)
+        .header("Authorization", format!("Discogs token={token}"))
+        .header("User-Agent", USER_AGENT)
+        .timeout(PROVIDER_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
+    match response.status().as_u16() {
+        429 => return Err(ProviderFetchError::RateLimited),
+        404 => return Ok(Value::Null),
+        status if !(200..300).contains(&status) => {
+            return Err(ProviderFetchError::Failed(format!("Discogs HTTP {status}")))
+        }
+        _ => {}
+    }
+    response
+        .json()
+        .await
+        .map_err(|error| ProviderFetchError::Failed(error.to_string()))
+}
+
+/// The Discogs release that names exactly this album, best ranked first; `None` when no hit matches.
+pub async fn find_discogs_release_id(
+    client: &Client,
+    token: &str,
+    album_artist: &str,
+    album: &str,
+) -> Result<Option<i64>, ProviderFetchError> {
+    let artist = if discogs_artist_key(album_artist) == "various" {
+        "Various"
+    } else {
+        album_artist
+    };
+    let url = format!(
+        "{}/database/search?type=release&artist={}&release_title={}&per_page=10&page=1",
+        discogs_api_base(),
+        urlencoding::encode(artist.trim()),
+        urlencoding::encode(album.trim())
+    );
+    let t0 = log_request("discogs", "credit_release_search", album);
+    let data = discogs_get(client, token, &url).await;
+    log_response(
+        "discogs",
+        "credit_release_search",
+        t0,
+        if data.is_ok() { "ok" } else { "error" },
+    );
+    Ok(data?["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|hit| discogs_release_matches(hit, album_artist, album))
+        .and_then(|hit| hit["id"].as_i64()))
+}
+
+/// The performers of every track of a Discogs release (an unknown release gives none).
+pub async fn fetch_discogs_release_credits(
+    client: &Client,
+    token: &str,
+    release_id: i64,
+) -> Result<Vec<boogiebox_db::credits::discogs::DiscogsTrack>, ProviderFetchError> {
+    let url = format!("{}/releases/{release_id}", discogs_api_base());
+    let t0 = log_request("discogs", "release_credits", &release_id.to_string());
+    let data = discogs_get(client, token, &url).await;
+    log_response(
+        "discogs",
+        "release_credits",
+        t0,
+        if data.is_ok() { "ok" } else { "error" },
+    );
+    Ok(boogiebox_db::credits::discogs::parse_discogs_release(
+        &data?,
+    ))
+}
+
 fn parse_listenbrainz_similar_artists(
     data: &Value,
     source_mbid: &str,

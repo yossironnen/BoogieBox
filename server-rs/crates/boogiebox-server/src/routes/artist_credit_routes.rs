@@ -1,5 +1,6 @@
 //! Admin review of combined artist names ("A feat. B") that older scans made and that carry user data:
-//! list them, split one onto its main artist, or keep it as one artist.
+//! list them, split one onto its main artist, or keep it as one artist. Also each library's switches for
+//! credits from MusicBrainz and Discogs.
 
 use axum::{
     extract::{Path, State},
@@ -9,7 +10,7 @@ use axum::{
     Json, Router,
 };
 use boogiebox_db::{
-    credits::{self, ReviewOutcome},
+    credits::{self, provider, ReviewOutcome},
     music::coerce_entity_id,
 };
 
@@ -27,7 +28,59 @@ pub fn artist_credit_router(state: SharedState) -> Router {
             "/api/admin/artist-credits/review/{id}/keep",
             post(keep_handler),
         )
+        .route(
+            "/api/admin/artist-credits/libraries/{id}",
+            get(get_switches_handler).put(put_switches_handler),
+        )
         .with_state(state)
+}
+
+/// A library's provider-credit switches (MusicBrainz exact ids, MusicBrainz search matches, Discogs).
+async fn get_switches_handler(
+    State(state): State<SharedState>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+) -> Response {
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        provider::library_switches(&conn, &coerce_entity_id(&id))
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(switches))) => (StatusCode::OK, Json(switches)).into_response(),
+        Ok(Ok(None)) => error(StatusCode::NOT_FOUND, "Library not found"),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
+}
+
+/// Saves the switches; tracks with cached credits are re-linked at once.
+async fn put_switches_handler(
+    State(state): State<SharedState>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+    Json(switches): Json<provider::LibrarySwitches>,
+) -> Response {
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        provider::set_library_switches(&conn, &coerce_entity_id(&id), switches)
+            .map_err(|e| e.to_string())
+    })
+    .await;
+    match result {
+        Ok(Ok(true)) => (StatusCode::OK, Json(switches)).into_response(),
+        Ok(Ok(false)) => error(StatusCode::NOT_FOUND, "Library not found"),
+        Ok(Err(err)) => {
+            tracing::error!("Saving credit lookup switches failed: {err}");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
 }
 
 fn get_db(state: &SharedState) -> Option<DbPool> {
@@ -209,6 +262,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(main_rating, 4.0);
+    }
+
+    #[tokio::test]
+    async fn library_switches_read_and_save_for_admins_only() {
+        let (app, pool) = new_test_app_with_pool("credit-switches");
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO libraries(id, name, path) VALUES('lib-1', 'Lib', '/music')",
+                [],
+            )
+            .unwrap();
+        let cookie = admin_cookie(&pool);
+        let uri = "/api/admin/artist-credits/libraries/lib-1";
+        let (status, body) = send(app.clone(), get(uri, &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json_body(&body),
+            serde_json::json!({"exact": true, "matched": false, "discogs": false})
+        );
+        let put = |cookie: &str| {
+            Request::builder()
+                .method("PUT")
+                .uri(uri)
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"exact":true,"matched":true,"discogs":true}"#,
+                ))
+                .unwrap()
+        };
+        let user = seed_user_session(&pool, "u1");
+        let (status, _) = send(app.clone(), put(&user)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = send(app.clone(), put(&cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, body) = send(app.clone(), get(uri, &cookie)).await;
+        assert_eq!(json_body(&body)["discogs"], true);
+        let (status, _) = send(
+            app,
+            get("/api/admin/artist-credits/libraries/missing", &cookie),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

@@ -38,6 +38,7 @@ pub mod beat_grid;
 pub mod boogiemix_setup;
 pub mod bpm_analysis;
 pub mod cors;
+pub mod credit_lookup;
 pub mod credit_tags;
 pub mod db_maintenance;
 pub mod db_warmup;

@@ -221,6 +221,22 @@ pub async fn run_one_pass(db: &DbPool, http: &Client, cancel: &CancellationToken
         }
     }
 
+    // Multi-artist credits from MusicBrainz recordings (library settings decide which tracks).
+    if settings.keyless {
+        let (done, stop) = crate::credit_lookup::run_batch(db, http, cancel).await;
+        progressed |= done > 0;
+        if let Some(outcome) = stop {
+            return outcome;
+        }
+    }
+
+    // Multi-artist credits from Discogs tracklists (libraries opt in; needs the Discogs token).
+    let (done, stop) = crate::credit_lookup::run_discogs_batch(db, http, cancel).await;
+    progressed |= done > 0;
+    if let Some(outcome) = stop {
+        return outcome;
+    }
+
     if progressed {
         Outcome::Progress
     } else {
@@ -326,7 +342,7 @@ async fn process_musicbrainz_track_tags(
                     let (track_id, id) = (candidate.track_id.clone(), id.clone());
                     blocking(db, move |conn| {
                         conn.execute(
-                            "UPDATE tracks SET musicbrainz_recording_id = ?1
+                            "UPDATE tracks SET musicbrainz_recording_id = ?1, musicbrainz_recording_source = 'search'
                              WHERE id = ?2 AND musicbrainz_recording_id IS NULL",
                             rusqlite::params![id, track_id],
                         )
@@ -479,11 +495,21 @@ pub struct RadioMetadataStatus {
     pub tracks_total: i64,
     pub artists_tagged: i64,
     pub artists_total: i64,
+    /// Recordings whose MusicBrainz credits were fetched, of those the library settings ask for.
+    pub credit_recordings_checked: i64,
+    pub credit_recordings_total: i64,
+    /// Albums looked up on Discogs for credits, of those the library settings ask for.
+    pub credit_albums_checked: i64,
+    pub credit_albums_total: i64,
 }
 
 pub fn radio_metadata_status(conn: &rusqlite::Connection) -> rusqlite::Result<RadioMetadataStatus> {
     let settings = read_settings(conn);
     let (tracks_checked, tracks_total) = track_tag_progress(conn, SOURCE_MUSICBRAINZ)?;
+    let (credit_recordings_checked, credit_recordings_total) =
+        boogiebox_db::credits::provider::credit_lookup_progress(conn)?;
+    let (credit_albums_checked, credit_albums_total) =
+        boogiebox_db::credits::discogs::discogs_credit_progress(conn)?;
     let artists_total: i64 = conn.query_row(
         "SELECT COUNT(*) FROM artists ar WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)",
         [],
@@ -502,6 +528,10 @@ pub fn radio_metadata_status(conn: &rusqlite::Connection) -> rusqlite::Result<Ra
         tracks_total,
         artists_tagged,
         artists_total,
+        credit_recordings_checked,
+        credit_recordings_total,
+        credit_albums_checked,
+        credit_albums_total,
     })
 }
 

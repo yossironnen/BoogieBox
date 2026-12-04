@@ -4,11 +4,14 @@
 
 use crate::music::EntityId;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+pub mod discogs;
+pub mod provider;
+
 /// What an artist did on a track or album.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CreditRole {
     /// A main (lead) artist.
@@ -93,7 +96,9 @@ pub struct Credit {
     pub mbid: Option<String>,
     /// Instrument for a performer; empty otherwise.
     pub sub_role: String,
-    /// Where it came from: `tag`, `mbid`, `role_tag` or `split`.
+    /// Where it came from: `tag` (an artist-list tag), `mbid` (one MusicBrainz artist id for the whole text),
+    /// `text` (the artist text as is), `split` (the text split by the rules), `role_tag`, or a provider
+    /// (`mb_recording`, `mb_search`).
     pub source: &'static str,
 }
 
@@ -173,12 +178,31 @@ impl SplitRules {
 }
 
 /// Rules plus the names that must stay whole, loaded once per scan.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CreditContext {
     /// Split rules.
     pub rules: SplitRules,
     exceptions: HashSet<String>,
     known: HashSet<String>,
+    /// Use MusicBrainz credits for tracks whose tags carry the recording id (library setting, default on).
+    pub exact_lookups: bool,
+    /// Use MusicBrainz credits found by search (library setting, default off).
+    pub matched_lookups: bool,
+    /// Use credits from the album's Discogs tracklist (library setting, default off).
+    pub discogs_lookups: bool,
+}
+
+impl Default for CreditContext {
+    fn default() -> Self {
+        Self {
+            rules: SplitRules::default(),
+            exceptions: HashSet::new(),
+            known: HashSet::new(),
+            exact_lookups: true,
+            matched_lookups: false,
+            discogs_lookups: false,
+        }
+    }
 }
 
 impl CreditContext {
@@ -187,19 +211,38 @@ impl CreditContext {
         Self {
             rules,
             exceptions: exceptions.iter().map(|name| norm(name)).collect(),
-            known: HashSet::new(),
+            ..Self::default()
         }
+    }
+
+    /// [`CreditContext::load`] plus the library's provider-credit settings.
+    pub fn load_for_library(conn: &Connection, library_id: &EntityId) -> rusqlite::Result<Self> {
+        let mut ctx = Self::load(conn)?;
+        ctx.use_library_switches(conn, library_id)?;
+        Ok(ctx)
+    }
+
+    /// Sets the provider-credit switches from the library's settings (unchanged when it has none).
+    pub(crate) fn use_library_switches(
+        &mut self,
+        conn: &Connection,
+        library_id: &EntityId,
+    ) -> rusqlite::Result<()> {
+        if let Some(switches) = provider::library_switches(conn, library_id)? {
+            self.exact_lookups = switches.exact;
+            self.matched_lookups = switches.matched;
+            self.discogs_lookups = switches.discogs;
+        }
+        Ok(())
     }
 
     /// Rules from settings, the never-split list, and the names of existing artists (which keep a featured
     /// list such as "Earth, Wind & Fire" whole). Names that contain an enabled separator are not "known":
     /// they are most likely combined rows an older scan made.
     pub fn load(conn: &Connection) -> rusqlite::Result<Self> {
-        let rules = SplitRules::load(conn);
         let mut ctx = Self {
-            rules,
-            exceptions: HashSet::new(),
-            known: HashSet::new(),
+            rules: SplitRules::load(conn),
+            ..Self::default()
         };
         if crate::table_exists(conn, "artist_split_exceptions") {
             let mut stmt = conn.prepare("SELECT name_normalized FROM artist_split_exceptions")?;
@@ -485,7 +528,11 @@ pub fn track_credits(
                 name: artist_text.trim().to_owned(),
                 mbid: tags.artist_mbids.first().cloned(),
                 sub_role: String::new(),
-                source: "tag",
+                source: if tags.artist_mbids.len() == 1 {
+                    "mbid"
+                } else {
+                    "text"
+                },
             },
         );
     } else {
@@ -499,7 +546,7 @@ pub fn track_credits(
                     name,
                     mbid: mbid_at(&tags.artist_mbids, count, i),
                     sub_role: String::new(),
-                    source: if count > 1 { "split" } else { "tag" },
+                    source: if count > 1 { "split" } else { "text" },
                 },
             );
         }

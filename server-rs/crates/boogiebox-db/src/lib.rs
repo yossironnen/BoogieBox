@@ -897,6 +897,14 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-03-artist-credits",
             apply: credits::ensure_artist_credits_schema,
         },
+        Migration {
+            id: "2026-12-04-provider-credits",
+            apply: credits::provider::ensure_provider_credits_schema,
+        },
+        Migration {
+            id: "2026-12-05-discogs-credits",
+            apply: credits::discogs::ensure_discogs_credits_schema,
+        },
     ]
 }
 
