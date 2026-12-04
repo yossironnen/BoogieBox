@@ -35,6 +35,7 @@ MusicBrainz recordings and Discogs tracklists.
 | `PUT` | `/api/admin/artist-credits/libraries/{id}` | Save them; tracks with credits already fetched are re-linked at once. |
 | `GET` | `/api/admin/artist-credits/rules` | Split rules: `{ separators, titleFeat, exceptions, available }` (enabled separators, "(feat. X)" in titles, never-split names, every separator that can be turned on). |
 | `PUT` | `/api/admin/artist-credits/rules` | Save `{ separators, titleFeat, exceptions }` (unknown separators dropped, names de-duplicated); applied from the next scan. |
+| `GET` | `/api/admin/editions/preview` | Album editions report (changes nothing): `{ tracksTotal, tracksWithReleaseId, tracksWithVersion, splits, merges, groups, copies }` — albums whose tracks name more than one release (`editions: [{ key, label, trackCount, year }]`, `locked`, `untaggedTracks`); album rows that are one album spelled differently (`merges: [{ key, albums: [{ id, title, albumArtist, trackCount, locked, survivor }] }]`, survivor first); albums (after the merge) that are versions of one album (`groups: [{ key, albums }]`); tracks held in more than one file (`copies: [{ albumId, albumTitle, albumArtist, discNumber, trackNumber, title, copies: [{ trackId, format, folder, duration, preferred }] }]`, preferred first). Based on tags stored by the last scan. |
 | `POST` | `/api/admin/artist-credits/preview` | `{ rules, names[] }` → how unsaved rules read up to 20 names: `[{ text, credits: [{ name, role }], kept, off }]` (`kept`: `neverSplit`/`knownArtist`; `off`: separators in the name that are off). |
 
 Album artist edits, and track edits that create an album or change the artist, re-link the artists the new text
@@ -93,6 +94,12 @@ with `missing_kept_reason`. A scan that would remove more than 200 tracks and mo
 keeps them; `remove-missing-tracks` is the explicit way to delete them.
 
 ## Music Browse And Search
+
+Every scan merges album rows that are one album spelled differently (ADR-0014). A merged-away album id keeps
+working: `/api/albums/{id}…`, `/api/favourites/album/{id}` and `/api/crossfade/overrides/album/{id}` answer
+`308 Permanent Redirect` to the album it became (covers only after their own 404, so cached covers never wait on the
+database). Subsonic (`getAlbum`, `getCoverArt`, `star`/`unstar`, `setRating`, `getMusicDirectory`) and DLNA
+`album:{id}` containers resolve such ids the same way.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -326,7 +333,8 @@ OpenSubsonic **API key** alone (`apiKey`, no `u`). API keys are stored as SHA-25
 failures are HTTP 200 with a Subsonic `error` (0 generic/unsupported, 10 missing parameter, 40 wrong
 credentials or locked out after 5 failures for a minute — also for a user who has only an API key, 43 conflicting
 mechanisms including `apiKey` with `u`, 44 invalid API key, 50 not allowed, 70 not found; 41 is not used). `/rest` CORS allows any origin without credentials. Responses never include filesystem paths: `path`
-is a virtual `Artist/Album/NN - Title.ext`.
+is a virtual `Artist/Album/NN - Title.ext`. `AlbumID3` carries OpenSubsonic `version` (the edition label, e.g.
+"2010 Deluxe") and `originalReleaseDate` (`{ year }`, the earliest year of the album's edition group).
 
 Supported: `ping`, `getLicense`, `getOpenSubsonicExtensions` (no sign-in needed; lists `formPost`,
 `songLyrics`, `transcodeOffset`, `indexBasedQueue` and `apiKeyAuthentication`), `tokenInfo` (the API key's

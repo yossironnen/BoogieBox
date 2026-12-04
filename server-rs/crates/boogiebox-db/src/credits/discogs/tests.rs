@@ -179,6 +179,7 @@ fn input(f: &Fixture, path: &str, title: &str, artist: &str) -> ScannedTrackInpu
         loudness: None,
         musicbrainz: Default::default(),
         credits: Default::default(),
+        edition: Default::default(),
     }
 }
 

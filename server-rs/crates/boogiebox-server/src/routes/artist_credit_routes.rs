@@ -37,7 +37,23 @@ pub fn artist_credit_router(state: SharedState) -> Router {
             get(get_rules_handler).put(put_rules_handler),
         )
         .route("/api/admin/artist-credits/preview", post(preview_handler))
+        .route("/api/admin/editions/preview", get(editions_preview_handler))
         .with_state(state)
+}
+
+/// Album editions (phase D0): which albums the edition scanner would split and group. Changes nothing.
+async fn editions_preview_handler(State(state): State<SharedState>, _admin: AdminUser) -> Response {
+    let Some(db) = get_db(&state) else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Database not configured");
+    };
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::editions::preview(&db.lock().unwrap_or_else(|p| p.into_inner()))
+    })
+    .await
+    {
+        Ok(Ok(report)) => (StatusCode::OK, Json(report)).into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    }
 }
 
 async fn get_rules_handler(State(state): State<SharedState>, _admin: AdminUser) -> Response {
@@ -508,6 +524,23 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let (_, body) = send(app, get("/api/albums/al/tracks", &cookie)).await;
         assert_eq!(json_body(&body)[0]["artists"][0]["role"], "main");
+    }
+
+    #[tokio::test]
+    async fn the_editions_report_is_admin_only() {
+        let (app, pool) = new_test_app_with_pool("editions-preview");
+        let user = seed_user_session(&pool, "u1");
+        let (status, _) = send(app.clone(), get("/api/admin/editions/preview", &user)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let cookie = admin_cookie(&pool);
+        let (status, body) = send(app, get("/api/admin/editions/preview", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let report = json_body(&body);
+        assert_eq!(report["tracksTotal"], 0);
+        assert!(report["splits"].as_array().unwrap().is_empty());
+        assert!(report["groups"].as_array().unwrap().is_empty());
+        assert!(report["merges"].as_array().unwrap().is_empty());
+        assert!(report["copies"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

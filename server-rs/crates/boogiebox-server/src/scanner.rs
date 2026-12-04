@@ -187,6 +187,8 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
     // Split rules, the never-split list and existing artist names, read once for the whole scan.
     let credit_ctx = {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        // Spelling variants of one album become one row before any track lands (plan D1b); normally a no-op.
+        boogiebox_db::editions::merge_spelling_variants(&conn)?;
         boogiebox_db::credits::CreditContext::load_for_library(&conn, &claimed.library_id)?
     };
     let files = discover_audio_files(&claimed.folders, &mut counters);
@@ -276,6 +278,7 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         boogiebox_db::jobs::prune_missing_tracks(&conn, &claimed.library_id, &seen_paths, &guard)?;
     record_prune_outcome(&conn, &claimed.library_id, &mut counters, &outcome)?;
     boogiebox_db::jobs::prune_orphaned_music_entities(&conn)?;
+    boogiebox_db::editions::refresh_album_editions(&conn)?;
     boogiebox_db::jobs::enqueue_default_music_post_scan_jobs(&conn, &claimed.library_id)?;
     let error_log = (!counters.messages.is_empty()).then(|| counters.messages.join("\n"));
     boogiebox_db::jobs::mark_scan_done(
@@ -535,6 +538,7 @@ fn build_track_input(
         bits_per_sample: technical.bits_per_sample,
         loudness: crate::tag_bag::loudness_tags(&tags.raw),
         musicbrainz: crate::tag_bag::musicbrainz_ids(&tags.raw),
+        edition: crate::tag_bag::edition_tags(&tags.raw),
         credits,
     })
 }

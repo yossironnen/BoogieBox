@@ -166,6 +166,42 @@ export interface LibraryCreditSwitches {
   discogs: boolean;
 }
 
+/** Album editions report (`GET /admin/editions/preview`): what the edition scanner would do. */
+export interface EditionsPreview {
+  /** Album rows that are one album spelled differently; the survivor first. */
+  merges: {
+    key: string;
+    albums: {
+      id: ClientEntityId; title: string; albumArtist: string; trackCount: number; locked: boolean; survivor: boolean;
+    }[];
+  }[];
+  /** Tracks held in more than one file; the preferred copy first. */
+  copies: {
+    albumId: ClientEntityId;
+    albumTitle: string;
+    albumArtist: string;
+    discNumber: number;
+    trackNumber: number;
+    title: string;
+    copies: { trackId: ClientEntityId; format: string; folder: string; duration: number; preferred: boolean }[];
+  }[];
+  tracksTotal: number;
+  tracksWithReleaseId: number;
+  tracksWithVersion: number;
+  splits: {
+    albumId: ClientEntityId;
+    title: string;
+    albumArtist: string;
+    locked: boolean;
+    editions: { key: string; label: string; trackCount: number; year: number | null }[];
+    untaggedTracks: number;
+  }[];
+  groups: {
+    key: string;
+    albums: { id: ClientEntityId; title: string; label: string | null; year: number | null; trackCount: number }[];
+  }[];
+}
+
 /** A combined artist ("A feat. B") from older scans that carries user data. */
 export interface CombinedArtistReview {
   id: string;

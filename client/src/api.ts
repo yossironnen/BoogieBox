@@ -36,6 +36,7 @@ import type {
   CreditRulesView,
   LibraryCreditSwitches,
   TrackCredits,
+  EditionsPreview,
   Album,
   LatestAlbum,
   HomeTopRated,
@@ -554,6 +555,8 @@ export const api = {
   saveLibraryCreditSwitches: (libraryId: ApiEntityId, switches: LibraryCreditSwitches) =>
     put<LibraryCreditSwitches>(`/admin/artist-credits/libraries/${libraryId}`, switches),
   combinedArtistReview: () => get<CombinedArtistReview[]>('/admin/artist-credits/review'),
+  /** Which albums the edition scanner would split and group; changes nothing. */
+  editionsPreview: () => get<EditionsPreview>('/admin/editions/preview'),
   splitCombinedArtist: (id: string) => post<{ ok: boolean }>(`/admin/artist-credits/review/${encodeURIComponent(id)}/split`),
   keepCombinedArtist: (id: string) => post<{ ok: boolean }>(`/admin/artist-credits/review/${encodeURIComponent(id)}/keep`),
   artistSimilar: (artistId: ApiEntityId, limit = 12) =>

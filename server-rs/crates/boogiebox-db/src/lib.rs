@@ -4,6 +4,7 @@ pub mod activity;
 pub mod artwork;
 pub mod backup;
 pub mod credits;
+pub mod editions;
 pub mod favourites;
 pub mod jobs;
 pub mod loudness;
@@ -912,6 +913,14 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-07-split-exception-names",
             apply: credits::ensure_split_exception_names_schema,
+        },
+        Migration {
+            id: "2026-12-08-track-edition-tags",
+            apply: editions::ensure_track_edition_tags_schema,
+        },
+        Migration {
+            id: "2026-12-09-album-match-key",
+            apply: editions::ensure_album_match_key_schema,
         },
     ]
 }

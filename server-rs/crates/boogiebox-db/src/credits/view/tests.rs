@@ -66,6 +66,7 @@ fn scan(
             loudness: None,
             musicbrainz: Default::default(),
             credits,
+            edition: Default::default(),
         },
     )
     .unwrap()

@@ -319,7 +319,7 @@ pub fn mix_song_node(mix: &boogiebox_db::subsonic::SubsonicMix) -> Node {
 /// An album as `AlbumID3` (`getAlbum`, `getAlbumList2`, `search3`).
 pub fn album_id3_node(album: &SubsonicAlbum, ann: &Annotations) -> Node {
     let genres = split_genres(album.genre.as_deref());
-    Node::new("album")
+    let node = Node::new("album")
         .attr("id", &album.id)
         .attr("name", &album.name)
         .attr("artist", &album.artist)
@@ -345,6 +345,7 @@ pub fn album_id3_node(album: &SubsonicAlbum, ann: &Annotations) -> Node {
             album.release_type.as_deref() == Some("compilation"),
         )
         .attr("mediaType", "album")
+        .opt("version", album.version.clone())
         .list("genres", genre_list(&genres))
         .list(
             "artists",
@@ -355,7 +356,11 @@ pub fn album_id3_node(album: &SubsonicAlbum, ann: &Annotations) -> Node {
                     Some(album.artist.as_str()).filter(|a| !a.is_empty()),
                 ),
             ),
-        )
+        );
+    match album.original_year {
+        Some(year) => node.object(Node::new("originalReleaseDate").attr("year", year)),
+        None => node,
+    }
 }
 
 /// An album as a directory `Child` (`getAlbumList`, `getMusicDirectory`, `search2`).

@@ -466,6 +466,7 @@ mod tests {
                     loudness: None,
                     musicbrainz: Default::default(),
                     credits: Default::default(),
+                    edition: Default::default(),
                 },
             )
             .unwrap();

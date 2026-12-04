@@ -224,6 +224,7 @@ fn input(f: &Fixture, path: &str, artist: &str, recording: Option<&str>) -> Scan
             ..Default::default()
         },
         credits: Default::default(),
+        edition: Default::default(),
     }
 }
 

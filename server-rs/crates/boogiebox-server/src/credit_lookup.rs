@@ -298,6 +298,7 @@ mod tests {
                 ..Default::default()
             },
             credits: Default::default(),
+            edition: Default::default(),
         };
         boogiebox_db::jobs::upsert_scanned_track(&conn, &input)
             .unwrap()

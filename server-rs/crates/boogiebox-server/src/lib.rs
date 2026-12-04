@@ -571,6 +571,86 @@ async fn restoring_guard(
     next.run(request).await
 }
 
+/// The album id in a path that takes one (`/api/albums/{id}…`, favourites, crossfade overrides), with the text
+/// before and after it.
+fn album_id_in_path(path: &str) -> Option<(&str, &str, &str)> {
+    for prefix in [
+        "/api/albums/",
+        "/api/favourites/album/",
+        "/api/crossfade/overrides/album/",
+    ] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let end = rest.find('/').unwrap_or(rest.len());
+            return (end > 0).then(|| (&path[..prefix.len()], &rest[..end], &rest[end..]));
+        }
+    }
+    None
+}
+
+/// Album ids a scan merged away (plan D1b, decision E12) keep working in links, bookmarks and open pages: the
+/// request is redirected (308 keeps the method and body) to the album they became. Routing has already run
+/// when this layer does, so it redirects rather than rewriting the path.
+async fn album_alias_redirect(
+    State(state): State<SharedState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let Some((before, raw, after)) = album_id_in_path(request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let mut location = format!("{before}{{id}}{after}");
+    if let Some(query) = request.uri().query() {
+        location.push('?');
+        location.push_str(query);
+    }
+    let raw = raw.to_owned();
+    let redirect = |target: String| {
+        (
+            StatusCode::PERMANENT_REDIRECT,
+            [(
+                axum::http::header::LOCATION,
+                location.replacen("{id}", &target, 1),
+            )],
+        )
+            .into_response()
+    };
+    // Covers are the hot path (a grid asks for hundreds, mostly from the disk cache without the database), and
+    // answer 404 for an unknown album; everything else looks first, since some routes answer an unknown id
+    // with an empty list.
+    let cover = matches!(after, "/art" | "/cover")
+        && matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        );
+    if cover {
+        let response = next.run(request).await;
+        if response.status() != StatusCode::NOT_FOUND {
+            return response;
+        }
+        return match album_alias_target(&state, raw).await {
+            Some(target) => redirect(target),
+            None => response,
+        };
+    }
+    match album_alias_target(&state, raw).await {
+        Some(target) => redirect(target),
+        None => next.run(request).await,
+    }
+}
+
+async fn album_alias_target(state: &SharedState, raw: String) -> Option<String> {
+    let db = state.read().unwrap_or_else(|p| p.into_inner()).db.clone()?;
+    tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        boogiebox_db::editions::alias_target(&conn, &raw)
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Documents the Build App public API surface.
 pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
     let shared_state: SharedState = Arc::new(RwLock::new(state));
@@ -661,6 +741,10 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         .merge(routes::dlna_routes::dlna_router(shared_state.clone()))
         .merge(routes::native_routes::native_router(shared_state.clone()))
         .merge(routes::update_routes::update_router(shared_state.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            shared_state.clone(),
+            album_alias_redirect,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024))
         .layer(cors_layer)
         // `/rest` brings its own body limit and non-credentialed CORS, so it is merged after the API layers.
@@ -1316,6 +1400,76 @@ mod tests {
     use tower::ServiceExt;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[tokio::test]
+    async fn a_merged_away_album_id_redirects_to_the_album_it_became() {
+        let (app, pool) = crate::test_support::new_test_app_with_pool("album-alias");
+        let cookie = crate::test_support::seed_user_session(&pool, "u1");
+        pool.lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO artists(id, name) VALUES ('ar1', 'A');
+                 INSERT INTO albums(id, title, album_artist, artist_id) VALUES ('al-new', 'Album', 'A', 'ar1');
+                 INSERT INTO album_aliases(old_id, album_id) VALUES ('al-old', 'al-new');",
+            )
+            .unwrap();
+        let send = |method: &str, uri: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(if method == "GET" {
+                    ""
+                } else {
+                    "{\"rating\":4}"
+                }))
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        let location = |response: &axum::response::Response| {
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+
+        // An old id is redirected; the query string is kept.
+        let response = send("GET", "/api/albums/al-old?x=1").await.unwrap();
+        assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            location(&response).as_deref(),
+            Some("/api/albums/al-new?x=1")
+        );
+        let response = send("GET", "/api/albums/al-old/tracks").await.unwrap();
+        assert_eq!(
+            location(&response).as_deref(),
+            Some("/api/albums/al-new/tracks")
+        );
+        let response = send("GET", "/api/albums/al-old/art?size=300")
+            .await
+            .unwrap();
+        assert_eq!(
+            location(&response).as_deref(),
+            Some("/api/albums/al-new/art?size=300")
+        );
+        let response = send("PATCH", "/api/albums/al-old/rating").await.unwrap();
+        assert_eq!(response.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            location(&response).as_deref(),
+            Some("/api/albums/al-new/rating")
+        );
+        // Live and unknown ids answer as before.
+        assert_eq!(
+            send("GET", "/api/albums/al-new").await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("GET", "/api/albums/nope").await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 
     #[tokio::test]
     async fn client_bundle_is_compressed_and_hashed_assets_are_immutable() {

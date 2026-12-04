@@ -683,6 +683,37 @@ async fn stars_and_ratings_round_trip() {
 }
 
 #[tokio::test]
+async fn album_ids_merged_away_by_a_scan_answer_as_the_album_they_became() {
+    let fx = Fixture::new("subsonic-album-alias").await;
+    fx.pool
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO album_aliases(old_id, album_id) VALUES ('al-old', 'al1');
+             UPDATE albums SET edition_label = '2010 Deluxe', original_year = 1984 WHERE id = 'al1';",
+        )
+        .unwrap();
+    let album = fx.rest("getAlbum", "id=al-old").await["album"].clone();
+    assert_eq!(album["id"], "al1");
+    assert_eq!(album["version"], "2010 Deluxe");
+    assert_eq!(album["originalReleaseDate"]["year"], 1984);
+    assert_eq!(fx.rest("star", "albumId=al-old").await["status"], "ok");
+    assert_eq!(fx.rest("star", "id=al-old").await["status"], "ok");
+    assert_eq!(
+        fx.rest("getStarred2", "").await["starred2"]["album"][0]["id"],
+        "al1"
+    );
+    assert_eq!(
+        fx.rest("setRating", "id=al-old&rating=3").await["status"],
+        "ok"
+    );
+    assert_eq!(
+        fx.rest("getAlbum", "id=al1").await["album"]["userRating"],
+        3
+    );
+}
+
+#[tokio::test]
 async fn playlists_can_be_created_edited_and_deleted() {
     let fx = Fixture::new("subsonic-playlist-writes").await;
     let created = fx

@@ -226,6 +226,68 @@ pub fn musicbrainz_ids(bag: &TagBag) -> boogiebox_db::jobs::MusicBrainzIds {
     }
 }
 
+/// Album version / release comment under each tag family's name (Picard and Navidrome convention).
+const ALBUM_VERSION: &[&str] = &[
+    "ALBUMVERSION",
+    "TXXX:ALBUMVERSION",
+    "----:COM.APPLE.ITUNES:ALBUMVERSION",
+    "RELEASECOMMENT",
+    "TXXX:RELEASECOMMENT",
+    "----:COM.APPLE.ITUNES:RELEASECOMMENT",
+];
+/// Original release date or year: Vorbis/APE, ID3v2.4 `TDOR`, ID3v2.3 `TORY`, TXXX and MP4 freeform.
+const ORIGINAL_DATE: &[&str] = &[
+    "ORIGINALDATE",
+    "ORIGINALYEAR",
+    "TDOR",
+    "TORY",
+    "TXXX:ORIGINALDATE",
+    "TXXX:ORIGINALYEAR",
+    "----:COM.APPLE.ITUNES:ORIGINALDATE",
+    "----:COM.APPLE.ITUNES:ORIGINALYEAR",
+];
+
+/// The version tag and original year a file carries (album editions, ADR-0013).
+pub fn edition_tags(bag: &TagBag) -> boogiebox_db::editions::EditionTags {
+    let first = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|key| bag.first(key))
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    boogiebox_db::editions::EditionTags {
+        version: first(ALBUM_VERSION).map(|v| v.chars().take(128).collect()),
+        original_year: ORIGINAL_DATE
+            .iter()
+            .filter_map(|key| bag.first(key))
+            .find_map(boogiebox_db::editions::year_from_date),
+    }
+}
+
+#[cfg(test)]
+mod edition_tag_tests {
+    use super::*;
+
+    #[test]
+    fn version_and_original_year_come_from_any_tag_family() {
+        let mut bag = TagBag::default();
+        bag.push("TXXX:ALBUMVERSION", "2010 Deluxe");
+        bag.push("TDOR", "1984-10-29");
+        let tags = edition_tags(&bag);
+        assert_eq!(tags.version.as_deref(), Some("2010 Deluxe"));
+        assert_eq!(tags.original_year, Some(1984));
+
+        let mut vorbis = TagBag::default();
+        vorbis.push("RELEASECOMMENT", "Remastered");
+        vorbis.push("ORIGINALYEAR", "1969");
+        let tags = edition_tags(&vorbis);
+        assert_eq!(tags.version.as_deref(), Some("Remastered"));
+        assert_eq!(tags.original_year, Some(1969));
+        assert_eq!(edition_tags(&TagBag::default()), Default::default());
+    }
+}
+
 /// Every MusicBrainz track-artist id, in tag order (one per credited artist in Picard's tags).
 pub fn artist_mbids(bag: &TagBag) -> Vec<String> {
     mbids(bag, MB_ARTIST)

@@ -1013,6 +1013,13 @@ pub fn update_album_metadata(
                 None => Value::Null,
             });
         }
+        if crate::column_exists(conn, "albums", "match_key")? {
+            sets.push("match_key=?");
+            values.push(Value::Text(crate::editions::match_key(
+                &next_album_artist,
+                &next_title,
+            )));
+        }
         sets.push("metadata_locked=?");
         values.push(Value::Integer(if update.reset_lock { 0 } else { 1 }));
         sets.push("release_type=?");

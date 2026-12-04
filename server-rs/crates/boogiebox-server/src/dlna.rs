@@ -937,7 +937,12 @@ fn handle_browse(
             wrap_browse_response(&items, items.len(), total)
         }
         id if id.starts_with("album:") => {
-            let album_id = &id["album:".len()..];
+            let raw = &id["album:".len()..];
+            // A renderer's bookmark of an album merged away by a scan opens the album it became.
+            let current = boogiebox_db::editions::alias_target(conn, raw)
+                .ok()
+                .flatten();
+            let album_id = current.as_deref().unwrap_or(raw);
             let total = count_album_tracks(conn, album_id);
             let tracks = query_album_tracks(conn, album_id, start, limit);
             let items: Vec<String> = tracks

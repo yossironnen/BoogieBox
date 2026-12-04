@@ -499,7 +499,11 @@ fn resolve_cover(
             .map(CoverTarget::Album))
     };
     match prefix {
-        Some("al") => Ok(Some(CoverTarget::Album(id))),
+        Some("al") => Ok(Some(CoverTarget::Album(
+            boogiebox_db::editions::alias_target(conn, &id)
+                .map_err(db_err)?
+                .unwrap_or(id),
+        ))),
         Some("ar") => Ok(Some(CoverTarget::Artist(id))),
         Some("tr") => album_of_song(&id),
         Some("mx") => Ok(sdb::get_user_mix(conn, user_id, &id)
@@ -516,8 +520,8 @@ fn resolve_cover(
             )
         }
         _ => {
-            if sdb::get_album(conn, &id).map_err(db_err)?.is_some() {
-                return Ok(Some(CoverTarget::Album(id)));
+            if let Some(album) = sdb::get_album(conn, &id).map_err(db_err)? {
+                return Ok(Some(CoverTarget::Album(album.id)));
             }
             if sdb::get_artist(conn, &id).map_err(db_err)?.is_some() {
                 return Ok(Some(CoverTarget::Artist(id)));

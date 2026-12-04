@@ -83,6 +83,20 @@ pub async fn scrobble(ctx: &Ctx) -> Result<Node, SubsonicError> {
     Ok(Node::new("payload"))
 }
 
+/// An album id merged away by a scan becomes the album it was merged into; other ids stay.
+fn current_id(
+    conn: &rusqlite::Connection,
+    kind: ItemKind,
+    id: String,
+) -> Result<String, SubsonicError> {
+    if kind != ItemKind::Album {
+        return Ok(id);
+    }
+    Ok(boogiebox_db::editions::alias_target(conn, &id)
+        .map_err(db_err)?
+        .unwrap_or(id))
+}
+
 /// `star` / `unstar`: `id…` (song, album or artist — resolved in that order), `albumId…`, `artistId…`.
 pub async fn star(ctx: &Ctx, star: bool) -> Result<Node, SubsonicError> {
     let p = &ctx.params;
@@ -113,7 +127,7 @@ pub async fn star(ctx: &Ctx, star: bool) -> Result<Node, SubsonicError> {
             let kind = sdb::resolve_item_kind(conn, &id)
                 .map_err(db_err)?
                 .ok_or_else(|| SubsonicError::not_found("Item"))?;
-            items.push((kind, id));
+            items.push((kind, current_id(conn, kind, id)?));
         }
         for (expected, list) in [(ItemKind::Album, album_ids), (ItemKind::Artist, artist_ids)] {
             for id in list {
@@ -121,6 +135,7 @@ pub async fn star(ctx: &Ctx, star: bool) -> Result<Node, SubsonicError> {
                     ItemKind::Album => sdb::get_album(conn, &id).map_err(db_err)?.is_some(),
                     _ => sdb::get_artist(conn, &id).map_err(db_err)?.is_some(),
                 };
+                let id = current_id(conn, expected, id)?;
                 if !found {
                     return Err(SubsonicError::not_found(if expected == ItemKind::Album {
                         "Album"
@@ -156,7 +171,7 @@ pub async fn set_rating(ctx: &Ctx) -> Result<Node, SubsonicError> {
         let kind = sdb::resolve_item_kind(conn, &id)
             .map_err(db_err)?
             .ok_or_else(|| SubsonicError::not_found("Item"))?;
-        let entity = coerce_entity_id(&id);
+        let entity = coerce_entity_id(&current_id(conn, kind, id)?);
         let updated = match kind {
             ItemKind::Track => pdb::set_track_rating(conn, &entity, &user, value),
             ItemKind::Album => pdb::set_album_rating(conn, &entity, &user, value),

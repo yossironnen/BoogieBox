@@ -565,6 +565,10 @@ pub struct SubsonicAlbum {
     pub genre: Option<String>,
     pub play_count: i64,
     pub release_type: Option<String>,
+    /// OpenSubsonic `version`: the edition label ("2010 Deluxe").
+    pub version: Option<String>,
+    /// OpenSubsonic `originalReleaseDate` year: the edition group's original year.
+    pub original_year: Option<i64>,
 }
 
 /// An album artist with the number of albums they own.
@@ -639,7 +643,7 @@ const ALBUM_ARTIST_NAME: &str =
 const ALBUM_COLUMNS: &str = "al.id, al.title,
        COALESCE(NULLIF(TRIM(ar.name), ''), NULLIF(TRIM(al.album_artist), ''), '') AS artist_name,
        al.artist_id, COUNT(t.id), COALESCE(SUM(t.duration), 0), al.added_at, al.year, al.genre,
-       COALESCE(SUM(t.play_count), 0), al.release_type";
+       COALESCE(SUM(t.play_count), 0), al.release_type, al.edition_label, al.original_year";
 
 fn map_album(row: &Row<'_>) -> rusqlite::Result<SubsonicAlbum> {
     Ok(SubsonicAlbum {
@@ -654,6 +658,8 @@ fn map_album(row: &Row<'_>) -> rusqlite::Result<SubsonicAlbum> {
         genre: opt_text(row, 8)?,
         play_count: opt_i64(row, 9)?.unwrap_or(0),
         release_type: opt_text(row, 10)?,
+        version: opt_text(row, 11)?,
+        original_year: opt_i64(row, 12)?,
     })
 }
 
@@ -913,6 +919,17 @@ pub fn playlist_songs(
 
 /// One album (with at least one track).
 pub fn get_album(conn: &Connection, id: &str) -> rusqlite::Result<Option<SubsonicAlbum>> {
+    if let Some(album) = get_album_exact(conn, id)? {
+        return Ok(Some(album));
+    }
+    // An id merged away by a scan (an app's cache) answers with the album it became.
+    match crate::editions::alias_target(conn, id)? {
+        Some(target) => get_album_exact(conn, &target),
+        None => Ok(None),
+    }
+}
+
+fn get_album_exact(conn: &Connection, id: &str) -> rusqlite::Result<Option<SubsonicAlbum>> {
     Ok(query_albums(
         conn,
         AlbumQuery {
@@ -1536,7 +1553,7 @@ pub fn resolve_item_kind(conn: &Connection, id: &str) -> rusqlite::Result<Option
             return Ok(Some(kind));
         }
     }
-    Ok(None)
+    Ok(crate::editions::alias_target(conn, id)?.map(|_| ItemKind::Album))
 }
 
 /// Stars (`star = true`) or unstars items for a user in one transaction.

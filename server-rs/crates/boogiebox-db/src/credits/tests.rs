@@ -375,6 +375,7 @@ fn track(f: &Fixture, path: &str, artist: &str, album_artist: &str) -> ScannedTr
         loudness: None,
         musicbrainz: Default::default(),
         credits: Default::default(),
+        edition: Default::default(),
     }
 }
 

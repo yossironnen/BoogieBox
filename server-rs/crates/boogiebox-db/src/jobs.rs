@@ -314,6 +314,8 @@ pub struct ScannedTrackInput {
     pub musicbrainz: MusicBrainzIds,
     /// Artist lists and role tags for multi-artist credits (`artist` holds the credit text as tagged).
     pub credits: crate::credits::CreditTags,
+    /// Version tag and original year (album editions, ADR-0013).
+    pub edition: crate::editions::EditionTags,
 }
 
 /// Documents the Create Library public API surface.
@@ -862,9 +864,10 @@ pub fn upsert_scanned_track_with(
             genre, composer, duration, bitrate, sample_rate, channels,
             file_path, file_size, format,
             track_number, disc_number, year, comment, bpm, bits_per_sample,
-            musicbrainz_recording_id, artist_credit, musicbrainz_recording_source, scanned_at, added_at
+            musicbrainz_recording_id, artist_credit, musicbrainz_recording_source, scanned_at, added_at,
+            musicbrainz_release_id, album_version, original_year
          ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,
-                  CASE WHEN ?23 IS NOT NULL THEN 'tag' END,datetime('now'),datetime('now'))
+                  CASE WHEN ?23 IS NOT NULL THEN 'tag' END,datetime('now'),datetime('now'),?25,?26,?27)
          ON CONFLICT(file_path) DO UPDATE SET
             library_id=excluded.library_id,
             artist_id=excluded.artist_id,
@@ -893,6 +896,9 @@ pub fn upsert_scanned_track_with(
                 WHEN excluded.musicbrainz_recording_id IS NOT NULL THEN 'tag'
                 ELSE tracks.musicbrainz_recording_source
             END,
+            musicbrainz_release_id=excluded.musicbrainz_release_id,
+            album_version=excluded.album_version,
+            original_year=excluded.original_year,
             scanned_at=CASE
                 WHEN tracks.file_size IS excluded.file_size THEN tracks.scanned_at
                 ELSE datetime('now')
@@ -922,6 +928,9 @@ pub fn upsert_scanned_track_with(
             input.bits_per_sample,
             input.musicbrainz.recording,
             input.artist.trim(),
+            input.musicbrainz.release,
+            input.edition.version,
+            input.edition.original_year,
         ],
     )?;
     credits::replace_track_artists(conn, &track_id, &track_credits)?;
@@ -1706,7 +1715,8 @@ pub(crate) fn upsert_artist(conn: &Connection, name: &str) -> Result<EntityId, J
     Ok(artist_id)
 }
 
-/// Finds an existing album by case-insensitive (title, album_artist) match, or creates one owned by `owner`:
+/// Finds an existing album by case-insensitive (title, album_artist) match, else an unlocked album with the same
+/// match key (a spelling variant, decision E9), or creates one owned by `owner`:
 /// the first main album artist when the album-artist text credits several ("A feat. B" is owned by A).
 /// `None` owns it by the whole album-artist text. Shared by the scanner and by the track-metadata edit path
 /// (Track Info popup) so a manual album rename resolves the same way an auto-scan would.
@@ -1731,6 +1741,18 @@ pub(crate) fn upsert_album_owned(
     {
         return Ok(existing);
     }
+    let key = crate::editions::match_key(&album_artist, &title);
+    if let Some(existing) = conn
+        .query_row(
+            "SELECT id FROM albums WHERE match_key = ?1 AND COALESCE(metadata_locked, 0) = 0
+             ORDER BY id LIMIT 1",
+            [&key],
+            |row| row.get(0),
+        )
+        .optional()?
+    {
+        return Ok(existing);
+    }
     // The album is owned by the artist named in its own album_artist tag, not
     // necessarily by whichever track's artist happens to create the row first
     // (that track's artist may just be one of many contributors on a compilation).
@@ -1743,8 +1765,8 @@ pub(crate) fn upsert_album_owned(
     let owning_artist_id = upsert_artist(conn, &owning_artist_name)?;
     let album_id = EntityId::Str(new_id());
     conn.execute(
-        "INSERT INTO albums(id, title, album_artist, artist_id) VALUES(?1, ?2, ?3, ?4)",
-        params![album_id, title, album_artist, owning_artist_id],
+        "INSERT INTO albums(id, title, album_artist, artist_id, match_key) VALUES(?1, ?2, ?3, ?4, ?5)",
+        params![album_id, title, album_artist, owning_artist_id, key],
     )?;
     Ok(album_id)
 }
@@ -2114,6 +2136,7 @@ mod tests {
             loudness: None,
             musicbrainz: Default::default(),
             credits: Default::default(),
+            edition: Default::default(),
         }
     }
 

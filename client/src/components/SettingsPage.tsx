@@ -26,6 +26,7 @@ import BoogieMixSetupCard from './BoogieMixSetupCard';
 import CommandBar from './CommandBar';
 import RadioMetadataSettings from './RadioMetadataSettings';
 import ArtistCreditSettings from './ArtistCreditSettings';
+import AlbumEditionsReport from './AlbumEditionsReport';
 import FreeMusicSourcesSetting from './FreeMusicSourcesSetting';
 import PlayOnSettings from './PlayOnSettings';
 import SubsonicSettings from './SubsonicSettings';
@@ -1507,6 +1508,8 @@ export default function SettingsPage({
             <>
               <div id="libraries-artist-credits" style={P.advancedSectionTitle}>Artist credits</div>
               <ArtistCreditSettings libraries={libraries as Library[]} />
+              <div id="libraries-album-editions" style={P.advancedSectionTitle}>Album editions</div>
+              <AlbumEditionsReport />
             </>
           )}
         </div>
