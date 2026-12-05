@@ -48,7 +48,7 @@ import { phase2 } from './uiPhase2';
 import { useMobileShell } from './mobile/useMobileShell';
 import { useScanActivityRefresh } from './hooks/useScanActivityRefresh';
 import { useDeepAnalysisStatus } from './hooks/useDeepAnalysisStatus';
-import { ArtistLinks } from './credits/ArtistLinks';
+import { ArtistLinks, WRAP_LINKS } from './credits/ArtistLinks';
 import {
   getClassicPreviewHref,
   getHybridSemanticTokens,
@@ -960,7 +960,7 @@ function SearchView({ libraries, playTrack, addToQueue, onOpenArtist, onOpenAlbu
               />
             </div>
             <div style={{ ...S.tdCell, flex: 3 }}><div style={S.trackTitle}>{track.title || track.file_name}</div></div>
-            <div style={{ ...S.tdCell, flex: 2, color: 'var(--text-muted)' }}>
+            <div style={{ ...S.tdCell, flex: 2, color: 'var(--text-muted)', ...(track.artists?.length ? WRAP_LINKS : {}) }}>
               {track.artists?.length
                 ? <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={openArtistLink} />
                 : track.artist || '–'}

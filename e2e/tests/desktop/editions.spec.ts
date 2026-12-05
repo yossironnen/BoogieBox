@@ -6,7 +6,7 @@
 
 import type { Page } from '@playwright/test'
 import { EDITIONS } from '../../support/library.ts'
-import { dock, expect, expectAudioPlaying, goTo, main, openAlbum, openApp, openArtist, openSettingsTab, test, trackRow } from '../../support/test.ts'
+import { dock, expect, expectAudioPlaying, goTo, main, openAlbum, openApp, openArtist, openSettingsTab, test, trackRow, uniqueName } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
 
@@ -208,4 +208,48 @@ test('the smart artist rule also matches featured artists; the artist header pla
   await main(page).getByRole('button', { name: `Play ${EDITIONS.artist}`, exact: true }).click()
   await expectAudioPlaying(page)
   await dock(page).getByRole('button', { name: 'Pause' }).click()
+})
+
+test('search results, playlist rows and the queue link each credited artist', async ({ page }) => {
+  const openFeatured = `Open artist ${EDITIONS.featured}`
+
+  await test.step('search', async () => {
+    await goTo(page, 'Search')
+    await main(page).getByRole('textbox', { name: 'Search titles, artists, albums...' }).fill(EDITIONS.featTrack)
+    await expect(main(page).getByRole('button', { name: `Open artist ${EDITIONS.artist}` }).first()).toBeVisible()
+    await main(page).getByRole('button', { name: openFeatured }).first().click()
+    await expect(breadcrumb(page, EDITIONS.featured)).toBeVisible()
+  })
+
+  const name = uniqueName('E2E Credits')
+  const created = await page.request.post('/api/playlists', { data: { name } })
+  expect(created.ok()).toBe(true)
+  const playlist: { id: string } = await created.json()
+  try {
+    await test.step('playlist row', async () => {
+      const result = await (await page.request.get('/api/search', { params: { q: EDITIONS.featTrack, limit: 5 } })).json()
+      const track = (result.tracks as Array<{ id: string; title: string }>).find((t) => t.title === EDITIONS.featTrack)!
+      expect((await page.request.post(`/api/playlists/${playlist.id}/tracks`, { data: { track_id: track.id } })).ok()).toBe(true)
+      await goTo(page, 'Playlists')
+      await main(page).getByText(name, { exact: true }).click()
+      const row = main(page).getByText(EDITIONS.featTrack, { exact: true }).locator('xpath=ancestor::*[@draggable][1]')
+      await row.getByRole('button', { name: openFeatured }).click()
+      await expect(breadcrumb(page, EDITIONS.featured)).toBeVisible()
+    })
+  } finally {
+    await page.request.delete(`/api/playlists/${playlist.id}`)
+  }
+
+  await test.step('queue', async () => {
+    await openArtist(page, EDITIONS.artist)
+    await main(page).getByText(EDITIONS.merged).click()
+    await trackRow(page, EDITIONS.featTrack).getByRole('button', { name: 'Play' }).first().click()
+    await expectAudioPlaying(page)
+    await dock(page).getByRole('button', { name: 'Pause' }).click()
+    await page.getByRole('button', { name: 'Playback queue' }).click()
+    const queue = page.getByRole('dialog', { name: 'Playback queue' })
+    await queue.getByRole('button', { name: openFeatured }).click()
+    await expect(breadcrumb(page, EDITIONS.featured)).toBeVisible()
+    await expect(queue).toBeHidden()
+  })
 })

@@ -63,7 +63,7 @@ import { MoonIcon, SleepTimerPanel } from './SleepTimerControl';
 import { ArtistChooser } from '../credits/ArtistChooser';
 import { creditedPerformers } from '../credits/creditWording';
 import type { ArtistLink } from '../types';
-import { ArtistLinks } from '../credits/ArtistLinks';
+import { ArtistLinks, WRAP_LINKS } from '../credits/ArtistLinks';
 
 /** Player State is part of this module's public API. */
 export interface PlayerState {
@@ -1926,7 +1926,7 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
           >
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: i === currentIndex ? 700 : 550, color: PLAYER_THEME_TOKENS.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.title || track.file_name}</div>
-              <div style={{ fontSize: 13, color: PLAYER_THEME_TOKENS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <div style={{ fontSize: 13, color: PLAYER_THEME_TOKENS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', ...(track.artists?.length && onOpenArtist ? WRAP_LINKS : {}) }}>
                 {track.artists?.length && onOpenArtist
                   ? <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
                   : track.artist || 'Unknown artist'}

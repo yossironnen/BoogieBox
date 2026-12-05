@@ -666,7 +666,10 @@ describe('App component flows', () => {
     await screen.findByTestId('home-view');
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
     fireEvent.change(screen.getByPlaceholderText(/Search titles, artists, albums/i), { target: { value: 'epoch' } });
-    fireEvent.click(await screen.findByRole('button', { name: 'Open artist Saint Sinner' }));
+    const link = await screen.findByRole('button', { name: 'Open artist Saint Sinner' });
+    // The cell wraps instead of cutting the second name off behind an ellipsis.
+    expect(link.parentElement!.parentElement).toHaveStyle({ whiteSpace: 'normal' });
+    fireEvent.click(link);
     await waitFor(() => expect(apiMock.artist).toHaveBeenCalledWith('s'));
     await waitFor(() => expect(screen.getByTestId('browse-view')).toHaveTextContent('browse:artist'));
   });

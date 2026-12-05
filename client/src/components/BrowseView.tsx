@@ -9,7 +9,7 @@ import { HeartIcon, RadioIcon } from './FavouriteIcons';
 import type { RadioStation } from '../radioStations';
 import { api } from '../api';
 import type { About, AboutSource, Artist, ArtistCredits, ArtistLink, ArtistRadioOptions, ArtistTopSongs, Album, AlbumVersion, ClientEntityId, Track, Genre, Library, SimilarArtist, ArtistMergeInfo, UnmergeResult, VersionInfo } from '../types';
-import { ArtistLinks } from '../credits/ArtistLinks';
+import { ArtistLinks, WRAP_LINKS } from '../credits/ArtistLinks';
 import { ArtistCreditsSection } from '../credits/ArtistCreditsSection';
 import { CreditRoleIcon } from '../credits/CreditIcons';
 import { sameArtistText } from '../credits/creditWording';
@@ -2613,7 +2613,7 @@ function TrackList({
                 <CopiesChip track={track} />
               </div>
               {track.artist && !sameArtistText(track.artist, album.album_artist || album.artist) && (
-                <div style={L.secondaryText}>
+                <div style={track.artists?.length ? { ...L.secondaryText, ...WRAP_LINKS } : L.secondaryText}>
                   <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
                 </div>
               )}

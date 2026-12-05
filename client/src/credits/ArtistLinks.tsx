@@ -14,6 +14,10 @@ const linkStyle: React.CSSProperties = {
   textDecoration: 'none',
 };
 
+/** For a one-line cell that holds links: wrap instead of cutting the line off, so no name ends up hidden past
+ * the ellipsis where it can't be clicked. */
+export const WRAP_LINKS: React.CSSProperties = { whiteSpace: 'normal', overflowWrap: 'anywhere', textOverflow: 'clip' };
+
 export function ArtistLinks({
   text,
   artists,
