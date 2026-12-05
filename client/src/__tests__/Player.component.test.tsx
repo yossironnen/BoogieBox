@@ -111,6 +111,27 @@ describe('Player artist link', () => {
     expect(screen.queryByRole('menu', { name: 'Go to artist' })).not.toBeInTheDocument();
   });
 
+  it('links each credited artist in the queue and closes the queue on a click', () => {
+    const onOpenArtistById = vi.fn();
+    const state: PlayerState = {
+      queue: [{
+        id: '12', file_name: 'Epoch.mp3', file_size: 1, format: 'mp3', duration: 200, bitrate: 320, sample_rate: 44100,
+        channels: 2, title: 'Epoch', artist: 'Tycho feat. Saint Sinner', album: 'Epoch', library_name: 'Main',
+        track_number: 1, disc_number: 1, year: 2016, genre: null, composer: null, comment: null, bpm: null, scanned_at: '',
+        artists: [{ id: 't', name: 'Tycho', role: 'main' }, { id: 's', name: 'Saint Sinner', role: 'featured' }],
+      }],
+      currentIndex: 0,
+      isPlaying: false,
+      playToken: 1,
+    };
+    render(<Player state={state} onStateChange={vi.fn()} ffmpegAvailable onOpenArtistById={onOpenArtistById} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Playback queue' }));
+    const queue = screen.getByRole('dialog', { name: 'Playback queue' });
+    fireEvent.click(within(queue).getByRole('button', { name: 'Open artist Saint Sinner' }));
+    expect(onOpenArtistById).toHaveBeenCalledWith('s', 'Saint Sinner');
+    expect(screen.queryByRole('dialog', { name: 'Playback queue' })).not.toBeInTheDocument();
+  });
+
   it('shows a live badge instead of a seek bar for a radio station', () => {
     const state: PlayerState = {
       queue: [{

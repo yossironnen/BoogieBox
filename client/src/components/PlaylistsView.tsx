@@ -24,6 +24,7 @@ import { useSteer } from '../hooks/useSteer';
 import SteerPills, { STEER_ADDED_ROW, SteerAddedDot, SteerChangedChip } from './SteerPills';
 import { isQueueFrom } from '../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../hooks/useSmartCardSummaries';
+import { ArtistLinks } from '../credits/ArtistLinks';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -599,7 +600,9 @@ function DraggableTrackRow({
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={T.title}>{track.title || track.file_name}</div>
         <div style={T.sub}>
-          {track.artist && albumArtistMatchesTrackArtist ? (
+          {track.artists?.length ? (
+            <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={(link) => onOpenAlbumArtist(link.id)} />
+          ) : track.artist && albumArtistMatchesTrackArtist ? (
             <button
               type="button"
               className="inline-text-link"

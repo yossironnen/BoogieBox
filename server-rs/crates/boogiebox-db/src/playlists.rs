@@ -101,6 +101,22 @@ pub struct PlaylistTrackRow {
     pub playlist_track_id: Option<EntityId>,
     /// Documents the Progress Seconds public API surface.
     pub progress_seconds: Option<f64>,
+    /// Main then featured artists, each a link (as on album track lists); `None` without credits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artists: Option<Vec<crate::credits::view::ArtistLink>>,
+}
+
+/// Fills `artists` on playlist rows.
+fn attach_playlist_artist_links(
+    conn: &Connection,
+    rows: &mut [PlaylistTrackRow],
+) -> rusqlite::Result<()> {
+    let ids: Vec<&EntityId> = rows.iter().map(|r| &r.id).collect();
+    let mut links = crate::credits::view::artist_links(conn, &ids)?;
+    for row in rows.iter_mut() {
+        row.artists = links.remove(&row.id.to_string());
+    }
+    Ok(())
 }
 
 /// Public Export Track data shape used by BoogieBox.
@@ -465,10 +481,11 @@ pub fn list_playlist_tracks(
          WHERE pt.playlist_id=?
          ORDER BY pt.position ASC, pt.id ASC"
     );
-    let rows = conn
+    let mut rows: Vec<PlaylistTrackRow> = conn
         .prepare(&sql)?
         .query_map(rusqlite::params![playlist_id], map_track_row)?
         .collect::<rusqlite::Result<_>>()?;
+    attach_playlist_artist_links(conn, &mut rows)?;
     Ok(Some(rows))
 }
 
@@ -519,6 +536,7 @@ fn map_track_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistTrackRow> 
         position: row.get(27)?,
         playlist_track_id: row.get(28)?,
         progress_seconds: row.get(29)?,
+        artists: None,
     })
 }
 
@@ -543,7 +561,7 @@ pub fn track_rows_by_ids(
         .query_map(params_from_iter(track_ids), map_track_row)?
         .map(|row| row.map(|r| (r.id.to_string(), r)))
         .collect::<rusqlite::Result<_>>()?;
-    Ok(track_ids
+    let mut rows: Vec<PlaylistTrackRow> = track_ids
         .iter()
         .filter_map(|id| by_id.remove(id))
         .enumerate()
@@ -551,7 +569,9 @@ pub fn track_rows_by_ids(
             row.position = position as i64;
             row
         })
-        .collect())
+        .collect();
+    attach_playlist_artist_links(conn, &mut rows)?;
+    Ok(rows)
 }
 
 /// Public Add Track Error data shape used by BoogieBox.

@@ -145,7 +145,8 @@ Per-user play counts: every row in `play_history` also updates `user_track_stats
 user's own counts are available without scanning the history. Subsonic `playCount`/`played` use them; the web UI's
 counts stay global.
 
-Album track lists (`/api/albums/{id}/tracks`, `/api/albums/by-group/tracks`) and the single-track detail carry
+Album track lists (`/api/albums/{id}/tracks`, `/api/albums/by-group/tracks`), playlist tracks (`/api/playlists/{id}/tracks`,
+smart-playlist previews), search results (`/api/search` `tracks`) and the single-track detail carry
 `artists: [{ id, name, role }]` (main then featured) so each name can be a link; other lists show `artist`, the
 tagged text.
 

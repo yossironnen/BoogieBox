@@ -438,6 +438,27 @@ describe('PlaylistsView integration flows', () => {
     await waitFor(() => expect(onOpenArtist).toHaveBeenCalledWith(artist));
   });
 
+  it('links each credited artist of a multi-artist track', async () => {
+    const onOpenArtist = vi.fn();
+    apiMock.playlists.tracks.mockResolvedValue([
+      {
+        ...trackA, artist: 'Artist A feat. Guest', album_artist_id: '901', album_artist_name: 'Artist A',
+        artists: [{ id: '901', name: 'Artist A', role: 'main' }, { id: '902', name: 'Guest', role: 'featured' }],
+      },
+    ]);
+    const guest = { id: '902', name: 'Guest' };
+    apiMock.artist.mockResolvedValue(guest);
+    render(<PlaylistsView playTrack={() => {}} addToQueue={() => {}} initialPlaylistId="1" onOpenArtist={onOpenArtist} />);
+
+    await screen.findByText('Alpha One');
+    const row = screen.getByText('Alpha One').closest('[draggable="true"]') as HTMLElement;
+    expect(within(row).getByRole('button', { name: 'Open artist Artist A' })).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole('button', { name: 'Open artist Guest' }));
+
+    await waitFor(() => expect(apiMock.artist).toHaveBeenCalledWith('902'));
+    await waitFor(() => expect(onOpenArtist).toHaveBeenCalledWith(guest));
+  });
+
   it('renders collage artwork beside the playlist title from album art', async () => {
     render(<PlaylistsView playTrack={() => {}} addToQueue={() => {}} initialPlaylistId={'1'} />);
 

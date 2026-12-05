@@ -8,7 +8,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { api, getStreamDirect } from './api';
 import type {
   Library, Track, Album, Artist, Stats, SearchResult,
-  SortField, SortOrder, Genre, AppSettings, QueueSource, AuthUser, ClientEntityId,
+  SortField, SortOrder, Genre, AppSettings, QueueSource, AuthUser, ClientEntityId, ArtistLink,
 } from './types';
 import type { EntityId } from './entityId';
 import { DEFAULT_SETTINGS } from './types';
@@ -48,6 +48,7 @@ import { phase2 } from './uiPhase2';
 import { useMobileShell } from './mobile/useMobileShell';
 import { useScanActivityRefresh } from './hooks/useScanActivityRefresh';
 import { useDeepAnalysisStatus } from './hooks/useDeepAnalysisStatus';
+import { ArtistLinks } from './credits/ArtistLinks';
 import {
   getClassicPreviewHref,
   getHybridSemanticTokens,
@@ -717,6 +718,9 @@ function SearchView({ libraries, playTrack, addToQueue, onOpenArtist, onOpenAlbu
     const track = displayedTracks.find((candidate) => candidate.id === item.id);
     if (track) playTrack(track, displayedTracks);
   }, [displayedAlbums, displayedArtists, displayedTracks, onOpenAlbum, onOpenArtist, playTrack]);
+  const openArtistLink = useCallback((link: ArtistLink) => {
+    api.artist(link.id).then(onOpenArtist).catch(() => {});
+  }, [onOpenArtist]);
 
   return (
     <div
@@ -956,7 +960,11 @@ function SearchView({ libraries, playTrack, addToQueue, onOpenArtist, onOpenAlbu
               />
             </div>
             <div style={{ ...S.tdCell, flex: 3 }}><div style={S.trackTitle}>{track.title || track.file_name}</div></div>
-            <div style={{ ...S.tdCell, flex: 2, color: 'var(--text-muted)' }}>{track.artist || '–'}</div>
+            <div style={{ ...S.tdCell, flex: 2, color: 'var(--text-muted)' }}>
+              {track.artists?.length
+                ? <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={openArtistLink} />
+                : track.artist || '–'}
+            </div>
             <div style={{ ...S.tdCell, flex: 2, color: 'var(--text-muted)' }}>{track.album || '–'}</div>
             <div style={{ ...S.tdCell, flex: 1, color: 'var(--text-muted)' }}>{track.genre || '–'}</div>
             <div style={{ ...S.tdCell, width: 60, color: 'var(--text-muted)' }}>{track.year || '–'}</div>

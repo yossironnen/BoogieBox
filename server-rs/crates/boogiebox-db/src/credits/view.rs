@@ -21,11 +21,24 @@ pub struct ArtistLink {
 
 /// Fills `artists` on each row: main then featured artists, in credit order. Rows without links keep `None`.
 pub fn attach_artist_links(conn: &Connection, rows: &mut [TrackRow]) -> rusqlite::Result<()> {
-    if rows.is_empty() || !crate::table_exists(conn, "track_artists") {
-        return Ok(());
+    let ids: Vec<&EntityId> = rows.iter().map(|r| &r.id).collect();
+    let mut by_track = artist_links(conn, &ids)?;
+    for row in rows.iter_mut() {
+        row.artists = by_track.remove(&row.id.to_string());
     }
+    Ok(())
+}
+
+/// Main then featured artists of each track, in credit order, keyed by track id. Tracks without links are absent.
+pub fn artist_links(
+    conn: &Connection,
+    track_ids: &[&EntityId],
+) -> rusqlite::Result<HashMap<String, Vec<ArtistLink>>> {
     let mut by_track: HashMap<String, Vec<ArtistLink>> = HashMap::new();
-    for chunk in rows.chunks(500) {
+    if track_ids.is_empty() || !crate::table_exists(conn, "track_artists") {
+        return Ok(by_track);
+    }
+    for chunk in track_ids.chunks(500) {
         let ph = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
             "SELECT CAST(ta.track_id AS TEXT), ta.artist_id, ar.name, ta.role
@@ -33,7 +46,7 @@ pub fn attach_artist_links(conn: &Connection, rows: &mut [TrackRow]) -> rusqlite
              WHERE ta.track_id IN ({ph}) AND ta.role IN ('main', 'featured')
              ORDER BY ta.track_id, ta.role = 'featured', ta.position"
         );
-        let ids: Vec<Value> = chunk.iter().map(|r| id_to_value(&r.id)).collect();
+        let ids: Vec<Value> = chunk.iter().map(|id| id_to_value(id)).collect();
         let mut stmt = conn.prepare(&sql)?;
         let links = stmt.query_map(params_from_iter(ids), |row| {
             Ok((
@@ -50,10 +63,7 @@ pub fn attach_artist_links(conn: &Connection, rows: &mut [TrackRow]) -> rusqlite
             by_track.entry(track).or_default().push(link);
         }
     }
-    for row in rows.iter_mut() {
-        row.artists = by_track.remove(&row.id.to_string());
-    }
-    Ok(())
+    Ok(by_track)
 }
 
 /// One credit for Track Info.

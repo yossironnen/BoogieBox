@@ -2399,8 +2399,8 @@ pub struct TrackRow {
     /// detail fetch) — left `None` on every list/search query to keep those payloads
     /// small, since nothing besides the track detail popup needs it.
     pub file_path: Option<String>,
-    /// Main then featured artists, each a link. Only on album track lists, the track detail and an artist's
-    /// credits; `None` elsewhere (show `artist`).
+    /// Main then featured artists, each a link. On album track lists, search results, the track detail and an
+    /// artist's credits; `None` elsewhere (show `artist`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artists: Option<Vec<crate::credits::view::ArtistLink>>,
     /// The track's other files (decision E15): on album track lists, the preferred copy carries the copies it
@@ -3453,11 +3453,12 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
             .collect();
 
         let more = !p.include_total && fetched.len() > p.limit as usize;
-        let page_tracks: Vec<TrackRow> = if more {
+        let mut page_tracks: Vec<TrackRow> = if more {
             fetched.into_iter().take(p.limit as usize).collect()
         } else {
             fetched
         };
+        crate::credits::view::attach_artist_links(conn, &mut page_tracks)?;
         if !p.include_total {
             total_count = (offset + page_tracks.len() as i64) + if more { 1 } else { 0 };
         }

@@ -63,6 +63,7 @@ import { MoonIcon, SleepTimerPanel } from './SleepTimerControl';
 import { ArtistChooser } from '../credits/ArtistChooser';
 import { creditedPerformers } from '../credits/creditWording';
 import type { ArtistLink } from '../types';
+import { ArtistLinks } from '../credits/ArtistLinks';
 
 /** Player State is part of this module's public API. */
 export interface PlayerState {
@@ -1853,10 +1854,12 @@ function Slider({ value, max, onChange, onSeekStart, onSeekEnd, color = PLAYER_T
 // Queue Panel
 // ─────────────────────────────────────────────────────────────────────────────
 
-function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose, lockSelect, lockEdit, bottom = DESKTOP_PLAYER_DOCK_HEIGHT }: {
+function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose, onOpenArtist, lockSelect, lockEdit, bottom = DESKTOP_PLAYER_DOCK_HEIGHT }: {
   queue: Track[]; currentIndex: number;
   onSelect: (i: number) => void; onRemove: (i: number) => void;
   onClear: () => void; onClose: () => void;
+  /** Opens a credited artist; without it the artist line stays text. */
+  onOpenArtist?: (artist: ArtistLink) => void;
   lockSelect?: boolean;
   lockEdit?: boolean;
   bottom?: number;
@@ -1923,7 +1926,11 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
           >
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: i === currentIndex ? 700 : 550, color: PLAYER_THEME_TOKENS.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.title || track.file_name}</div>
-              <div style={{ fontSize: 13, color: PLAYER_THEME_TOKENS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{track.artist || 'Unknown artist'}</div>
+              <div style={{ fontSize: 13, color: PLAYER_THEME_TOKENS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {track.artists?.length && onOpenArtist
+                  ? <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
+                  : track.artist || 'Unknown artist'}
+              </div>
             </div>
             {track.radio_reason ? <RadioReasonChip reason={track.radio_reason} /> : null}
             <button
@@ -3875,6 +3882,7 @@ export default function Player({
         <QueuePanel queue={queue} currentIndex={currentIndex}
           onSelect={playIndex} onRemove={removeFromQueue}
           onClear={clearQueue} onClose={() => setShowQueue(false)}
+          onOpenArtist={onOpenArtistById ? (artist) => { onOpenArtistById(artist.id, artist.name); setShowQueue(false); } : undefined}
           lockSelect={isVinylMode && vinylHardcore}
           lockEdit={isVinylMode}
           bottom={playerDockHeight}

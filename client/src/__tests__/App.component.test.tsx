@@ -62,6 +62,7 @@ const { apiMock, getStreamDirectMock, openContextMenuMock, kebabPropsMock } = vi
     setAlbumRating: vi.fn(),
     setTrackRating: vi.fn(),
     artists: vi.fn(),
+    artist: vi.fn(),
     albums: vi.fn(),
     albumArtUrl: vi.fn(() => ''),
     artistPhotoUrl: vi.fn(() => ''),
@@ -645,6 +646,28 @@ describe('App component flows', () => {
     await waitFor(() => expect(apiMock.search).toHaveBeenCalledWith(expect.objectContaining({ page: 1 })));
 
     fireEvent.click(screen.getByRole('button', { name: /Artist Two.*2 albums/i }));
+    await waitFor(() => expect(screen.getByTestId('browse-view')).toHaveTextContent('browse:artist'));
+  });
+
+  it('search rows link each credited artist', async () => {
+    apiMock.search.mockResolvedValue({
+      tracks: [{
+        id: '7', file_path: 'D:\Music\epoch.mp3', file_name: 'epoch.mp3', file_size: 1,
+        format: 'MP3', duration: 200, bitrate: 320, sample_rate: 44100, channels: 2,
+        title: 'Epoch', artist: 'Tycho feat. Saint Sinner', album: 'Epoch', library_name: 'Main',
+        track_number: 1, disc_number: 1, year: 2016, genre: null, composer: null, comment: null,
+        bpm: null, scanned_at: '2026-01-01', rating: null,
+        artists: [{ id: 't', name: 'Tycho', role: 'main' }, { id: 's', name: 'Saint Sinner', role: 'featured' }],
+      }],
+      total: 1, page: 1, limit: 100, artists: [], albums: [], top_results: [],
+    });
+    apiMock.artist.mockResolvedValue({ id: 's', name: 'Saint Sinner', track_count: 1, album_count: 0 });
+    render(<App />);
+    await screen.findByTestId('home-view');
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.change(screen.getByPlaceholderText(/Search titles, artists, albums/i), { target: { value: 'epoch' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Open artist Saint Sinner' }));
+    await waitFor(() => expect(apiMock.artist).toHaveBeenCalledWith('s'));
     await waitFor(() => expect(screen.getByTestId('browse-view')).toHaveTextContent('browse:artist'));
   });
 

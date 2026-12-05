@@ -522,8 +522,32 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (_, body) = send(app, get("/api/albums/al/tracks", &cookie)).await;
+        let (_, body) = send(app.clone(), get("/api/albums/al/tracks", &cookie)).await;
         assert_eq!(json_body(&body)[0]["artists"][0]["role"], "main");
+
+        // Search results and playlist tracks carry the same links.
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO tracks_fts(rowid, track_id, title, artist, album, genre, composer, file_path)
+                 SELECT rowid, id, title, artist_credit, 'Album', '', '', file_path FROM tracks WHERE id = 't1'",
+                [],
+            )
+            .unwrap();
+        let (_, body) = send(app.clone(), get("/api/search?q=Song", &cookie)).await;
+        assert_eq!(json_body(&body)["tracks"][0]["artists"][1]["name"], "Guest");
+        pool.lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO playlists(id, name, user_id) VALUES('p1', 'Party', 'u1');
+                 INSERT INTO playlist_tracks(id, playlist_id, track_id, position) VALUES('pt1', 'p1', 't1', 0);",
+            )
+            .unwrap();
+        let (status, body) = send(app, get("/api/playlists/p1/tracks", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        let rows = json_body(&body);
+        assert_eq!(rows[0]["artists"][0]["name"], "Main");
+        assert_eq!(rows[0]["artists"][1]["role"], "featured");
     }
 
     #[tokio::test]
