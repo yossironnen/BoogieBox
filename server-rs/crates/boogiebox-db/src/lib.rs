@@ -930,6 +930,10 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-11-album-version-pins",
             apply: editions::ensure_album_version_pins_schema,
         },
+        Migration {
+            id: "2026-12-12-smart-original-year",
+            apply: smart_playlists::ensure_original_year_trigger,
+        },
     ]
 }
 

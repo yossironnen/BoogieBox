@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  COPY, MAX_RULES, appendTo, canNestGroup, checkDraft, countRules, definitionToDraft, draftToDefinition,
+  COPY, MAX_RULES, appendTo, canNestGroup, checkDraft, countRules, definitionToDraft, draftToDefinition, fieldSpec,
   newDraft, newGroup, newRule, replaceNode, ruleValue, starsLabel, withField, withOperator,
   type DraftRule, type SmartDraft,
 } from './smartPlaylistRules';
@@ -62,6 +62,7 @@ describe('smart playlist rules', () => {
       [{ field: 'genre', text: '' }, 'Choose a genre.'],
       [{ field: 'year', text: '0' }, 'Enter a year from 1 to 9999.'],
       [{ field: 'year', operator: 'between', text: '2001', text2: '1994' }, COPY.between],
+      [{ field: 'original_year', text: '10000' }, 'Enter a year from 1 to 9999.'],
       [{ field: 'library_id', libraries: [] }, 'Choose at least one library.'],
       [{ field: 'rating', rating: null }, 'Choose a rating.'],
       [{ field: 'added_at', text: '3651' }, 'Enter 1 to 3,650 days.'],
@@ -113,6 +114,14 @@ describe('smart playlist rules', () => {
 
     expect(definitionToDraft({ ...stored, schemaVersion: 2 }, 'x')).toBeNull();
     expect(definitionToDraft({ ...stored, root: { mode: 'all', children: [{ field: 'mood', operator: 'is', value: 'x' }] } }, 'x')).toBeNull();
+  });
+
+  it('builds an original year rule like a year rule (plan D3)', () => {
+    expect(fieldSpec('original_year')?.label).toBe('Original year');
+    const rule = { ...newRule('original_year'), operator: 'lte', text: '1990' };
+    expect(ruleValue(rule)).toEqual({ value: 1990 });
+    expect(withField({ ...newRule('year'), operator: 'gte', text: '1984' }, 'original_year'))
+      .toMatchObject({ field: 'original_year', operator: 'gte', text: '1984' });
   });
 
   it('keeps a value when the field or condition still fits it', () => {

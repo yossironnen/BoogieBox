@@ -103,11 +103,12 @@ pub fn list_favourites(
         .query_map(params![user_id, limit], map_track)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
+    let skip = crate::music::skip_copies(conn)?;
     let albums = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT al.id, al.title, al.album_artist, ar.name, al.year, al.genre, alr.rating, al.release_type,
-                    (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id),
-                    (SELECT ROUND(SUM(t.duration), 0) FROM tracks t WHERE t.album_id = al.id),
+                    (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id{skip}),
+                    (SELECT ROUND(SUM(t.duration), 0) FROM tracks t WHERE t.album_id = al.id{skip}),
                     al.metadata_locked, al.description, al.label
              FROM subsonic_stars st
              JOIN albums al ON al.id = st.item_id
@@ -116,7 +117,7 @@ pub fn list_favourites(
              WHERE st.user_id = ?1 AND st.item_type = 'album'
              ORDER BY st.starred_at DESC, al.id
              LIMIT ?2",
-        )?
+        ))?
         .query_map(params![user_id, limit], |row| {
             Ok(AlbumRow {
                 id: row.get(0)?,

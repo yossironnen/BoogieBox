@@ -810,16 +810,16 @@ fn handle_browse(
                 .query_row("SELECT COUNT(*) FROM albums", [], |r| r.get(0))
                 .unwrap_or(0);
             let mut stmt = conn
-                .prepare(
-                    "SELECT al.id, al.title, COUNT(t.id) FROM albums al LEFT JOIN tracks t ON t.album_id=al.id GROUP BY al.id ORDER BY al.title LIMIT ?1 OFFSET ?2",
-                )
+                .prepare(&format!(
+                    "SELECT al.id, {ALBUM_TITLE_COLS}, COUNT(t.id) FROM albums al LEFT JOIN tracks t ON t.album_id=al.id GROUP BY al.id ORDER BY al.title LIMIT ?1 OFFSET ?2"
+                ))
                 .unwrap();
             let rows: Vec<(String, String, i64)> = stmt
                 .query_map(rusqlite::params![limit, start], |r| {
                     Ok((
                         entity_id_to_string(r.get::<_, rusqlite::types::Value>(0)?),
-                        r.get::<_, String>(1).unwrap_or_default(),
-                        r.get::<_, i64>(2).unwrap_or(0),
+                        album_container_title(r)?,
+                        r.get::<_, i64>(4).unwrap_or(0),
                     ))
                 })
                 .unwrap()
@@ -886,16 +886,16 @@ fn handle_browse(
                 )
                 .unwrap_or(0);
             let mut stmt = conn
-                .prepare(
-                    "SELECT al.id, al.title, COUNT(t.id) FROM albums al LEFT JOIN tracks t ON t.album_id=al.id WHERE al.artist_id=?1 GROUP BY al.id ORDER BY al.title LIMIT ?2 OFFSET ?3",
-                )
+                .prepare(&format!(
+                    "SELECT al.id, {ALBUM_TITLE_COLS}, COUNT(t.id) FROM albums al LEFT JOIN tracks t ON t.album_id=al.id WHERE al.artist_id=?1 GROUP BY al.id ORDER BY al.title LIMIT ?2 OFFSET ?3"
+                ))
                 .unwrap();
             let rows: Vec<(String, String, i64)> = stmt
                 .query_map(rusqlite::params![artist_id, limit, start], |r| {
                     Ok((
                         entity_id_to_string(r.get::<_, rusqlite::types::Value>(0)?),
-                        r.get::<_, String>(1).unwrap_or_default(),
-                        r.get::<_, i64>(2).unwrap_or(0),
+                        album_container_title(r)?,
+                        r.get::<_, i64>(4).unwrap_or(0),
                     ))
                 })
                 .unwrap()
@@ -1018,6 +1018,23 @@ fn query_tracks_sql(
     .unwrap()
     .filter_map(|r| r.ok())
     .collect()
+}
+
+/// Album container columns 1–3: title, year, and whether another album of the same artist has the same title
+/// (plan D3).
+const ALBUM_TITLE_COLS: &str = "al.title, al.year,
+    EXISTS (SELECT 1 FROM albums o WHERE o.artist_id = al.artist_id AND o.id != al.id
+            AND LOWER(TRIM(o.title)) = LOWER(TRIM(al.title)))";
+
+/// An album container's title: same-titled versions of one artist's album get their year, so a renderer's
+/// list tells them apart ("Greatest Hits (2010)"). Edition labels need no help: they are part of the title.
+fn album_container_title(r: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
+    let title = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+    let year = r.get::<_, Option<i64>>(2)?.filter(|y| *y > 0);
+    Ok(match year {
+        Some(year) if r.get::<_, bool>(3)? => format!("{title} ({year})"),
+        _ => title,
+    })
 }
 
 const TRACK_SELECT: &str = "SELECT t.id, t.title, t.file_path, t.file_size, t.duration, t.genre, t.track_number, COALESCE(NULLIF(t.artist_credit, ''), a.name), al.title FROM tracks t LEFT JOIN artists a ON a.id=t.artist_id LEFT JOIN albums al ON al.id=t.album_id";
@@ -1594,6 +1611,49 @@ mod tests {
             8200,
         );
         assert!(album_tracks_xml.contains("Test Track"));
+    }
+
+    #[test]
+    fn same_titled_versions_of_one_artist_get_their_year_and_old_album_ids_still_open() {
+        let conn = temp_db("browse-versions");
+        let (artist_id, album_id, _track_id) = seed_track(&conn);
+        conn.execute_batch(&format!(
+            "UPDATE albums SET year = 1984 WHERE id = '{album_id}';
+             INSERT INTO albums(id, title, artist_id, year) VALUES ('al-2010', 'Test Album', '{artist_id}', 2010);
+             INSERT INTO albums(id, title, artist_id, year) VALUES ('al-other', 'Other', '{artist_id}', 2001);
+             INSERT INTO album_aliases(old_id, album_id) VALUES ('al-gone', '{album_id}');"
+        ))
+        .unwrap();
+        for container in ["albums".to_owned(), format!("artist:{artist_id}")] {
+            let xml = handle_browse(
+                &conn,
+                &container,
+                "BrowseDirectChildren",
+                0,
+                0,
+                &local_ip(),
+                8200,
+            );
+            assert!(xml.contains("Test Album (1984)"), "{container}");
+            assert!(xml.contains("Test Album (2010)"), "{container}");
+            assert!(
+                xml.contains("Other") && !xml.contains("Other (2001)"),
+                "{container}"
+            );
+        }
+        let old = handle_browse(
+            &conn,
+            "album:al-gone",
+            "BrowseDirectChildren",
+            0,
+            0,
+            &local_ip(),
+            8200,
+        );
+        assert!(
+            old.contains("Test Track"),
+            "a merged-away album id opens the album it became"
+        );
     }
 
     #[test]

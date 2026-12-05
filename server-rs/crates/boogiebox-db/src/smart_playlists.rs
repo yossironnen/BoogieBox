@@ -194,6 +194,8 @@ enum TextOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NumField {
     Year,
+    /// The album's original year (its edition group's earliest, plan D3), else the track's own.
+    OriginalYear,
     Rating,
     PlayCount,
     Bpm,
@@ -491,7 +493,7 @@ fn allowed_operators(field: &str) -> Option<&'static [&'static str]> {
         "artist" | "album" | "composer" => TEXT,
         "genre" => &["is", "is_not", "is_missing", "is_present"],
         "style" => &["is", "is_not", "is_within"],
-        "year" | "rating" | "bpm" => KNOWN_NUMBER,
+        "year" | "original_year" | "rating" | "bpm" => KNOWN_NUMBER,
         "play_count" => &["is", "gte", "lte", "between"],
         "library_id" => &["in", "not_in"],
         "added_at" => &["in_last_days", "not_in_last_days", "before", "on_or_after"],
@@ -587,9 +589,10 @@ fn check_rule(rule: &mut Rule, path: &str, errors: &mut Vec<RuleError>) -> Optio
                 tag,
             })
         }
-        "year" | "rating" | "bpm" | "play_count" => {
+        "year" | "original_year" | "rating" | "bpm" | "play_count" => {
             let num_field = match field.as_str() {
                 "year" => NumField::Year,
+                "original_year" => NumField::OriginalYear,
                 "rating" => NumField::Rating,
                 "bpm" => NumField::Bpm,
                 _ => NumField::PlayCount,
@@ -706,7 +709,7 @@ fn whole(value: &Json) -> Option<i64> {
 
 fn number(field: NumField, value: &Json) -> Option<f64> {
     match field {
-        NumField::Year => whole(value)
+        NumField::Year | NumField::OriginalYear => whole(value)
             .filter(|y| (1..=9999).contains(y))
             .map(|y| y as f64),
         NumField::PlayCount => whole(value)
@@ -932,6 +935,10 @@ fn compile_condition(
         }
         Condition::Number(field, cmp) => match field {
             NumField::Year => format!("t.year > 0 AND {}", compile_cmp(c, "t.year", *cmp, false)),
+            NumField::OriginalYear => format!(
+                "{ORIGINAL_YEAR} IS NOT NULL AND {}",
+                compile_cmp(c, ORIGINAL_YEAR, *cmp, false)
+            ),
             NumField::Rating => {
                 c.ratings = true;
                 compile_cmp(c, "r.rating", *cmp, false)
@@ -945,6 +952,7 @@ fn compile_condition(
         Condition::NumberPresent(field, present) => {
             let col = match field {
                 NumField::Year => "(CASE WHEN t.year > 0 THEN t.year END)",
+                NumField::OriginalYear => ORIGINAL_YEAR,
                 NumField::Rating => {
                     c.ratings = true;
                     "r.rating"
@@ -2051,6 +2059,27 @@ pub fn user_revision(conn: &Connection, user_id: &str) -> rusqlite::Result<i64> 
 
 // ── Schema (tracked migration `2026-10-29-smart-playlists`) ───────────────────
 
+/// A track's original year: its album's (the edition group's earliest, refreshed each scan), else its own
+/// original-year tag, else its year.
+const ORIGINAL_YEAR: &str =
+    "COALESCE((SELECT NULLIF(oy.original_year, 0) FROM albums oy WHERE oy.id = t.album_id),
+    NULLIF(t.original_year, 0), NULLIF(t.year, 0))";
+
+/// Migration `2026-12-12-smart-original-year`: a changed album original year refreshes smart playlists.
+pub(crate) fn ensure_original_year_trigger(conn: &Connection) -> rusqlite::Result<()> {
+    if !crate::column_exists(conn, "albums", "original_year")?
+        || !crate::table_exists(conn, "smart_playlist_content_revision")
+    {
+        return Ok(());
+    }
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER IF NOT EXISTS trg_smart_content_album_original_year
+           AFTER UPDATE OF original_year ON albums
+           WHEN NEW.original_year IS NOT OLD.original_year
+         BEGIN {BUMP_CONTENT} END;"
+    ))
+}
+
 const BUMP_CONTENT: &str =
     "UPDATE smart_playlist_content_revision SET revision = revision + 1 WHERE id = 1;";
 
@@ -2476,6 +2505,53 @@ mod tests {
             one("composer", "is_not", "Simon Green"),
             ["Arc"],
             "only tracks with a composer"
+        );
+    }
+
+    #[test]
+    fn original_year_uses_the_albums_then_the_tracks_own_and_a_change_refreshes_playlists() {
+        let conn = fixture();
+        conn.execute_batch(
+            "UPDATE albums SET original_year = 1984 WHERE id = 'al2';
+             UPDATE tracks SET original_year = 1990 WHERE id = 't3';",
+        )
+        .unwrap();
+        let all = |children: Vec<Json>| titles(&conn, "alice", def("all", children));
+        assert_eq!(
+            all(vec![rule("original_year", "lte", Some(json!(1995)))]),
+            ["Bloom", "Cove"],
+            "the album's original year, then the track's own tag"
+        );
+        assert_eq!(
+            all(vec![rule(
+                "original_year",
+                "between",
+                Some(json!([1996, 2010]))
+            )]),
+            ["Arc", "Echo"],
+            "without either, the track's year"
+        );
+        assert_eq!(
+            all(vec![rule("original_year", "is_missing", None)]),
+            ["Dusk"]
+        );
+        let revision = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT revision FROM smart_playlist_content_revision",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let before = revision(&conn);
+        conn.execute(
+            "UPDATE albums SET original_year = 1983 WHERE id = 'al2'",
+            [],
+        )
+        .unwrap();
+        assert!(
+            revision(&conn) > before,
+            "a new original year refreshes smart playlists"
         );
     }
 

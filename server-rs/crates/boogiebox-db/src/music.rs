@@ -1947,13 +1947,14 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
 
     let editions = edition_cols(conn, false)?;
     let grouped_editions = edition_cols(conn, true)?;
+    let skip = skip_copies(conn)?;
     let sql = if p.by_album_artist {
         format!(
             "SELECT MIN(al.id), al.title, al.album_artist, al.album_artist AS artist,
                     MIN(al.year), al.genre, MAX(alr.rating), MIN(al.release_type),
                     COUNT(t.id), ROUND(SUM(t.duration),0), MAX(al.metadata_locked), MIN(al.description),
                     MIN(al.label), {grouped_editions}
-             FROM albums al JOIN tracks t ON t.album_id = al.id
+             FROM albums al JOIN tracks t ON t.album_id = al.id{skip}
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
              {where_clause}
              GROUP BY al.title, COALESCE(al.album_artist,'')
@@ -1966,7 +1967,7 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
                     COUNT(t.id), ROUND(SUM(t.duration),0), al.metadata_locked, al.description,
                     al.label, {editions}
              FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id
-             JOIN tracks t ON t.album_id = al.id
+             JOIN tracks t ON t.album_id = al.id{skip}
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
              {where_clause}
              GROUP BY al.id
@@ -2080,12 +2081,13 @@ pub fn list_albums_latest(
 
     // Stage 3: aggregate tracks only for the resolved, bounded id set.
     let id_placeholders = album_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+    let skip = skip_copies(conn)?;
     let sql = format!(
         "SELECT MIN(al.id), al.title, al.album_artist, al.album_artist AS artist,
                 MIN(al.year), al.genre, MAX(alr.rating), MIN(al.release_type),
                 COUNT(t.id), ROUND(SUM(t.duration),0), {added_at_select} AS added_at, MAX(t.scanned_at) AS latest_scanned_at,
                 MIN(al.label)
-         FROM albums al JOIN tracks t ON t.album_id = al.id
+         FROM albums al JOIN tracks t ON t.album_id = al.id{skip}
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE al.id IN ({id_placeholders})
          GROUP BY al.title, COALESCE(al.album_artist,'')
@@ -2123,6 +2125,16 @@ pub fn list_albums_latest(
 /// Copies an album's count leaves out (decision E15): tracks whose preferred copy is on the same album.
 const COUNTED_COPIES: &str = "COUNT(CASE WHEN t.copy_of IS NOT NULL AND EXISTS (
     SELECT 1 FROM tracks p WHERE p.id = t.copy_of AND p.album_id = t.album_id) THEN 1 END)";
+
+/// Extra `JOIN tracks t` condition that leaves those copies out of album counts and lengths (decision E15).
+pub(crate) fn skip_copies(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(if crate::column_exists(conn, "tracks", "copy_of")? {
+        " AND (t.copy_of IS NULL OR NOT EXISTS (
+            SELECT 1 FROM tracks p WHERE p.id = t.copy_of AND p.album_id = t.album_id))"
+    } else {
+        ""
+    })
+}
 
 /// Documents the Get Album public API surface.
 pub fn get_album(
@@ -2200,13 +2212,14 @@ pub fn list_artist_albums(
     } else {
         "COALESCE(al.original_year, al.year)"
     };
+    let skip = skip_copies(conn)?;
     let sql = format!(
         "SELECT al.id, al.title, al.album_artist, ar.name AS artist,
                 al.year, al.genre, alr.rating, al.release_type,
                 COUNT(t.id), ROUND(SUM(t.duration),0), al.metadata_locked, al.description,
                 al.label, {editions}
          FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id
-         JOIN tracks t ON t.album_id = al.id
+         JOIN tracks t ON t.album_id = al.id{skip}
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE al.artist_id = ? {lib_where}
          GROUP BY al.id
@@ -2262,11 +2275,12 @@ pub fn list_artist_appears_on(
         format!("AND t.library_id IN ({ph})")
     };
 
+    let skip = skip_copies(conn)?;
     let sql = format!(
         "SELECT al.id, al.title, al.album_artist, al.album_artist AS artist,
                 al.year, al.genre, alr.rating, al.release_type,
                 COUNT(DISTINCT t.id), ROUND(SUM(t.duration),0), NULL, NULL, al.label
-         FROM albums al JOIN tracks t ON t.album_id = al.id
+         FROM albums al JOIN tracks t ON t.album_id = al.id{skip}
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE (t.artist_id = ?
                 OR EXISTS (SELECT 1 FROM track_artists ta WHERE ta.track_id = t.id AND ta.artist_id = ?
@@ -3262,6 +3276,7 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
     // ── Album search ───────────────────────────────────────────────────────────
     let albums: Vec<JsonValue> = if has_query && p.include_albums {
         let prefix = format!("{}%", escape_like_pattern(trimmed));
+        let skip = skip_copies(conn)?;
         let sql = format!(
             "SELECT MIN(al.id) AS id, al.title, al.album_artist,
                     al.album_artist AS artist,
@@ -3271,7 +3286,7 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
                     COUNT(t.id) AS track_count,
                     ROUND(SUM(t.duration), 0) AS total_duration
              FROM albums al
-             JOIN tracks t ON t.album_id = al.id
+             JOIN tracks t ON t.album_id = al.id{skip}
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?1
              WHERE al.title LIKE ?2 ESCAPE '\\' OR al.album_artist LIKE ?2 ESCAPE '\\'
              GROUP BY al.title, COALESCE(al.album_artist, '')

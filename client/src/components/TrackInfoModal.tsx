@@ -302,9 +302,9 @@ export default function TrackInfoModal({ trackId, onClose, onSaved, onOpenArtist
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 14 }} data-testid="track-other-copies">
                   <span style={kvKeyStyle}>Other copies</span>
                   {track.copies.map(copy => (
-                    <span key={String(copy.id)} style={{ ...kvValStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex' }}><CopiesIcon size={14} /></span>
-                      {copy.format ?? '—'} · {copy.folder}
+                    <span key={String(copy.id)} style={{ ...kvValStyle, display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                      <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex', flexShrink: 0, marginTop: 2 }}><CopiesIcon size={14} /></span>
+                      <span style={{ minWidth: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{copy.format ?? '—'} · {copy.folder}</span>
                     </span>
                   ))}
                 </div>

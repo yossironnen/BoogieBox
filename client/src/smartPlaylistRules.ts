@@ -8,7 +8,7 @@ import type { SmartSteer } from './smartSteer';
 // ─── API contract (schema version 1, see docs/API.md) ─────────────────────────
 
 export type SmartField =
-  | 'artist' | 'album' | 'composer' | 'genre' | 'style' | 'year' | 'library_id' | 'rating'
+  | 'artist' | 'album' | 'composer' | 'genre' | 'style' | 'year' | 'original_year' | 'library_id' | 'rating'
   | 'added_at' | 'last_played_at' | 'play_count' | 'bpm' | 'favourite';
 
 export type SmartSortField =
@@ -140,6 +140,11 @@ export const FIELDS: FieldSpec[] = [
   {
     field: 'year', label: 'Year', icon: 'M4 5h16v16H4zM4 10h16M9 3v4M15 3v4',
     conditions: NUMBER_CONDITIONS('is unknown', 'is known'), error: 'Enter a year from 1 to 9999.', valueLabel: 'Year',
+  },
+  {
+    // The album's original year (a reissue matches its original's year), plan D3.
+    field: 'original_year', label: 'Original year', icon: 'M4 5h16v16H4zM4 10h16M9 3v4M15 3v4M8 15h3',
+    conditions: NUMBER_CONDITIONS('is unknown', 'is known'), error: 'Enter a year from 1 to 9999.', valueLabel: 'Original year',
   },
   {
     field: 'library_id', label: 'Library', icon: 'M4 19V5M9 19V5M14 19l3-14 4 1-3 14z',
@@ -375,7 +380,8 @@ function isCalendarDate(text: string): boolean {
 
 function numberValue(field: SmartField, text: string): number | null {
   switch (field) {
-    case 'year': return wholeIn(text, 1, 9999);
+    case 'year':
+    case 'original_year': return wholeIn(text, 1, 9999);
     case 'play_count': return wholeIn(text, 0, 2147483647);
     default: return bpmValue(text);
   }

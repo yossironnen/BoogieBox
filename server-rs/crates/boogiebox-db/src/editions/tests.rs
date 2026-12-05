@@ -885,6 +885,18 @@ fn album_track_lists_and_counts_show_each_copy_once_and_track_info_lists_the_oth
         3,
         "grid counts leave copies out"
     );
+    let artist: EntityId = conn
+        .query_row("SELECT artist_id FROM albums", [], |r| r.get(0))
+        .unwrap();
+    let artist_albums = crate::music::list_artist_albums(&conn, "u1", &artist, &[]).unwrap();
+    assert_eq!(
+        (
+            artist_albums[0].track_count,
+            artist_albums[0].total_duration
+        ),
+        (3, Some(600.0)),
+        "the artist page leaves copies out of count and length"
+    );
     let info = crate::music::get_track(&conn, "u1", &id_of("/mp3/2.mp3"))
         .unwrap()
         .unwrap();

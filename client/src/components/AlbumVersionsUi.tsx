@@ -122,6 +122,27 @@ export function PinVersionButton({ pinned, onToggle }: { pinned: boolean; onTogg
   );
 }
 
+/** The same toggle as a bare icon beside the mobile album title (next to the heart). */
+export function PinVersionToggle({ pinned, onToggle, size = 18 }: { pinned: boolean; onToggle: () => void; size?: number }) {
+  const label = pinned ? 'Stop showing this version first' : 'Show this version first';
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pinned}
+      title={label}
+      onClick={(e) => { e.stopPropagation(); onToggle(); }}
+      style={{
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 4, marginLeft: 2,
+        border: 'none', borderRadius: 6, background: 'transparent', cursor: 'pointer', verticalAlign: 'middle',
+        color: pinned ? 'var(--accent)' : 'var(--text-muted)',
+      }}
+    >
+      <PinIcon size={size} />
+    </button>
+  );
+}
+
 const strip: CSSProperties = { display: 'flex', gap: 12, overflowX: 'auto', paddingBottom: 4 };
 const card: CSSProperties = {
   display: 'flex', gap: 10, alignItems: 'center', width: 230, flexShrink: 0, padding: 10, borderRadius: 10,

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } 
 import { api } from '../../api';
 import ArtImage from '../../components/ArtImage';
 import CopiesChip from '../../components/CopiesChip';
-import { EditionLabel, OtherVersionsStrip, VersionsBadge, useAlbumVersions } from '../../components/AlbumVersionsUi';
+import { EditionLabel, OtherVersionsStrip, PinVersionToggle, VersionsBadge, useAlbumVersions } from '../../components/AlbumVersionsUi';
 import { editionYearLine, groupAlbumVersions, readVersionsMode } from '../../albumVersions';
 import { ArtistRadioSplitButton } from '../../components/ArtistRadioControls';
 import type { PlaybackSnapshot } from '../../components/Player';
@@ -69,7 +69,13 @@ export default function MobileBrowseView({
     return () => { cancelled = true; };
   }, [albums]);
   const shownAlbums = readVersionsMode() === 'all' ? albums : groupAlbumVersions(albums, versionIndex);
-  const { versions: albumVersions } = useAlbumVersions(selection.album?.id);
+  const { versions: albumVersions, togglePin } = useAlbumVersions(selection.album?.id);
+  const toggleVersionPin = () => {
+    togglePin()
+      .then(() => api.albumVersionsIndex())
+      .then(index => setVersionIndex(index))
+      .catch(() => {});
+  };
   const [tracks, setTracks] = useState<Track[]>(selection.tracks);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [similarArtists, setSimilarArtists] = useState<SimilarArtist[]>([]);
@@ -298,13 +304,18 @@ export default function MobileBrowseView({
               <h1 style={hybridMobileContentStyles.detailTitle}>
                 {selection.album?.title ?? selection.artist?.name}
                 {selection.album ? (
-                  <HeartToggle
-                    on={favourites.has('album', String(selection.album.id))}
-                    label={selection.album.title}
-                    onToggle={() => { if (selection.album) void favourites.toggle('album', selection.album.id).catch(() => {}); }}
-                    size={18}
-                    style={{ marginLeft: 6, verticalAlign: 'middle' }}
-                  />
+                  <>
+                    <HeartToggle
+                      on={favourites.has('album', String(selection.album.id))}
+                      label={selection.album.title}
+                      onToggle={() => { if (selection.album) void favourites.toggle('album', selection.album.id).catch(() => {}); }}
+                      size={18}
+                      style={{ marginLeft: 6, verticalAlign: 'middle' }}
+                    />
+                    {albumVersions && albumVersions.versions.length > 1 ? (
+                      <PinVersionToggle pinned={albumVersions.pinned} onToggle={toggleVersionPin} />
+                    ) : null}
+                  </>
                 ) : selection.artist ? (
                   <HeartToggle
                     on={favourites.has('artist', String(selection.artist.id))}
@@ -434,7 +445,7 @@ export default function MobileBrowseView({
                 </span>
                 <span style={hybridMobileContentStyles.cardTitle}>{album.title}</span>
                 <span style={hybridMobileContentStyles.cardMeta}>
-                  {album.original_year ?? album.year ?? 'Unknown year'} • {album.track_count} tracks
+                  {album.year || album.original_year || 'Unknown year'} • {album.track_count} tracks
                 </span>
               </button>
             ))}

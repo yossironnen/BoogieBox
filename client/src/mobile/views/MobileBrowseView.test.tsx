@@ -19,6 +19,8 @@ const { apiMock } = vi.hoisted(() => ({
     album: vi.fn(),
     albumVersions: vi.fn(),
     albumVersionsIndex: vi.fn(),
+    pinAlbumVersion: vi.fn(),
+    unpinAlbumVersion: vi.fn(),
     albumArtUrl: vi.fn((albumId: ClientEntityId, size: number) => `/api/albums/${albumId}/art?size=${size}`),
     artistPhotoUrl: vi.fn((artistId: ClientEntityId, size: number) => `/api/artists/${artistId}/photo?size=${size}`),
     playlists: {
@@ -162,6 +164,10 @@ describe('MobileBrowseView', () => {
     );
     expect(await screen.findByTestId('edition-label')).toHaveTextContent('2010 Deluxe');
     expect(screen.getByText(/2010 · originally 1984 • 28 tracks/)).toBeInTheDocument();
+    apiMock.pinAlbumVersion.mockResolvedValue({ pinned: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Show this version first' }));
+    expect(await screen.findByRole('button', { name: 'Stop showing this version first' })).toHaveAttribute('aria-pressed', 'true');
+    expect(apiMock.pinAlbumVersion).toHaveBeenCalledWith('d');
     fireEvent.click(screen.getByText('Pleasuredome'));
     await waitFor(() => expect(onSelectionChange).toHaveBeenCalledWith(expect.objectContaining({ album: expect.objectContaining({ id: 'o' }) })));
   });
