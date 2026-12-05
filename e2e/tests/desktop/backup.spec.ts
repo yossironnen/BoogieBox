@@ -4,7 +4,7 @@
  */
 
 import type { Page } from '@playwright/test'
-import { ALBUMS } from '../../support/library.ts'
+import { ALBUMS, TRACK_COUNT } from '../../support/library.ts'
 import { expect, main, openApp, openSettingsTab, test } from '../../support/test.ts'
 
 /** 1×1 PNG. */
@@ -37,7 +37,7 @@ test('back up now lists the backup with its uploaded artwork, then delete remove
   await expect(rows(page)).toHaveCount(before + 1, { timeout: 30_000 })
   const row = rows(page).first()
   await expect(row).toContainText('Manual')
-  await expect(row).toContainText('10 tracks')
+  await expect(row).toContainText(`${TRACK_COUNT} tracks`)
   await expect(row).not.toContainText(' 0 artwork')
   await expect(main(page).getByText('Last backup').locator('..')).toContainText('Today,')
 

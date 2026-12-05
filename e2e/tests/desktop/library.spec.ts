@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Page } from '@playwright/test'
-import { ALBUMS, ARTISTS, TRACK_COUNT, TRACK_SECONDS } from '../../support/library.ts'
+import { ALBUMS, ARTISTS, CORE_ALBUMS, TRACK_COUNT, TRACK_SECONDS } from '../../support/library.ts'
 import { MUSIC_DIR } from '../../support/paths.ts'
 import { expect, goTo, main, openAlbum, openApp, openArtist, openSettingsTab, test, trackRow } from '../../support/test.ts'
 
@@ -23,7 +23,7 @@ test('Artists tab lists every artist with a count', async ({ page }) => {
 test('Albums tab lists every album', async ({ page }) => {
   await goTo(page, 'Browse Music')
   await page.getByRole('group', { name: 'Browse by' }).getByRole('button', { name: /^Albums/ }).click()
-  for (const album of ALBUMS) await expect(main(page).getByText(album.album, { exact: true }).first()).toBeVisible()
+  for (const album of CORE_ALBUMS) await expect(main(page).getByText(album.album, { exact: true }).first()).toBeVisible()
 })
 
 test('alphabet quick-jump enables only letters that have artists', async ({ page }) => {
@@ -34,12 +34,13 @@ test('alphabet quick-jump enables only letters that have artists', async ({ page
 
 test('artist page shows album and track counts', async ({ page }) => {
   await openArtist(page, 'Aurora Static')
-  await expect(main(page).getByText('2 albums · 5 tracks')).toBeVisible()
+  await expect(main(page).getByTestId('artist-stat-albums')).toHaveText('2 albums')
+  await expect(main(page).getByTestId('artist-stat-tracks')).toHaveText('5 tracks')
   await expect(main(page).getByText('Neon Tides', { exact: true })).toBeVisible()
   await expect(main(page).getByText('Night Signals', { exact: true })).toBeVisible()
 })
 
-for (const album of ALBUMS) {
+for (const album of CORE_ALBUMS) {
   test(`${album.format.toUpperCase()} album "${album.album}" shows tracks, year and duration`, async ({ page }) => {
     await openAlbum(page, album.artist, album.album)
     await expect(main(page).getByText(new RegExp(`· ${album.year} · ${album.tracks.length} tracks`))).toBeVisible()
@@ -81,7 +82,7 @@ test('breadcrumb returns from album to artist to Browse', async ({ page }) => {
   await expect(page.getByRole('group', { name: 'Browse by' })).toBeVisible()
 })
 
-for (const album of ALBUMS) {
+for (const album of CORE_ALBUMS) {
   test(`album art loads for "${album.album}" (${album.art} cover)`, async ({ page }) => {
     await openAlbum(page, album.artist, album.album)
     const cover = main(page).getByRole('img', { name: album.album }).first()
@@ -114,9 +115,13 @@ test('rating a track persists after reload', async ({ page }) => {
 
 test.describe('scan safety', () => {
   const offlineDir = `${MUSIC_DIR}-offline`
-  const heldAlbum = ALBUMS.find((album) => album.album === 'Paper Moons')!
-  const heldFrom = path.join(MUSIC_DIR, 'The Velvet Owls')
-  const heldTo = path.join(path.dirname(MUSIC_DIR), 'held-the-velvet-owls')
+  // The brake trips when more than 25% of the library goes missing at once, so two artists' folders are held.
+  const heldArtists = ['The Velvet Owls', 'Lumen Drift']
+  const held = ALBUMS.filter((album) => heldArtists.includes(album.artist)).reduce((sum, album) => sum + album.tracks.length, 0)
+  const heldDirs = heldArtists.map((artist) => ({
+    from: path.join(MUSIC_DIR, artist),
+    to: path.join(path.dirname(MUSIC_DIR), `held-${artist.toLowerCase().replace(/ /g, '-')}`),
+  }))
 
   // Windows can briefly hold a handle on a folder the server just read; retry the rename.
   async function move(from: string, to: string) {
@@ -133,7 +138,7 @@ test.describe('scan safety', () => {
 
   test.afterAll(() => {
     if (fs.existsSync(offlineDir) && !fs.existsSync(MUSIC_DIR)) fs.renameSync(offlineDir, MUSIC_DIR)
-    if (fs.existsSync(heldTo) && !fs.existsSync(heldFrom)) fs.renameSync(heldTo, heldFrom)
+    for (const { from, to } of heldDirs) if (fs.existsSync(to) && !fs.existsSync(from)) fs.renameSync(to, from)
   })
 
   test('an unavailable library folder keeps its tracks', async ({ page }) => {
@@ -150,8 +155,8 @@ test.describe('scan safety', () => {
   })
 
   test('the mass-removal brake keeps tracks until they are removed on purpose', async ({ page }) => {
-    const held = heldAlbum.tracks.length
-    await move(heldFrom, heldTo)
+    expect(held * 4, 'held tracks must be over a quarter of the library').toBeGreaterThan(TRACK_COUNT)
+    for (const { from, to } of heldDirs) await move(from, to)
     await scanLibrary(page)
     await expect(keptWarning(page)).toHaveText(new RegExp(`${held} tracks kept: too many files were missing at once\\.`))
     await expect(page.getByText(new RegExp(`MUSIC - ${TRACK_COUNT} tracks - 1 folder`))).toBeVisible()
@@ -164,7 +169,7 @@ test.describe('scan safety', () => {
     await expect(keptWarning(page)).toBeHidden()
     await expect(page.getByText(new RegExp(`MUSIC - ${TRACK_COUNT - held} tracks - 1 folder`))).toBeVisible()
 
-    await move(heldTo, heldFrom)
+    for (const { from, to } of heldDirs) await move(to, from)
     await scanLibrary(page)
     await expect(page.getByText(new RegExp(`MUSIC - ${TRACK_COUNT} tracks - 1 folder`))).toBeVisible()
   })

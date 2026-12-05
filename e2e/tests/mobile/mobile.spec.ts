@@ -2,6 +2,7 @@
  * Mobile shell (phone viewport): tabs, browse drill-down, search and playback with the mini player.
  */
 
+import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
 import { captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
 import type { Page } from '@playwright/test'
@@ -257,4 +258,38 @@ test('Settings › Scrobbling offers Libre.fm, ListenBrainz and an own server, a
   await expect(section.getByRole('button', { name: 'Connect ListenBrainz' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Connect server' })).toBeVisible()
   await expect(section.getByText(/last\.fm/i)).toHaveCount(0)
+})
+
+test('album versions and copies: badge on the artist page, label, Other versions, pin and copies chip', async ({ page }) => {
+  try {
+    await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
+    await page.getByLabel('Artists').getByRole('button', { name: new RegExp(`^${EDITIONS.artist}`) }).click()
+    const albums = page.getByLabel('Albums')
+    await expect(albums.getByTestId('versions-badge')).toHaveText('2 versions')
+    await albums.getByRole('button', { name: new RegExp(EDITIONS.album) }).click()
+    await expect(page.getByTestId('other-versions')).toContainText(EDITIONS.deluxe)
+    await expect(page.getByLabel('Album tracks').getByTestId('copies-chip')).toHaveText('2 copies')
+    const pin = page.getByRole('button', { name: 'Show this version first' })
+    await pin.click()
+    await expect(page.getByRole('button', { name: 'Stop showing this version first' })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: 'Stop showing this version first' }).click()
+    await expect(page.getByRole('button', { name: 'Show this version first' })).toHaveAttribute('aria-pressed', 'false')
+  } finally {
+    const index: Array<{ albumId: string; pinned: boolean }> = await (await page.request.get('/api/album-versions')).json()
+    for (const version of index.filter((v) => v.pinned)) await page.request.delete(`/api/albums/${version.albumId}/version-pin`)
+  }
+})
+
+test('Now Playing artist line offers each credited artist', async ({ page }) => {
+  await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
+  await page.getByLabel('Artists').getByRole('button', { name: new RegExp(`^${EDITIONS.artist}`) }).click()
+  await page.getByLabel('Albums').getByRole('button', { name: /Tidewater Vol\.? 2/ }).click()
+  await page.getByLabel('Album tracks').getByRole('button', { name: new RegExp(`^${EDITIONS.featTrack}`) }).click()
+  await expectAudioPlaying(page)
+  await tabs(page).getByRole('button', { name: 'Now', exact: true }).click()
+  await page.getByRole('button', { name: `Go to artist ${EDITIONS.featTag}` }).click()
+  const chooser = page.getByRole('menu', { name: 'Go to artist' })
+  await expect(chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.artist) })).toBeVisible()
+  await chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.featured) }).click()
+  await expect(page.getByRole('heading', { name: EDITIONS.featured })).toBeVisible()
 })

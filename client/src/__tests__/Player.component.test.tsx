@@ -102,6 +102,9 @@ describe('Player artist link', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open artist Tycho feat. Saint Sinner' }));
     const menu = await screen.findByRole('menu', { name: 'Go to artist' });
+    // Outside the dock, whose track info clips anything that overflows it.
+    expect(menu.parentElement).toBe(document.body);
+    expect(menu).toHaveStyle({ position: 'fixed' });
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Saint Sinner/ }));
     expect(onOpenArtistById).toHaveBeenCalledWith('s', 'Saint Sinner');
     expect(onOpenArtist).not.toHaveBeenCalled();

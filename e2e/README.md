@@ -49,6 +49,9 @@ Playwright and its Chromium browser are installed and prints the install command
    4 albums, `folder.jpg` covers and one album with only embedded covers. "Harbor Lights" (MP3) and "Antenna Bloom"
    (FLAC) carry ReplayGain tags; "Folded Orbit" is an untagged loud track for the loudness lane to measure. The audio
    is generated with FFmpeg once and cached in `tmp/e2e-fixtures/`.
+   A fourth artist, Lumen Drift (8 more tracks), carries the album editions fixtures: "Salt Meridian" and its "(Deluxe Edition)",
+   a FLAC copy of one Salt Meridian track in a second folder, one album spelled "Tidewater Vol 2" / "Tidewater Vol. 2",
+   and a "Lumen Drift feat. Halcyon Vale" track. Per-album specs skip these (`CORE_ALBUMS`); `editions.spec.ts` checks them.
 3. Starts a mock of every online provider on port 3919 (`support/providers.ts`: MusicBrainz, ListenBrainz, Wikidata,
    Wikipedia, TheAudioDB, Deezer, Libre.fm, an own ListenBrainz-compatible server, the GitHub releases feed of the
    update check; lyrics, Discogs and Spotify answer 404) and points the server's `BOOGIEBOX_*_API_BASE` overrides at it, so a run never reaches the internet and
@@ -74,10 +77,11 @@ Every test also fails on uncaught page errors, app `console.error` output and an
 | Keyboard shortcuts (transport, volume, mute, `/` search, `?` help) and when they stay quiet | `tests/desktop/shortcuts.spec.ts` |
 | Playlist create / add / rename / play / delete, M3U import (preview tiles, not-found download, file order), smart playlist API (preview, create, manual edits refused, export), steering pills (steer API, pills that are on, Reset, queue prompt, editor "Pills on" line), Style rule field | `tests/desktop/playlists.spec.ts` |
 | Search by title/artist/album, genre filter | `tests/desktop/search.spec.ts` |
+| Album editions and credits: spelling variants merged at scan, duplicate copies (copies chip, Track Info "Other copies"), versions (badge, Versions Group/Show all, edition label, "originally" year line, Other versions, pin), Original year and Composer smart rule fields, featured artists (Featured Show, stats, Credits section, track row links, Track Info Credits tab), Now Playing "Go to artist" chooser, Settings › Libraries Check editions and Artist credits preview | `tests/desktop/editions.spec.ts` |
 | PIN users, wrong PIN, non-admin UI, sign-out, delete | `tests/desktop/users.spec.ts` |
 | Favourites, radio stations, themes, Subsonic switch, Activity, Home, Home smart playlists | `tests/desktop/features.spec.ts` |
 | Free music sources against the mock providers: Wikipedia/TheAudioDB bios and credits, ListenBrainz stats and top songs, Deezer top songs, album text by release group (tagged, and found by a release-group search), Refresh Metadata MusicBrainz results, the Free music sources switch (off: no MusicBrainz request; Artist Radio note), Libre.fm sign-in through the callback, own server connect (wrong token refused) and disconnect, no Last.fm left in Settings | `tests/desktop/providers.spec.ts` |
-| Mobile shell, browse, search, Now Playing, OS media controls, Equalizer sheet fit and Saved EQ block, Sleep tool, M3U import sheet, steering pills, Scrobbling targets | `tests/mobile/mobile.spec.ts` |
+| Mobile shell, browse, search, Now Playing, OS media controls, Equalizer sheet fit and Saved EQ block, Sleep tool, M3U import sheet, steering pills, Scrobbling targets, album versions (badge, Other versions, pin) and copies chip | `tests/mobile/mobile.spec.ts` |
 | Backup: back up now (with an uploaded cover), schedule/keep, delete | `tests/desktop/backup.spec.ts` |
 | Update check against the mock releases feed: About "Updates" card and sidebar notice for a newer release, "Up to date", switch off (no request), unreachable feed keeps the cached result | `tests/desktop/updates.spec.ts` |
 | BoogieMix "Deep analysis setup" card with mocked setup/status answers: not installed, Install (step progress, output), Cancel, failed (reason, Try again), ready with GPU, Remove, Linux hint | `tests/desktop/boogiemix-setup.spec.ts` |

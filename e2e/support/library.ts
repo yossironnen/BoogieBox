@@ -16,6 +16,8 @@ export type FixtureTrack = {
   tags?: Record<string, string>
   /** Makes the tone louder or quieter than the default sine level (an untagged loud master). */
   volumeDb?: number
+  /** Track artist when it differs from the album artist ("A feat. B"). */
+  artist?: string
 }
 export type FixtureAlbum = {
   artist: string
@@ -28,6 +30,12 @@ export type FixtureAlbum = {
   art: 'folder' | 'embedded'
   /** MusicBrainz ids written into every track (the mock providers know them). */
   musicbrainz?: { artist: string; releaseGroup?: string }
+  /** Folder name when it differs from the album title (a second folder of one album). */
+  folder?: string
+  /** Album editions fixture (Lumen Drift): checked by `editions.spec.ts`, left out of the per-album specs. */
+  editions?: true
+  /** The scan files these tracks under another fixture album (a second folder of it, or another spelling). */
+  sameAlbumAs?: string
   tracks: FixtureTrack[]
 }
 
@@ -90,7 +98,96 @@ export const ALBUMS: FixtureAlbum[] = [
       { title: 'Window Seat', frequency: 587 },
     ],
   },
+  // Album editions: a deluxe edition of Salt Meridian, a FLAC copy of one of its tracks in a second folder,
+  // one album spelled two ways ("Vol 2" / "Vol. 2") and a featured artist only credited in "A feat. B".
+  {
+    artist: 'Lumen Drift',
+    album: 'Salt Meridian',
+    year: 2017,
+    genre: 'Ambient',
+    format: 'mp3',
+    coverColor: '0x3fa7a0',
+    art: 'folder',
+    editions: true,
+    tracks: [
+      { title: 'Brine Choir', frequency: 610 },
+      { title: 'Gull Parade', frequency: 640 },
+    ],
+  },
+  {
+    artist: 'Lumen Drift',
+    album: 'Salt Meridian',
+    folder: 'Salt Meridian FLAC',
+    sameAlbumAs: 'Salt Meridian',
+    year: 2017,
+    genre: 'Ambient',
+    format: 'flac',
+    coverColor: '0x3fa7a0',
+    art: 'folder',
+    editions: true,
+    tracks: [{ title: 'Brine Choir', frequency: 610 }],
+  },
+  {
+    artist: 'Lumen Drift',
+    album: 'Salt Meridian (Deluxe Edition)',
+    year: 2022,
+    genre: 'Ambient',
+    format: 'mp3',
+    coverColor: '0x1f6f6a',
+    art: 'folder',
+    editions: true,
+    tracks: [
+      { title: 'Brine Choir', frequency: 610 },
+      { title: 'Gull Parade', frequency: 640 },
+      { title: 'Kelp Lantern', frequency: 670 },
+    ],
+  },
+  {
+    artist: 'Lumen Drift',
+    album: 'Tidewater Vol 2',
+    year: 2020,
+    genre: 'Ambient',
+    format: 'mp3',
+    coverColor: '0x6a8f3f',
+    art: 'folder',
+    editions: true,
+    tracks: [{ title: 'Driftwood Psalm', frequency: 700 }],
+  },
+  {
+    artist: 'Lumen Drift',
+    album: 'Tidewater Vol. 2',
+    sameAlbumAs: 'Tidewater Vol 2',
+    year: 2020,
+    genre: 'Ambient',
+    format: 'mp3',
+    coverColor: '0x6a8f3f',
+    art: 'folder',
+    editions: true,
+    tracks: [{ title: 'Ferry Hymn', frequency: 730, artist: 'Lumen Drift feat. Halcyon Vale' }],
+  },
 ]
+
+/** Albums the library holds after a scan. */
+export const ALBUM_COUNT = ALBUMS.filter((album) => !album.sameAlbumAs).length
+
+/** The albums every per-album spec checks (the editions fixtures fold into each other). */
+export const CORE_ALBUMS = ALBUMS.filter((album) => !album.editions)
+
+/** Names the album editions spec checks. */
+export const EDITIONS = {
+  artist: 'Lumen Drift',
+  album: 'Salt Meridian',
+  year: 2017,
+  deluxe: 'Salt Meridian (Deluxe Edition)',
+  deluxeYear: 2022,
+  deluxeOnly: 'Kelp Lantern',
+  copied: 'Brine Choir',
+  merged: /^Tidewater Vol\.? 2$/,
+  mergedTracks: ['Driftwood Psalm', 'Ferry Hymn'],
+  featured: 'Halcyon Vale',
+  featTag: 'Lumen Drift feat. Halcyon Vale',
+  featTrack: 'Ferry Hymn',
+}
 
 export const ARTISTS = [...new Set(ALBUMS.map((album) => album.artist))]
 export const TRACK_COUNT = ALBUMS.reduce((sum, album) => sum + album.tracks.length, 0)
@@ -119,13 +216,13 @@ function safeName(value: string): string {
 }
 
 function manifestHash(): string {
-  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 4 })).digest('hex')
+  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 5 })).digest('hex')
 }
 
 function generate(ffmpeg: string, outDir: string): void {
   fs.rmSync(outDir, { recursive: true, force: true })
   for (const album of ALBUMS) {
-    const albumDir = path.join(outDir, safeName(album.artist), safeName(album.album))
+    const albumDir = path.join(outDir, safeName(album.artist), safeName(album.folder ?? album.album))
     fs.mkdirSync(albumDir, { recursive: true })
     const cover = path.join(album.art === 'folder' ? albumDir : outDir, album.art === 'folder' ? 'folder.jpg' : 'embedded-cover.jpg')
     execFileSync(ffmpeg, [
@@ -146,7 +243,7 @@ function generate(ffmpeg: string, outDir: string): void {
         ...Object.entries(track.tags ?? {}).flatMap(([key, value]) => ['-metadata', `${key}=${value}`]),
         ...musicbrainzTags(album),
         '-metadata', `title=${track.title}`,
-        '-metadata', `artist=${album.artist}`,
+        '-metadata', `artist=${track.artist ?? album.artist}`,
         '-metadata', `album_artist=${album.artist}`,
         '-metadata', `album=${album.album}`,
         '-metadata', `track=${index + 1}/${album.tracks.length}`,

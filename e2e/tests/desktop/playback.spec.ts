@@ -2,7 +2,7 @@
  * Web player: real audio playback for every fixture format, transport controls, queue and seeking.
  */
 
-import { ALBUMS } from '../../support/library.ts'
+import { ALBUMS, CORE_ALBUMS } from '../../support/library.ts'
 import {
   audioState, captureMediaSession, dock, expect, expectAudioPlaying, main, mediaSession, openAlbum, openApp,
   openSettingsTab, pressMediaKey, test, trackRow,
@@ -10,7 +10,7 @@ import {
 
 test.beforeEach(async ({ page }) => openApp(page))
 
-for (const album of ALBUMS) {
+for (const album of CORE_ALBUMS) {
   test(`plays ${album.format.toUpperCase()} audio from "${album.album}"`, async ({ page }) => {
     const track = album.tracks[0]
     await openAlbum(page, album.artist, album.album)

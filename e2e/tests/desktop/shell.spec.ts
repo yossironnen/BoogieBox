@@ -3,6 +3,7 @@
  * expected version.
  */
 
+import { ALBUM_COUNT, ARTISTS, TRACK_COUNT } from '../../support/library.ts'
 import { appVersion } from '../../support/paths.ts'
 import { expect, goTo, main, openApp, openSettingsTab, test } from '../../support/test.ts'
 
@@ -54,7 +55,8 @@ test('sidebar can collapse and expand', async ({ page }) => {
 })
 
 test('library totals and status indicators are shown', async ({ page }) => {
-  await expect(page.getByRole('group', { name: /^Library totals: 10 tracks, 3 artists, 4 albums/ })).toBeVisible()
+  const totals = new RegExp(`^Library totals: ${TRACK_COUNT} tracks, ${ARTISTS.length} artists, ${ALBUM_COUNT} albums`)
+  await expect(page.getByRole('group', { name: totals })).toBeVisible()
   await expect(page.getByRole('img', { name: 'Library scan: Idle' })).toBeVisible()
   await expect(page.getByRole('button', { name: /^Activity · / })).toBeVisible()
 })

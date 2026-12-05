@@ -3,7 +3,7 @@
  * add the fixture library and scan it. Saves the admin session for the desktop and mobile projects.
  */
 
-import { ALBUMS, ARTISTS, TRACK_COUNT } from '../support/library.ts'
+import { ALBUM_COUNT, ARTISTS, TRACK_COUNT } from '../support/library.ts'
 import { ADMIN_STATE, DATA_DIR, MUSIC_DIR } from '../support/paths.ts'
 import { expect, goTo, openSettingsTab, test } from '../support/test.ts'
 
@@ -42,7 +42,7 @@ test('first-run setup, sign-in, add library and scan', async ({ page, request })
     await page.getByRole('button', { name: 'Scan library' }).click()
     await expect(page.getByText(new RegExp(`MUSIC - ${TRACK_COUNT} tracks - 1 folder - Last scan`))).toBeVisible({ timeout: 60_000 })
     await expect(page.getByRole('group', { name: /^Library totals/ }))
-      .toHaveAccessibleName(new RegExp(`${TRACK_COUNT} tracks, ${ARTISTS.length} artists, ${ALBUMS.length} albums`))
+      .toHaveAccessibleName(new RegExp(`${TRACK_COUNT} tracks, ${ARTISTS.length} artists, ${ALBUM_COUNT} albums`))
     await expect(page.getByRole('navigation').getByRole('button', { name: 'E2E Music' })).toBeVisible()
   })
 
