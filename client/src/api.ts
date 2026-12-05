@@ -6,6 +6,8 @@
 import type { TrackLoudness } from './audio/loudness';
 import type { ParametricEqBand } from './audio/eq';
 import type {
+  AlbumVersions,
+  VersionInfo,
   BackupHealth,
   UpdateStatus,
   LoudnessStatus,
@@ -599,6 +601,10 @@ export const api = {
     post<UnmergeResult>(`/artists/${id}/unmerge`, { member_ids: memberIds }),
   lockArtistIdentity: (id: ApiEntityId) => post<Artist>(`/artists/${id}/lock-identity`),
   album: (id: ApiEntityId) => get<Album>(`/albums/${id}`),
+  albumVersionsIndex: () => get<VersionInfo[]>('/album-versions'),
+  albumVersions: (id: ApiEntityId) => get<AlbumVersions>(`/albums/${id}/versions`),
+  pinAlbumVersion: (id: ApiEntityId) => put<{ pinned: boolean }>(`/albums/${id}/version-pin`),
+  unpinAlbumVersion: (id: ApiEntityId) => del<{ pinned: boolean }>(`/albums/${id}/version-pin`),
   setAlbumRating: (id: ApiEntityId, rating: number | null) =>
     patch<{ ok: boolean; rating: number | null; updated: number }>(`/albums/${id}/rating`, { rating }),
   track: (id: ApiEntityId) => get<Track>(`/tracks/${id}`),

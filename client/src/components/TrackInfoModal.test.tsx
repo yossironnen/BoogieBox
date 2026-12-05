@@ -141,6 +141,25 @@ describe('TrackInfoModal', () => {
     expect(screen.queryByDisplayValue(/D:\\Music/)).not.toBeInTheDocument();
   });
 
+  it('lists the other copies of the track with format and folder', async () => {
+    apiMock.track.mockResolvedValue({
+      ...track,
+      copies: [{ id: 'track-2', format: 'MP3', folder: String.raw`D:\Music\deadmau5 (MP3)` }],
+    });
+    render(<TrackInfoModal trackId="track-1" onClose={vi.fn()} onSaved={vi.fn()} />);
+
+    await screen.findByDisplayValue('Strobe');
+    expect(screen.getByText('Other copies')).toBeInTheDocument();
+    expect(screen.getByTestId('track-other-copies')).toHaveTextContent(String.raw`MP3 · D:\Music\deadmau5 (MP3)`);
+  });
+
+  it('shows no copies line for a track held in one file', async () => {
+    render(<TrackInfoModal trackId="track-1" onClose={vi.fn()} onSaved={vi.fn()} />);
+
+    await screen.findByDisplayValue('Strobe');
+    expect(screen.queryByText('Other copies')).not.toBeInTheDocument();
+  });
+
   it('falls back to "Never" and 0 for a never-played track', async () => {
     apiMock.track.mockResolvedValue({ ...track, last_played_at: null, play_count: null });
     render(<TrackInfoModal trackId="track-1" onClose={vi.fn()} onSaved={vi.fn()} />);

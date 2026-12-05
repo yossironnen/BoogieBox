@@ -104,6 +104,9 @@ database). Subsonic (`getAlbum`, `getCoverArt`, `star`/`unstar`, `setRating`, `g
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/search` | Search tracks, artists, albums, and playlists. |
+| `GET` | `/api/album-versions` | Albums that share their edition group with another (for one card per album, decision E6): `[{ albumId, group, label, year, originalYear, trackCount, plays, pinned }]`; `plays` and `pinned` are the signed-in user's. |
+| `GET` | `/api/albums/{id}/versions` | `{ label, originalYear, pinned, versions: [{ id, title, label, year, trackCount, format }] }` — the album's edition label, original year, the user's pin and every version (itself included, oldest first). |
+| `PUT`/`DELETE` | `/api/albums/{id}/version-pin` | "Show this version first" / stop: the album is the card its versions show for this user. `{ pinned }`; 404 for an album with no edition group. |
 | `GET` | `/api/artists` | Browse artists: those that own an album or are a main artist on a track. `include_featured=true` also lists artists credited only as featured (and those owning no album). |
 | `GET` | `/api/artists/{id}` | Fetch artist detail. |
 | `GET` | `/api/albums` | Browse albums. |
@@ -144,6 +147,16 @@ counts stay global.
 Album track lists (`/api/albums/{id}/tracks`, `/api/albums/by-group/tracks`) and the single-track detail carry
 `artists: [{ id, name, role }]` (main then featured) so each name can be a link; other lists show `artist`, the
 tagged text.
+
+Album rows (grid, artist page, album detail) carry `edition_label` and `original_year`; artist releases sort by
+original year.
+
+Duplicate copies (decision E15): when an album holds a track in more than one file (same disc, number,
+title, length within 2 s), album track lists return only the preferred copy (lossless, then bit depth, sample
+rate, bitrate), which carries `copies: [{ id, format, folder }]` for the files it stands for; album play,
+shuffle, queue and the album's `track_count`/length use these lists. The single-track detail lists every other
+copy in `copies`. Search, playlists, smart playlists, Subsonic and DLNA list every file. Every scan stores which
+track is a copy of which (`tracks.copy_of`).
 
 `GET /api/tracks/{id}` (the single-track detail) also carries `bits_per_sample` for lossless files (FLAC, WAV,
 AIFF, ALAC), filled by the scanner; list rows leave it out. Existing tracks get it at their next scan.

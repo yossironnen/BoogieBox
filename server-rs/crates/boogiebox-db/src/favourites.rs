@@ -134,6 +134,8 @@ pub fn list_favourites(
                 label: row.get(12)?,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: None,
+                original_year: None,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

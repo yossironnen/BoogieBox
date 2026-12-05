@@ -5,6 +5,7 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import { CopiesIcon } from './CopiesChip';
 import { api } from '../api';
 import type { ClientEntityId, Track } from '../types';
 import { fmtTrackDur } from './BrowseView';
@@ -297,6 +298,17 @@ export default function TrackInfoModal({ trackId, onClose, onSaved, onOpenArtist
                 <KV label="Format" value={track.format} />
                 <KV label="Duration" value={fmtTrackDur(track.duration)} />
               </div>
+              {track.copies && track.copies.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 14 }} data-testid="track-other-copies">
+                  <span style={kvKeyStyle}>Other copies</span>
+                  {track.copies.map(copy => (
+                    <span key={String(copy.id)} style={{ ...kvValStyle, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex' }}><CopiesIcon size={14} /></span>
+                      {copy.format ?? '—'} · {copy.folder}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Audio */}

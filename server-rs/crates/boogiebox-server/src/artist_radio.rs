@@ -975,6 +975,7 @@ mod tests {
                 has_deep_analysis: false,
                 file_path: None,
                 artists: None,
+                copies: None,
             },
             artist_id: Some(EntityId::Str(artist.to_owned())),
             tags: tags.iter().map(|(t, w)| tw(t, *w)).collect(),

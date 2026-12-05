@@ -204,10 +204,18 @@ pub(crate) fn ensure_track_edition_tags_schema(conn: &Connection) -> rusqlite::R
     Ok(())
 }
 
+mod copies;
 mod merge;
 mod report;
+mod versions;
+pub(crate) use copies::ensure_track_copy_of_schema;
+pub use copies::{folder_of, refresh_track_copies};
 pub use merge::*;
 pub use report::*;
+pub(crate) use versions::ensure_album_version_pins_schema;
+pub use versions::{
+    album_versions, set_version_pin, versions_index, AlbumVersion, AlbumVersions, VersionInfo,
+};
 
 #[cfg(test)]
 mod tests;

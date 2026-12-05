@@ -95,6 +95,12 @@ pub fn music_router(state: SharedState) -> Router {
         .route("/api/albums", get(list_albums_handler))
         .route("/api/albums/{id}", get(get_album_handler))
         .route("/api/albums/{id}/tracks", get(album_tracks_handler))
+        .route("/api/album-versions", get(album_versions_index_handler))
+        .route("/api/albums/{id}/versions", get(album_versions_handler))
+        .route(
+            "/api/albums/{id}/version-pin",
+            put(pin_album_version_handler).delete(unpin_album_version_handler),
+        )
         // Tracks — specific sub-routes BEFORE parameterized {id}
         .route("/api/tracks/recently-played", get(recently_played_handler))
         .route("/api/tracks/top-played", get(top_played_handler))
@@ -1388,6 +1394,98 @@ async fn get_album_handler(
     }
 }
 
+/// Every album that shares its edition group with another, for grouping album cards (plan D2, E6).
+async fn album_versions_index_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+) -> impl IntoResponse {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let user_id = user.id;
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::editions::versions_index(&db.lock().expect("db"), &user_id)
+    })
+    .await
+    {
+        Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        _ => internal_error(),
+    }
+}
+
+/// An album's edition label, original year, the user's pin, and every version of it.
+async fn album_versions_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let album_id = coerce_entity_id(&id);
+    let user_id = user.id;
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::editions::album_versions(&db.lock().expect("db"), &user_id, &album_id)
+    })
+    .await
+    {
+        Ok(Ok(Some(versions))) => (StatusCode::OK, Json(versions)).into_response(),
+        Ok(Ok(None)) => not_found("Album not found"),
+        _ => internal_error(),
+    }
+}
+
+async fn set_album_version_pin(
+    state: SharedState,
+    user_id: String,
+    id: String,
+    pinned: bool,
+) -> axum::response::Response {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required(),
+    };
+    let album_id = coerce_entity_id(&id);
+    match tokio::task::spawn_blocking(move || {
+        boogiebox_db::editions::set_version_pin(
+            &db.lock().expect("db"),
+            &user_id,
+            &album_id,
+            pinned,
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(()))) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "pinned": pinned })),
+        )
+            .into_response(),
+        Ok(Ok(None)) => not_found("Album not found"),
+        _ => internal_error(),
+    }
+}
+
+/// "Show this version first": the album is the card its edition group shows for this user (E6).
+async fn pin_album_version_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    set_album_version_pin(state, user.id, id, true).await
+}
+
+/// "Stop showing this version first".
+async fn unpin_album_version_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    set_album_version_pin(state, user.id, id, false).await
+}
+
 async fn album_tracks_handler(
     State(state): State<SharedState>,
     user: AuthenticatedUser,
@@ -2008,6 +2106,38 @@ mod browse_route_tests {
         .await;
         assert_eq!(album_tracks_status, StatusCode::OK);
         assert_eq!(json_body(&album_tracks_body).as_array().unwrap().len(), 1);
+
+        // Versions (plan D2): an album without an edition group has no other versions and can't be pinned.
+        let (versions_status, versions_body) = get(
+            format!("/api/albums/{album_id}/versions"),
+            app.clone(),
+            cookie.clone(),
+        )
+        .await;
+        assert_eq!(versions_status, StatusCode::OK);
+        assert_eq!(json_body(&versions_body)["pinned"], false);
+        let (index_status, index_body) =
+            get("/api/album-versions".into(), app.clone(), cookie.clone()).await;
+        assert_eq!(index_status, StatusCode::OK);
+        assert!(json_body(&index_body).as_array().unwrap().is_empty());
+        let (unknown_status, _) = get(
+            "/api/albums/nope/versions".into(),
+            app.clone(),
+            cookie.clone(),
+        )
+        .await;
+        assert_eq!(unknown_status, StatusCode::NOT_FOUND);
+        let (pin_status, _) = send(
+            app.clone(),
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/albums/{album_id}/version-pin"))
+                .header("cookie", cookie.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(pin_status, StatusCode::NOT_FOUND);
 
         let (recently_played_status, _) = get(
             "/api/tracks/recently-played".into(),

@@ -288,6 +288,12 @@ fn merge_album_into(conn: &Connection, from: &EntityId, into: &EntityId) -> rusq
         "UPDATE tracks SET album_id = ?2 WHERE album_id = ?1",
         params![from, into],
     )?;
+    if has("user_album_version_pins") {
+        conn.execute(
+            "UPDATE user_album_version_pins SET album_id = ?2 WHERE album_id = ?1",
+            params![id_text(from), id_text(into)],
+        )?;
+    }
     if has("album_artists") {
         conn.execute("DELETE FROM album_artists WHERE album_id = ?1", [from])?;
     }
@@ -307,11 +313,12 @@ fn merge_album_into(conn: &Connection, from: &EntityId, into: &EntityId) -> rusq
 }
 
 /// Stores each album's edition group, edition label and the group's original year (earliest original-year
-/// tag, else earliest year). Returns how many rows changed.
+/// tag, else earliest year), and which tracks are copies of another (D2). Returns how many album rows changed.
 pub fn refresh_album_editions(conn: &Connection) -> rusqlite::Result<usize> {
     if !crate::column_exists(conn, "albums", "edition_group")? {
         return Ok(0);
     }
+    super::refresh_track_copies(conn)?;
     // The album's release id is the one its tagged tracks agree on, none when they disagree; untagged albums
     // keep what a search found.
     conn.execute(

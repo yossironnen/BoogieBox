@@ -24,6 +24,11 @@ const { apiMock } = vi.hoisted(() => ({
     resolveArtistReleaseTypes: vi.fn(),
     albumTracks: vi.fn(),
     albumTracksByGroup: vi.fn(),
+    albumVersionsIndex: vi.fn(),
+    albumVersions: vi.fn(),
+    album: vi.fn(),
+    pinAlbumVersion: vi.fn(),
+    unpinAlbumVersion: vi.fn(),
     artistRadio: vi.fn(),
     artistRadioOptions: vi.fn(),
     search: vi.fn(),
@@ -98,6 +103,8 @@ describe('BrowseView component flows', () => {
     const tracks = [makeTrack('1', 'Top Song'), makeTrack('2', 'Second Song')];
 
     apiMock.genres.mockResolvedValue([{ genre: 'Rock', track_count: 2 }]);
+    apiMock.albumVersionsIndex.mockResolvedValue([]);
+    apiMock.albumVersions.mockResolvedValue({ label: null, originalYear: null, pinned: false, versions: [] });
     apiMock.artists.mockResolvedValue([{ id: '1', name: 'Artist One', track_count: 2, album_count: 1, rating: 3.5 }]);
     apiMock.albums.mockResolvedValue([album]);
     apiMock.albumChangeCursor.mockResolvedValue({ cursor: 1 });

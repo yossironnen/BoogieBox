@@ -2,18 +2,16 @@
 //! versions, and which tracks have duplicate copies (decision E13). Built from what the last scan stored;
 //! changes nothing.
 
+use super::copies::{copy_runs, folder_of, load_slots};
 use super::{
-    copy_title_key, edition_group, edition_key, ensure_track_edition_tags_schema, match_key,
-    pick_survivor, strip_edition_words,
+    edition_group, edition_key, ensure_track_edition_tags_schema, match_key, pick_survivor,
+    strip_edition_words,
 };
 use crate::music::EntityId;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
-
-/// Two files are copies of one track only when their lengths are this close (seconds).
-const COPY_DURATION_TOLERANCE: f64 = 2.0;
 
 /// One edition an album would split into.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -389,107 +387,15 @@ fn groups(albums: &[AlbumRow], units: &Units) -> Vec<GroupPreview> {
 
 // -- Copies (D1, decision E13) -----------------------------------------------------------------------
 
-struct TrackFile {
-    id: EntityId,
-    duration: f64,
-    format: String,
-    bits_per_sample: Option<i64>,
-    sample_rate: Option<i64>,
-    bitrate: Option<i64>,
-    file_path: String,
-}
-
-const LOSSLESS_FORMATS: &[&str] = &[
-    "FLAC", "ALAC", "WAV", "AIFF", "AIF", "APE", "WV", "WAVPACK", "TTA", "DSF", "DFF",
-];
-
-impl TrackFile {
-    /// Decision E13: lossless first, then bit depth, sample rate, bitrate.
-    fn quality(&self) -> (bool, i64, i64, i64) {
-        let lossless = self.bits_per_sample.is_some()
-            || LOSSLESS_FORMATS.contains(&self.format.to_ascii_uppercase().as_str());
-        (
-            lossless,
-            self.bits_per_sample.unwrap_or(0),
-            self.sample_rate.unwrap_or(0),
-            self.bitrate.unwrap_or(0),
-        )
-    }
-}
-
-fn folder_of(path: &str) -> String {
-    path.rfind(['/', '\\'])
-        .map_or_else(String::new, |at| path[..at].to_owned())
-}
-
-/// One track position of an album after the merge: unit, disc, track number, normalised title.
-type CopySlot = (String, i64, i64, String);
-
 fn copies(conn: &Connection, albums: &[AlbumRow], units: &Units) -> rusqlite::Result<Vec<CopySet>> {
-    let mut slots: HashMap<CopySlot, (String, Vec<TrackFile>)> = HashMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT id, album_id, COALESCE(title, ''), MAX(COALESCE(disc_number, 1), 1), track_number,
-                COALESCE(duration, 0), COALESCE(format, ''), bits_per_sample, sample_rate, bitrate, file_path
-         FROM tracks
-         WHERE track_number IS NOT NULL AND album_id IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, EntityId>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, i64>(4)?,
-            TrackFile {
-                id: row.get(0)?,
-                duration: row.get(5)?,
-                format: row.get(6)?,
-                bits_per_sample: row.get(7)?,
-                sample_rate: row.get(8)?,
-                bitrate: row.get(9)?,
-                file_path: row.get(10)?,
-            },
-        ))
+    let slots = load_slots(conn, |album_id| {
+        units.unit_of.get(&album_id.to_string()).cloned()
     })?;
-    for row in rows {
-        let (album_id, title, disc, number, file) = row?;
-        let Some(unit) = units.unit_of.get(&album_id.to_string()) else {
-            continue;
-        };
-        let normalized = copy_title_key(&title);
-        if normalized.is_empty() {
-            continue;
-        }
-        slots
-            .entry((unit.clone(), disc, number, normalized))
-            .or_insert_with(|| (title, Vec::new()))
-            .1
-            .push(file);
-    }
 
     let mut sets = Vec::new();
-    for ((unit, disc, number, _), (title, mut files)) in slots {
-        if files.len() < 2 {
-            continue;
-        }
+    for ((unit, disc, number, _), (title, files)) in slots {
         let album = &albums[units.shown[&unit]];
-        files.sort_by(|a, b| a.duration.total_cmp(&b.duration));
-        // Files whose lengths sit within the tolerance of the shortest in their run are one track's copies.
-        let mut runs: Vec<Vec<TrackFile>> = Vec::new();
-        for file in files {
-            match runs.last_mut() {
-                Some(run) if file.duration - run[0].duration <= COPY_DURATION_TOLERANCE => {
-                    run.push(file)
-                }
-                _ => runs.push(vec![file]),
-            }
-        }
-        for mut run in runs.into_iter().filter(|run| run.len() > 1) {
-            // Best first; equal quality → the older row (ids are time-ordered).
-            run.sort_by(|a, b| {
-                b.quality()
-                    .cmp(&a.quality())
-                    .then(a.id.to_string().cmp(&b.id.to_string()))
-            });
+        for run in copy_runs(files) {
             sets.push(CopySet {
                 album_id: album.id.clone(),
                 album_title: album.title.clone(),

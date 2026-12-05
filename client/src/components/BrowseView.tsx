@@ -8,7 +8,7 @@ import RadioStationsView from './RadioStationsView';
 import { HeartIcon, RadioIcon } from './FavouriteIcons';
 import type { RadioStation } from '../radioStations';
 import { api } from '../api';
-import type { About, AboutSource, Artist, ArtistCredits, ArtistLink, ArtistRadioOptions, ArtistTopSongs, Album, ClientEntityId, Track, Genre, Library, SimilarArtist, ArtistMergeInfo, UnmergeResult } from '../types';
+import type { About, AboutSource, Artist, ArtistCredits, ArtistLink, ArtistRadioOptions, ArtistTopSongs, Album, AlbumVersion, ClientEntityId, Track, Genre, Library, SimilarArtist, ArtistMergeInfo, UnmergeResult, VersionInfo } from '../types';
 import { ArtistLinks } from '../credits/ArtistLinks';
 import { ArtistCreditsSection } from '../credits/ArtistCreditsSection';
 import { CreditRoleIcon } from '../credits/CreditIcons';
@@ -29,6 +29,9 @@ import CommandBar from './CommandBar';
 import { groupArtistDiscographyByReleaseType } from '../releaseTypes';
 import { findTopTrackMatch, matchesTrackArtist, resolveTopTrackFromLibrarySearch } from '../artistTrackMatching';
 import ArtImage from './ArtImage';
+import CopiesChip from './CopiesChip';
+import { EditionLabel, LayersIcon, OtherVersionsStrip, PinVersionButton, VersionsBadge, VersionsChip, useAlbumVersions } from './AlbumVersionsUi';
+import { editionYearLine, groupAlbumVersions, readVersionsMode, writeVersionsMode, type VersionsMode } from '../albumVersions';
 import { ArtistRadioSplitButton } from './ArtistRadioControls';
 import StarRating from './StarRating';
 import { HYBRID_ARTWORK_HOVER, hybridBrowseStyles } from '../hybridPreview';
@@ -173,8 +176,9 @@ export function sortAlbums(
     } else if (field === 'year') {
       // Undated albums always sink to the bottom regardless of direction, so
       // they are compared by title rather than against each other numerically.
-      const ay = a.year ?? null;
-      const by = b.year ?? null;
+      // A reissue sorts with its original (plan D2).
+      const ay = a.original_year ?? a.year ?? null;
+      const by = b.original_year ?? b.year ?? null;
       if (ay == null && by == null) {
         return (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
       }
@@ -308,7 +312,7 @@ export function toggleLibrarySelection(selectedLibraryIds: ClientEntityId[], lib
 
 // ─── Command bar filter chips (wip/browse-command-bar-plan.md §5.6–5.8) ──────
 
-export type BrowseFilterChipKey = 'library' | 'genre' | 'rating' | 'groupBy';
+export type BrowseFilterChipKey = 'library' | 'genre' | 'rating' | 'groupBy' | 'versions';
 
 export interface BrowseFilterChipModel {
   key: BrowseFilterChipKey;
@@ -329,6 +333,8 @@ export function buildBrowseFilterChips(state: {
   libraryNames: string[];
   ratingFilter: RatingFilter;
   groupBy: 'artist' | 'album_artist';
+  /** Browse › Albums › Versions; "Group" is the default and shows no chip. */
+  versionsMode?: VersionsMode;
 }): BrowseFilterChipModel[] {
   const chips: BrowseFilterChipModel[] = [];
   const multi = (key: BrowseFilterChipKey, kind: string, values: string[]) => {
@@ -343,6 +349,9 @@ export function buildBrowseFilterChips(state: {
   }
   if (state.tab === 'albums' && state.groupBy !== 'album_artist') {
     chips.push({ key: 'groupBy', label: 'Group: Artist', extraCount: 0, title: 'Albums grouped by track artist' });
+  }
+  if (state.tab === 'albums' && state.versionsMode === 'all') {
+    chips.push({ key: 'versions', label: 'Show all', extraCount: 0, title: 'Versions: Show all' });
   }
   return chips;
 }
@@ -623,12 +632,14 @@ const FILTER_CHIP_KIND: Record<BrowseFilterChipKey, string> = {
   genre: 'Genre',
   rating: 'Rating',
   groupBy: 'Group by',
+  versions: 'Versions',
 };
 const FILTER_CHIP_ICON: Record<BrowseFilterChipKey, React.ReactNode> = {
   library: <FolderIcon />,
   genre: <TagIcon />,
   rating: <StarIcon />,
   groupBy: <GroupIcon />,
+  versions: <LayersIcon size={13} />,
 };
 
 interface FilterChipView extends BrowseFilterChipModel {
@@ -1158,7 +1169,10 @@ export function AlbumList({
             : <AlbumIcon />}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={L.primaryText}>{album.title}</div>
+          <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+            <span style={{ ...L.primaryText, minWidth: 0 }}>{album.title}</span>
+            <VersionsChip count={album.version_count} />
+          </div>
           {showArtist && displayArtist && (
             <div style={L.secondaryText}>{displayArtist}</div>
           )}
@@ -2063,6 +2077,7 @@ export function AlbumGrid({
           ) : (
             <AlbumTileImage albumId={album.id} title={album.title} />
           )}
+          <VersionsBadge count={album.version_count} />
           {hybridPreview && !vintage && (
             <div
               data-hybrid-art-hover-overlay="album"
@@ -2443,7 +2458,7 @@ function ArtistHeader({
 function TrackList({
   tracks, loading, album,
   onPlayTrack, onQueueTrack, onPlayAll, onShuffle, onQueueAll, onPlayVinyl, onRefreshed, onArtistClick, onRateAlbum, onRateTrack, adaptiveAccentEnabled,
-  onOpenArtist,
+  onOpenArtist, onOpenVersion, onVersionPinChanged,
 }: {
   tracks: Track[]; loading: boolean; album: Album;
   onPlayTrack: (t: Track) => void;
@@ -2459,7 +2474,12 @@ function TrackList({
   adaptiveAccentEnabled: boolean;
   /** Opens one of a track's credited artists. */
   onOpenArtist?: (artist: ArtistLink) => void;
+  /** Opens another version of this album ("Other versions"). */
+  onOpenVersion?: (version: AlbumVersion) => void;
+  /** The user pinned or unpinned this version. */
+  onVersionPinChanged?: () => void;
 }) {
+  const { versions, togglePin } = useAlbumVersions(album.id);
   const [showMeta, setShowMeta] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [coverRefreshToken, setCoverRefreshToken] = useState(0);
@@ -2479,6 +2499,9 @@ function TrackList({
           <AlbumCover albumId={album.id} title={album.title} refreshToken={coverRefreshToken} adaptiveAccentEnabled={adaptiveAccentEnabled} />
           <div style={{ minWidth: 0, maxWidth: 360 }}>
             <div style={L.albumTitle}>{album.title}{!!album.metadata_locked && <LockBadge />}</div>
+            {(versions?.label ?? album.edition_label) && (
+              <div style={{ margin: '0 0 8px' }}><EditionLabel label={versions?.label ?? album.edition_label} /></div>
+            )}
             <div style={L.albumRatingRow}>
               <StarRating
                 value={album.rating ?? null}
@@ -2492,7 +2515,8 @@ function TrackList({
               {(() => {
                 const displayArtist = album.album_artist && album.album_artist !== album.artist
                   ? `${album.album_artist} (Album Artist)` : album.artist;
-                const rest = [album.year, album.label, `${tracks.length} tracks`, fmtDur(totalDur)].filter(Boolean).join(' · ');
+                const yearLine = editionYearLine(album.year, versions?.originalYear ?? album.original_year);
+                const rest = [yearLine, album.label, `${tracks.length} tracks`, fmtDur(totalDur)].filter(Boolean).join(' · ');
                 return (<>
                   {displayArtist && onArtistClick
                     ? <button onClick={onArtistClick} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--accent)', cursor: 'pointer', fontSize: 'inherit', fontFamily: 'inherit', textDecoration: 'none' }} onMouseEnter={e => (e.currentTarget.style.textDecoration = 'underline')} onMouseLeave={e => (e.currentTarget.style.textDecoration = 'none')}>{displayArtist}</button>
@@ -2520,6 +2544,12 @@ function TrackList({
               <button className="icon-action-btn" data-tip="Refresh Metadata" aria-label="Refresh metadata" onClick={() => setShowMeta(true)}>
                 <RefreshIcon />
               </button>
+              {versions && versions.versions.length > 1 && (
+                <PinVersionButton
+                  pinned={versions.pinned}
+                  onToggle={() => { void togglePin().then(() => onVersionPinChanged?.()).catch(() => {}); }}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -2544,6 +2574,12 @@ function TrackList({
           onClose={() => setShowEdit(false)}
           onSaved={() => { setShowEdit(false); setCoverRefreshToken((v) => v + 1); onRefreshed(); }}
         />
+      )}
+
+      {versions && versions.versions.length > 1 && onOpenVersion && (
+        <div style={{ padding: '4px 0 12px' }}>
+          <OtherVersionsStrip current={album.id} versions={versions.versions} onOpen={onOpenVersion} />
+        </div>
       )}
 
       {/* Track rows */}
@@ -2572,7 +2608,10 @@ function TrackList({
               <PlayIcon />
             </button>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={L.trackTitle}>{track.title || track.file_name}</div>
+              <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                <span style={{ ...L.trackTitle, minWidth: 0 }}>{track.title || track.file_name}</span>
+                <CopiesChip track={track} />
+              </div>
               {track.artist && !sameArtistText(track.artist, album.album_artist || album.artist) && (
                 <div style={L.secondaryText}>
                   <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
@@ -2745,6 +2784,27 @@ export default function BrowseView({
   const [artists, setArtists] = useState<Artist[]>([]);
   const [allAlbums, setAllAlbums] = useState<Album[]>([]);
   const [artistAlbums, setArtistAlbums] = useState<Album[]>([]);
+  // Versions of one album fold into one card (plan D2, decision E6).
+  const [versionsMode, setVersionsModeState] = useState<VersionsMode>(readVersionsMode);
+  const setVersionsMode = useCallback((mode: VersionsMode) => {
+    writeVersionsMode(mode);
+    setVersionsModeState(mode);
+  }, []);
+  const [versionIndex, setVersionIndex] = useState<VersionInfo[]>([]);
+  const refreshVersionIndex = useCallback(() => {
+    api.albumVersionsIndex().then(setVersionIndex).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (versionsMode === 'group') refreshVersionIndex();
+  }, [allAlbums, artistAlbums, versionsMode, refreshVersionIndex]);
+  const groupedAllAlbums = useMemo(
+    () => (versionsMode === 'group' ? groupAlbumVersions(allAlbums, versionIndex) : allAlbums),
+    [allAlbums, versionIndex, versionsMode],
+  );
+  const groupedArtistAlbums = useMemo(
+    () => (versionsMode === 'group' ? groupAlbumVersions(artistAlbums, versionIndex) : artistAlbums),
+    [artistAlbums, versionIndex, versionsMode],
+  );
   const [appearsOnAlbums, setAppearsOnAlbums] = useState<Album[]>([]);
   const [artistCredits, setArtistCredits] = useState<ArtistCredits | null>(null);
   const [albumTracks, setAlbumTracks]   = useState<Track[]>([]);
@@ -2789,12 +2849,12 @@ export default function BrowseView({
 
   // Sorted album list (client-side, derived from allAlbums)
   const filteredAlbums = useMemo(
-    () => filterAlbumsByRating(allAlbums, albumRatingFilter),
-    [allAlbums, albumRatingFilter],
+    () => filterAlbumsByRating(groupedAllAlbums, albumRatingFilter),
+    [groupedAllAlbums, albumRatingFilter],
   );
   const filteredArtistAlbums = useMemo(
-    () => filterAlbumsByRating(artistAlbums, albumRatingFilter),
-    [artistAlbums, albumRatingFilter],
+    () => filterAlbumsByRating(groupedArtistAlbums, albumRatingFilter),
+    [groupedArtistAlbums, albumRatingFilter],
   );
   const filteredAppearsOnAlbums = useMemo(
     () => filterAlbumsByRating(appearsOnAlbums, albumRatingFilter),
@@ -3134,9 +3194,10 @@ export default function BrowseView({
       setAlbumSortField('title');
       setAlbumSortDir('asc');
       setGroupBy('album_artist');
+      setVersionsMode('group');
     }
     setPersistedRootViewMode('grid');
-  }, [setAlbumSortDir, setAlbumSortField, setArtistSortDir, setPersistedRootViewMode, tab]);
+  }, [setAlbumSortDir, setAlbumSortField, setArtistSortDir, setPersistedRootViewMode, setVersionsMode, tab]);
 
   const rootScrollViewKey = `${tab}:${rootViewMode}`;
   const rootInitialScrollTop = ROOT_SCROLL_BY_VIEW[rootScrollViewKey] ?? 0;
@@ -3547,6 +3608,7 @@ export default function BrowseView({
       : [],
     ratingFilter: tab === 'artists' ? artistRatingFilter : albumRatingFilter,
     groupBy,
+    versionsMode,
   });
   const openRefine = () => {
     setGenreChipOpen(false);
@@ -3604,6 +3666,8 @@ export default function BrowseView({
         };
       case 'groupBy':
         return { ...chip, onOpen: openRefine, onClear: () => setGroupBy('album_artist') };
+      case 'versions':
+        return { ...chip, onOpen: openRefine, onClear: () => setVersionsMode('group') };
     }
   });
   // Badge count on the Filters icon: everything the Refine dialog controls.
@@ -3706,6 +3770,25 @@ export default function BrowseView({
                         onClick={() => setGroupBy('album_artist')}
                       >
                         Album Artist
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ ...L.toggleWrap, padding: 0 }} title="Versions of one album as one card, or each as its own">
+                    <span style={{ ...L.toggleLabel, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <LayersIcon size={13} />Versions
+                    </span>
+                    <div style={L.togglePill}>
+                      <button
+                        style={{ ...L.toggleOpt, ...(versionsMode === 'group' ? L.toggleOptActive : {}) }}
+                        onClick={() => setVersionsMode('group')}
+                      >
+                        Group
+                      </button>
+                      <button
+                        style={{ ...L.toggleOpt, ...(versionsMode === 'all' ? L.toggleOptActive : {}) }}
+                        onClick={() => setVersionsMode('all')}
+                      >
+                        Show all
                       </button>
                     </div>
                   </div>
@@ -4081,6 +4164,11 @@ export default function BrowseView({
           onRateTrack={handleTrackRatingChange}
           adaptiveAccentEnabled={adaptiveAccentEnabled}
           onOpenArtist={openArtistLink}
+          onOpenVersion={(version) => {
+            const mode = (drill as any)._groupBy;
+            api.album(version.id).then((next) => goAlbum(next, drill.artist, mode)).catch(() => {});
+          }}
+          onVersionPinChanged={refreshVersionIndex}
           onArtistClick={() => {
             if (drill.artist) { goArtist(drill.artist); return; }
             const name = drill.album.album_artist || drill.album.artist;

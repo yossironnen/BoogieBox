@@ -16,6 +16,9 @@ const { apiMock } = vi.hoisted(() => ({
     artistRadio: vi.fn(),
     artistRadioOptions: vi.fn(),
     albumTracks: vi.fn(),
+    album: vi.fn(),
+    albumVersions: vi.fn(),
+    albumVersionsIndex: vi.fn(),
     albumArtUrl: vi.fn((albumId: ClientEntityId, size: number) => `/api/albums/${albumId}/art?size=${size}`),
     artistPhotoUrl: vi.fn((artistId: ClientEntityId, size: number) => `/api/artists/${artistId}/photo?size=${size}`),
     playlists: {
@@ -35,6 +38,8 @@ describe('MobileBrowseView', () => {
   beforeEach(() => {
     clearMobileArtistBrowseCache();
     vi.clearAllMocks();
+    apiMock.albumVersionsIndex.mockResolvedValue([]);
+    apiMock.albumVersions.mockResolvedValue({ label: null, originalYear: null, pinned: false, versions: [] });
     apiMock.artists.mockResolvedValue([]);
     apiMock.artistAlbums.mockResolvedValue([]);
     apiMock.artistSimilar.mockResolvedValue({ sourceArtistId: '2', artists: [] });
@@ -119,6 +124,46 @@ describe('MobileBrowseView', () => {
       album: null,
       tracks: [],
     });
+  });
+
+  it('groups versions on the artist page and shows the label, original year and other versions on the album', async () => {
+    apiMock.artistAlbums.mockResolvedValue([
+      { id: 'o', title: 'Pleasuredome', artist: 'FGTH', album_artist: 'FGTH', year: 1984, original_year: 1984, genre: null, track_count: 11 },
+      { id: 'd', title: 'Pleasuredome (2010 Deluxe)', artist: 'FGTH', album_artist: 'FGTH', year: 2010, original_year: 1984, edition_label: '2010 Deluxe', genre: null, track_count: 28 },
+    ]);
+    apiMock.albumVersionsIndex.mockResolvedValue([
+      { albumId: 'o', group: 'g', label: null, year: 1984, originalYear: 1984, trackCount: 11, plays: 0, pinned: false },
+      { albumId: 'd', group: 'g', label: '2010 Deluxe', year: 2010, originalYear: 1984, trackCount: 28, plays: 0, pinned: false },
+    ]);
+    const artist = { id: '2', name: 'FGTH', track_count: 39, album_count: 2 };
+    const { unmount } = render(
+      <MobileBrowseView onPlayTrack={() => {}} onAddToQueue={() => {}} selection={{ artist, album: null, tracks: [] }} onSelectionChange={() => {}} />,
+    );
+    expect(await screen.findByTestId('versions-badge')).toHaveTextContent('2 versions');
+    expect(screen.queryByRole('button', { name: /2010 Deluxe/ })).toBeNull();
+    unmount();
+
+    apiMock.albumVersions.mockResolvedValue({
+      label: '2010 Deluxe', originalYear: 1984, pinned: false,
+      versions: [
+        { id: 'o', title: 'Pleasuredome', label: null, year: 1984, trackCount: 11, format: 'MP3' },
+        { id: 'd', title: 'Pleasuredome (2010 Deluxe)', label: '2010 Deluxe', year: 2010, trackCount: 28, format: 'FLAC' },
+      ],
+    });
+    const onSelectionChange = vi.fn();
+    apiMock.album.mockResolvedValue({ id: 'o', title: 'Pleasuredome', artist: 'FGTH', album_artist: 'FGTH', year: 1984, genre: null, track_count: 11 });
+    render(
+      <MobileBrowseView
+        onPlayTrack={() => {}}
+        onAddToQueue={() => {}}
+        selection={{ artist, album: { id: 'd', title: 'Pleasuredome (2010 Deluxe)', artist: 'FGTH', album_artist: 'FGTH', year: 2010, genre: null, track_count: 28 }, tracks: [] }}
+        onSelectionChange={onSelectionChange}
+      />,
+    );
+    expect(await screen.findByTestId('edition-label')).toHaveTextContent('2010 Deluxe');
+    expect(screen.getByText(/2010 · originally 1984 • 28 tracks/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Pleasuredome'));
+    await waitFor(() => expect(onSelectionChange).toHaveBeenCalledWith(expect.objectContaining({ album: expect.objectContaining({ id: 'o' }) })));
   });
 
   it('loads album tracks and opens mobile track actions', async () => {

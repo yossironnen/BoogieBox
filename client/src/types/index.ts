@@ -94,6 +94,17 @@ export interface Track {
   /** Main then featured artists, each a link. Only on album track lists, the track detail and an
    * artist's credits; elsewhere show `artist` (the tagged text). */
   artists?: ArtistLink[];
+  /** The track's other files (decision E15). On album track lists the preferred copy carries the copies it
+   * stands for (they are left out of the list); on the track detail, every other copy. */
+  copies?: TrackCopy[];
+}
+
+/** Another file holding the same track of the same album. */
+export interface TrackCopy {
+  id: ClientEntityId;
+  format: string | null;
+  /** The folder the file sits in. */
+  folder: string;
 }
 
 /** What an artist did on a track. */
@@ -353,6 +364,44 @@ export interface Album {
   description?: string | null;
   label?: string | null;
   rating?: number | null;
+  /** Edition label from the title ("2010 Deluxe"); on the grid, the artist page and the album detail. */
+  edition_label?: string | null;
+  /** The edition group's original year; on the grid, the artist page and the album detail. */
+  original_year?: number | null;
+  /** Set by `groupAlbumVersions`: how many versions this card stands for (2 or more). */
+  version_count?: number;
+}
+
+/** One album of an edition group that holds more than one album (`/api/album-versions`). */
+export interface VersionInfo {
+  albumId: ClientEntityId;
+  group: string;
+  label: string | null;
+  year: number | null;
+  originalYear: number | null;
+  trackCount: number;
+  /** The user's plays of the album's tracks. */
+  plays: number;
+  /** The user shows this version first. */
+  pinned: boolean;
+}
+
+/** One version on the album page's "Other versions" strip. */
+export interface AlbumVersion {
+  id: ClientEntityId;
+  title: string;
+  label: string | null;
+  year: number | null;
+  trackCount: number;
+  format: string | null;
+}
+
+/** An album's edition details and every version of it, itself included (`/api/albums/{id}/versions`). */
+export interface AlbumVersions {
+  label: string | null;
+  originalYear: number | null;
+  pinned: boolean;
+  versions: AlbumVersion[];
 }
 
 /** Latest Album is part of this module's public API. */

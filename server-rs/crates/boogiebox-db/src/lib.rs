@@ -922,6 +922,14 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-09-album-match-key",
             apply: editions::ensure_album_match_key_schema,
         },
+        Migration {
+            id: "2026-12-10-track-copy-of",
+            apply: editions::ensure_track_copy_of_schema,
+        },
+        Migration {
+            id: "2026-12-11-album-version-pins",
+            apply: editions::ensure_album_version_pins_schema,
+        },
     ]
 }
 
@@ -2348,17 +2356,24 @@ pub fn refresh_denormalized_counts(connection: &Connection) -> Result<(), rusqli
     }
 
     if table_exists(connection, "albums") && table_exists(connection, "tracks") {
-        connection.execute_batch(
+        // An album's count and length leave out duplicate copies (decision E15).
+        let not_a_copy = if column_exists(connection, "tracks", "copy_of")? {
+            "AND (t.copy_of IS NULL OR NOT EXISTS (
+                   SELECT 1 FROM tracks p WHERE p.id = t.copy_of AND p.album_id = t.album_id))"
+        } else {
+            ""
+        };
+        connection.execute_batch(&format!(
             r#"
             UPDATE albums SET
-              track_count = (SELECT COUNT(*) FROM tracks WHERE album_id = albums.id),
+              track_count = (SELECT COUNT(*) FROM tracks t WHERE t.album_id = albums.id {not_a_copy}),
               total_duration_sec = (
-                SELECT COALESCE(SUM(duration), 0)
-                FROM tracks
-                WHERE album_id = albums.id
+                SELECT COALESCE(SUM(t.duration), 0)
+                FROM tracks t
+                WHERE t.album_id = albums.id {not_a_copy}
               )
-            "#,
-        )?;
+            "#
+        ))?;
 
         // The scanner only ever wrote year/genre onto tracks, so every album row
         // kept a NULL year and browse could not sort by it. Derive both from the

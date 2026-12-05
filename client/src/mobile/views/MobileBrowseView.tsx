@@ -5,11 +5,14 @@
 import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { api } from '../../api';
 import ArtImage from '../../components/ArtImage';
+import CopiesChip from '../../components/CopiesChip';
+import { EditionLabel, OtherVersionsStrip, VersionsBadge, useAlbumVersions } from '../../components/AlbumVersionsUi';
+import { editionYearLine, groupAlbumVersions, readVersionsMode } from '../../albumVersions';
 import { ArtistRadioSplitButton } from '../../components/ArtistRadioControls';
 import type { PlaybackSnapshot } from '../../components/Player';
 import StarRating from '../../components/StarRating';
 import { hybridMobileContentStyles } from '../../hybridPreview';
-import type { Album, Artist, ArtistRadioOptions, Library, Playlist, QueueSource, SimilarArtist, Track } from '../../types';
+import type { Album, Artist, ArtistRadioOptions, Library, Playlist, QueueSource, SimilarArtist, Track, VersionInfo } from '../../types';
 import { phase2 } from '../../uiPhase2';
 import { useMobileTrackActions } from '../components/MobileActionSheets';
 import type { MobileBrowseSelection } from '../mobileShell';
@@ -55,6 +58,18 @@ export default function MobileBrowseView({
 }) {
   const [artists, setArtists] = useState<Artist[]>([]);
   const [albums, setAlbums] = useState<Album[]>([]);
+  // Versions of one album fold into one card, as on desktop (plan D2).
+  const [versionIndex, setVersionIndex] = useState<VersionInfo[]>([]);
+  useEffect(() => {
+    if (!albums.length || readVersionsMode() === 'all') return;
+    let cancelled = false;
+    api.albumVersionsIndex()
+      .then(index => { if (!cancelled) setVersionIndex(index); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [albums]);
+  const shownAlbums = readVersionsMode() === 'all' ? albums : groupAlbumVersions(albums, versionIndex);
+  const { versions: albumVersions } = useAlbumVersions(selection.album?.id);
   const [tracks, setTracks] = useState<Track[]>(selection.tracks);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [similarArtists, setSimilarArtists] = useState<SimilarArtist[]>([]);
@@ -300,9 +315,14 @@ export default function MobileBrowseView({
                   />
                 ) : null}
               </h1>
+              {selection.album && (albumVersions?.label ?? selection.album.edition_label) ? (
+                <div style={{ margin: '4px 0 6px' }}>
+                  <EditionLabel label={albumVersions?.label ?? selection.album.edition_label} />
+                </div>
+              ) : null}
               <div style={hybridMobileContentStyles.detailMeta}>
                 {selection.album
-                  ? `${selection.album.year ?? 'Unknown year'} • ${selection.album.track_count} tracks`
+                  ? `${editionYearLine(selection.album.year, albumVersions?.originalYear ?? selection.album.original_year) ?? 'Unknown year'} • ${selection.album.track_count} tracks`
                   : (
                     <MobileArtistStats
                       albums={selection.artist?.album_count ?? 0}
@@ -397,23 +417,24 @@ export default function MobileBrowseView({
       {atArtist && !loading && !error ? (
         albums.length > 0 ? (
           <div aria-label="Albums" style={hybridMobileContentStyles.twoColumnGrid}>
-            {albums.map(album => (
+            {shownAlbums.map(album => (
               <button
                 key={album.id}
                 type="button"
                 style={styles.albumCard}
                 onClick={() => onSelectionChange({ artist: selection.artist, album, tracks: [] })}
               >
-                <span style={styles.albumArtwork}>
+                <span style={{ ...styles.albumArtwork, position: 'relative' }}>
                   <ArtImage
                     src={api.albumArtUrl(album.id, 300)}
                     alt=""
                     imgStyle={styles.detailImage}
                   />
+                  <VersionsBadge count={album.version_count} />
                 </span>
                 <span style={hybridMobileContentStyles.cardTitle}>{album.title}</span>
                 <span style={hybridMobileContentStyles.cardMeta}>
-                  {album.year ?? 'Unknown year'} • {album.track_count} tracks
+                  {album.original_year ?? album.year ?? 'Unknown year'} • {album.track_count} tracks
                 </span>
               </button>
             ))}
@@ -457,6 +478,21 @@ export default function MobileBrowseView({
         </section>
       ) : null}
 
+      {selection.album && albumVersions && albumVersions.versions.length > 1 ? (
+        <div style={{ margin: '4px 0 12px' }}>
+          <OtherVersionsStrip
+            compact
+            current={selection.album.id}
+            versions={albumVersions.versions}
+            onOpen={(version) => {
+              api.album(version.id)
+                .then(next => onSelectionChange({ artist: selection.artist, album: next, tracks: [] }))
+                .catch(() => {});
+            }}
+          />
+        </div>
+      ) : null}
+
       {selection.album && !loading && !error ? (
         tracks.length > 0 ? (
           <div aria-label="Album tracks" style={hybridMobileContentStyles.list}>
@@ -485,8 +521,11 @@ export default function MobileBrowseView({
                       style={styles.trackPlay}
                       onClick={() => onPlayTrack(track, tracks)}
                     >
-                      <span style={isPlaying ? styles.playingText : styles.trackTitle}>
-                        {track.title || track.file_name}
+                      <span style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                        <span style={{ ...(isPlaying ? styles.playingText : styles.trackTitle), minWidth: 0 }}>
+                          {track.title || track.file_name}
+                        </span>
+                        <CopiesChip track={track} />
                       </span>
                       <span style={hybridMobileContentStyles.listSubtitle}>
                         {track.artist || selection.artist?.name || 'Unknown artist'}

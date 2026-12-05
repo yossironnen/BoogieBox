@@ -808,3 +808,248 @@ fn the_migration_fills_match_keys_and_merges_nothing() {
     );
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM album_aliases"), 0);
 }
+
+#[test]
+fn album_track_lists_and_counts_show_each_copy_once_and_track_info_lists_the_others() {
+    let (conn, lib) = fixture();
+    for (path, number, title, format) in [
+        ("/flac/1.flac", 1, "Intro", "FLAC"),
+        ("/flac/2.flac", 2, "Deep", "FLAC"),
+        ("/mp3/1.mp3", 1, "Intro", "MP3"),
+        ("/mp3/2.mp3", 2, "Deep", "MP3"),
+        ("/mp3/3.mp3", 3, "Late", "MP3"),
+    ] {
+        add(
+            &conn,
+            &lib,
+            Song {
+                path,
+                album: "Fantasy",
+                album_artist: "Michael A",
+                number,
+                title,
+                duration: 100.0 * number as f64,
+                format,
+            },
+        );
+    }
+    assert!(refresh_track_copies(&conn).unwrap() > 0);
+    assert_eq!(
+        refresh_track_copies(&conn).unwrap(),
+        0,
+        "a second pass changes nothing"
+    );
+    crate::refresh_denormalized_counts(&conn).unwrap();
+    let album: EntityId = conn
+        .query_row("SELECT id FROM albums", [], |r| r.get(0))
+        .unwrap();
+    let id_of = |path: &str| -> EntityId {
+        conn.query_row("SELECT id FROM tracks WHERE file_path = ?1", [path], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+
+    let rows = crate::music::list_album_tracks(&conn, "u1", &album).unwrap();
+    let listed: Vec<(String, Vec<(String, String)>)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.title.clone().unwrap_or_default(),
+                r.copies
+                    .iter()
+                    .flatten()
+                    .map(|c| (c.format.clone().unwrap_or_default(), c.folder.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        vec![
+            ("Intro".into(), vec![("MP3".into(), "/mp3".into())]),
+            ("Deep".into(), vec![("MP3".into(), "/mp3".into())]),
+            ("Late".into(), vec![]),
+        ]
+    );
+    assert_eq!(rows[0].id, id_of("/flac/1.flac"));
+    assert_eq!(
+        crate::music::get_album(&conn, "u1", &album)
+            .unwrap()
+            .unwrap()
+            .track_count,
+        3
+    );
+    assert_eq!(
+        count(&conn, "SELECT track_count FROM albums"),
+        3,
+        "grid counts leave copies out"
+    );
+    let info = crate::music::get_track(&conn, "u1", &id_of("/mp3/2.mp3"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        info.copies
+            .unwrap()
+            .iter()
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>(),
+        vec![id_of("/flac/2.flac")]
+    );
+
+    // A preferred copy that is gone leaves its copy listed.
+    conn.execute("DELETE FROM tracks WHERE file_path = '/flac/1.flac'", [])
+        .unwrap();
+    let titles: Vec<String> = crate::music::list_album_tracks(&conn, "u1", &album)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| r.title)
+        .collect();
+    assert_eq!(titles, vec!["Intro", "Deep", "Late"]);
+}
+
+/// Album, label, original year, tracks, plays, pinned.
+type IndexRow = (EntityId, Option<String>, Option<i64>, i64, i64, bool);
+
+#[test]
+fn versions_list_each_group_with_labels_plays_and_the_users_pin() {
+    let (conn, lib) = fixture();
+    for (path, album, year) in [
+        ("/o/1.flac", "Pleasuredome", 1984),
+        ("/o/2.flac", "Pleasuredome", 1984),
+        ("/d/1.flac", "Pleasuredome (2010 Deluxe)", 2010),
+        ("/s/1.flac", "Single", 2001),
+    ] {
+        let mut input = track(&lib, path, album, None, None, year);
+        input.edition.original_year = None;
+        if path.starts_with("/d/") {
+            input.format = "mp3".into();
+        }
+        jobs::upsert_scanned_track(&conn, &input).unwrap();
+    }
+    refresh_album_editions(&conn).unwrap();
+    crate::refresh_denormalized_counts(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO users(id, username) VALUES ('u1', 'one'), ('u2', 'two');
+         INSERT INTO user_track_stats(user_id, track_id, play_count)
+           SELECT 'u1', id, 3 FROM tracks WHERE file_path = '/d/1.flac';",
+    )
+    .unwrap();
+    let id_of = |title: &str| -> EntityId {
+        conn.query_row("SELECT id FROM albums WHERE title = ?1", [title], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let (original, deluxe) = (id_of("Pleasuredome"), id_of("Pleasuredome (2010 Deluxe)"));
+
+    let index = versions_index(&conn, "u1").unwrap();
+    let rows: Vec<IndexRow> = index
+        .iter()
+        .map(|v| {
+            (
+                v.album_id.clone(),
+                v.label.clone(),
+                v.original_year,
+                v.track_count,
+                v.plays,
+                v.pinned,
+            )
+        })
+        .collect();
+    let mut expected = vec![
+        (original.clone(), None, Some(1984), 2, 0, false),
+        (
+            deluxe.clone(),
+            Some("2010 Deluxe".into()),
+            Some(1984),
+            1,
+            3,
+            false,
+        ),
+    ];
+    expected.sort_by_key(|r| r.0.to_string());
+    assert_eq!(rows, expected, "the single-version album is left out");
+
+    set_version_pin(&conn, "u1", &deluxe, true)
+        .unwrap()
+        .unwrap();
+    assert!(versions_index(&conn, "u1")
+        .unwrap()
+        .iter()
+        .any(|v| v.album_id == deluxe && v.pinned));
+    assert!(
+        versions_index(&conn, "u2")
+            .unwrap()
+            .iter()
+            .all(|v| !v.pinned),
+        "pins are per user"
+    );
+    let page = album_versions(&conn, "u1", &deluxe).unwrap().unwrap();
+    assert_eq!(page.label.as_deref(), Some("2010 Deluxe"));
+    assert_eq!(page.original_year, Some(1984));
+    assert!(page.pinned);
+    let strip: Vec<(String, Option<i64>, i64, Option<String>)> = page
+        .versions
+        .iter()
+        .map(|v| (v.title.clone(), v.year, v.track_count, v.format.clone()))
+        .collect();
+    assert_eq!(
+        strip,
+        vec![
+            ("Pleasuredome".into(), Some(1984), 2, Some("flac".into())),
+            (
+                "Pleasuredome (2010 Deluxe)".into(),
+                Some(2010),
+                1,
+                Some("mp3".into())
+            ),
+        ]
+    );
+    // Pinning another version moves the pin; unpinning clears it.
+    set_version_pin(&conn, "u1", &original, true)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !album_versions(&conn, "u1", &deluxe)
+            .unwrap()
+            .unwrap()
+            .pinned
+    );
+    set_version_pin(&conn, "u1", &original, false)
+        .unwrap()
+        .unwrap();
+    assert!(versions_index(&conn, "u1")
+        .unwrap()
+        .iter()
+        .all(|v| !v.pinned));
+    assert_eq!(
+        set_version_pin(&conn, "u1", &EntityId::Str("nope".into()), true).unwrap(),
+        None
+    );
+    // The artist page lists releases by original year with their labels.
+    let artist: EntityId = conn
+        .query_row(
+            "SELECT artist_id FROM albums WHERE id = ?1",
+            [&original],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let releases: Vec<(String, Option<String>)> =
+        crate::music::list_artist_albums(&conn, "u1", &artist, &[])
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.title, a.edition_label))
+            .collect();
+    assert_eq!(
+        releases,
+        vec![
+            ("Pleasuredome".into(), None),
+            (
+                "Pleasuredome (2010 Deluxe)".into(),
+                Some("2010 Deluxe".into())
+            ),
+            ("Single".into(), None),
+        ]
+    );
+}

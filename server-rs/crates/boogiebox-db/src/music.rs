@@ -1842,6 +1842,24 @@ pub struct AlbumRow {
     pub added_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_scanned_at: Option<String>,
+    /// Edition label from the title ("2010 Deluxe"); on the grid, artist page and album detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edition_label: Option<String>,
+    /// The edition group's original year; on the grid, artist page and album detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_year: Option<i64>,
+}
+
+/// The edition label and original year columns of an album query (`NULL` before the D1b migration);
+/// `grouped` aggregates them for queries that group album rows.
+fn edition_cols(conn: &Connection, grouped: bool) -> rusqlite::Result<&'static str> {
+    Ok(if !column_exists_local(conn, "albums", "edition_label")? {
+        "NULL, NULL"
+    } else if grouped {
+        "MIN(al.edition_label), MIN(al.original_year)"
+    } else {
+        "al.edition_label, al.original_year"
+    })
 }
 
 /// Documents the List Albums Params public API surface.
@@ -1927,12 +1945,14 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
         format!("WHERE {}", conditions.join(" AND "))
     };
 
+    let editions = edition_cols(conn, false)?;
+    let grouped_editions = edition_cols(conn, true)?;
     let sql = if p.by_album_artist {
         format!(
             "SELECT MIN(al.id), al.title, al.album_artist, al.album_artist AS artist,
                     MIN(al.year), al.genre, MAX(alr.rating), MIN(al.release_type),
                     COUNT(t.id), ROUND(SUM(t.duration),0), MAX(al.metadata_locked), MIN(al.description),
-                    MIN(al.label)
+                    MIN(al.label), {grouped_editions}
              FROM albums al JOIN tracks t ON t.album_id = al.id
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
              {where_clause}
@@ -1944,7 +1964,7 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
             "SELECT al.id, al.title, al.album_artist, ar.name AS artist,
                     al.year, al.genre, alr.rating, al.release_type,
                     COUNT(t.id), ROUND(SUM(t.duration),0), al.metadata_locked, al.description,
-                    al.label
+                    al.label, {editions}
              FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id
              JOIN tracks t ON t.album_id = al.id
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
@@ -1972,6 +1992,8 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
                 label: row.get(12)?,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: row.get(13)?,
+                original_year: row.get(14)?,
             })
         })?
         .collect()
@@ -2090,11 +2112,17 @@ pub fn list_albums_latest(
                 description: None,
                 added_at: row.get(10)?,
                 latest_scanned_at: row.get(11)?,
+                edition_label: None,
+                original_year: None,
                 label: row.get(12)?,
             })
         })?
         .collect()
 }
+
+/// Copies an album's count leaves out (decision E15): tracks whose preferred copy is on the same album.
+const COUNTED_COPIES: &str = "COUNT(CASE WHEN t.copy_of IS NOT NULL AND EXISTS (
+    SELECT 1 FROM tracks p WHERE p.id = t.copy_of AND p.album_id = t.album_id) THEN 1 END)";
 
 /// Documents the Get Album public API surface.
 pub fn get_album(
@@ -2102,16 +2130,25 @@ pub fn get_album(
     user_id: &str,
     album_id: &EntityId,
 ) -> rusqlite::Result<Option<AlbumRow>> {
+    let copies = if crate::column_exists(conn, "tracks", "copy_of")? {
+        COUNTED_COPIES
+    } else {
+        "0"
+    };
     conn.query_row(
-        "SELECT al.id, al.title, al.album_artist, ar.name AS artist,
+        &format!(
+            "SELECT al.id, al.title, al.album_artist, ar.name AS artist,
                 al.year, al.genre, alr.rating, al.release_type,
-                COUNT(t.id) AS track_count, NULL, al.metadata_locked, al.description,
-                al.label
+                COUNT(t.id) - {COPIES} AS track_count, NULL, al.metadata_locked, al.description,
+                al.label, {EDITIONS}
          FROM albums al
          LEFT JOIN artists ar ON ar.id = al.artist_id
          LEFT JOIN tracks t ON t.album_id = al.id
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE al.id = ? GROUP BY al.id",
+            COPIES = copies,
+            EDITIONS = edition_cols(conn, false)?
+        ),
         rusqlite::params![user_id, album_id],
         |row| {
             Ok(AlbumRow {
@@ -2130,6 +2167,8 @@ pub fn get_album(
                 label: row.get(12)?,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: row.get(13)?,
+                original_year: row.get(14)?,
             })
         },
     )
@@ -2154,17 +2193,24 @@ pub fn list_artist_albums(
         format!("AND t.library_id IN ({ph})")
     };
 
+    // Releases by original year, so a reissue sits with its original (plan D2).
+    let editions = edition_cols(conn, false)?;
+    let order = if editions.starts_with("NULL") {
+        "al.year"
+    } else {
+        "COALESCE(al.original_year, al.year)"
+    };
     let sql = format!(
         "SELECT al.id, al.title, al.album_artist, ar.name AS artist,
                 al.year, al.genre, alr.rating, al.release_type,
                 COUNT(t.id), ROUND(SUM(t.duration),0), al.metadata_locked, al.description,
-                al.label
+                al.label, {editions}
          FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id
          JOIN tracks t ON t.album_id = al.id
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE al.artist_id = ? {lib_where}
          GROUP BY al.id
-         ORDER BY al.year ASC, al.title ASC"
+         ORDER BY {order} ASC, al.title ASC"
     );
 
     let mut params: Vec<Value> = vec![Value::Text(user_id.to_owned()), id_to_value(artist_id)];
@@ -2190,6 +2236,8 @@ pub fn list_artist_albums(
                 label: row.get(12)?,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: row.get(13)?,
+                original_year: row.get(14)?,
             })
         })?
         .collect()
@@ -2261,6 +2309,8 @@ pub fn list_artist_appears_on(
                 label: row.get(12)?,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: None,
+                original_year: None,
             })
         })?
         .collect()
@@ -2339,6 +2389,89 @@ pub struct TrackRow {
     /// credits; `None` elsewhere (show `artist`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artists: Option<Vec<crate::credits::view::ArtistLink>>,
+    /// The track's other files (decision E15): on album track lists, the preferred copy carries the copies it
+    /// stands for (the copies themselves are left out); on the track detail, every other copy. `None`
+    /// elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<Vec<TrackCopy>>,
+}
+
+/// Another file holding the same track of the same album.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TrackCopy {
+    pub id: EntityId,
+    pub format: Option<String>,
+    /// The folder the file sits in.
+    pub folder: String,
+}
+
+/// Album track rows with each row's `copy_of` and file path: copies whose preferred copy is in the list are
+/// folded into it (the album page and album play show and play each track once); the rest stay.
+fn collapse_copies(rows: Vec<(TrackRow, Option<String>, Option<String>)>) -> Vec<TrackRow> {
+    let index: std::collections::HashMap<String, usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, copy_of, _))| copy_of.is_none())
+        .map(|(i, (row, _, _))| (row.id.to_string(), i))
+        .collect();
+    let mut folded: std::collections::HashMap<usize, Vec<TrackCopy>> = Default::default();
+    let mut hidden = vec![false; rows.len()];
+    for (i, (row, copy_of, path)) in rows.iter().enumerate() {
+        if let Some(&at) = copy_of.as_ref().and_then(|id| index.get(id)) {
+            hidden[i] = true;
+            folded.entry(at).or_default().push(TrackCopy {
+                id: row.id.clone(),
+                format: row.format.clone(),
+                folder: crate::editions::folder_of(path.as_deref().unwrap_or("")),
+            });
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .filter(|(i, _)| !hidden[*i])
+        .map(|(i, (mut row, _, _))| {
+            row.copies = folded.remove(&i);
+            row
+        })
+        .collect()
+}
+
+/// Runs an album track query whose columns are `TRACK_COLS`, the rating, `copy_of` and `file_path`, folding
+/// copies into their preferred copy.
+fn query_album_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<Vec<TrackRow>> {
+    let rows = conn
+        .prepare(sql)?
+        .query_map(params, |row| {
+            Ok((map_track(row)?, row.get(28)?, row.get(29)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(collapse_copies(rows))
+}
+
+/// Every other file of the same track: the preferred copy and its copies, without `track_id`.
+fn other_copies(conn: &Connection, track_id: &EntityId) -> rusqlite::Result<Vec<TrackCopy>> {
+    if !crate::column_exists(conn, "tracks", "copy_of")? {
+        return Ok(Vec::new());
+    }
+    conn.prepare(
+        "WITH me AS (SELECT COALESCE(copy_of, CAST(id AS TEXT)) AS preferred, album_id FROM tracks WHERE id = ?1)
+         SELECT t.id, t.format, t.file_path FROM tracks t, me
+         WHERE t.album_id = me.album_id AND t.id != ?1
+           AND (CAST(t.id AS TEXT) = me.preferred OR t.copy_of = me.preferred)
+         ORDER BY t.copy_of IS NOT NULL, t.id",
+    )?
+    .query_map(rusqlite::params![track_id], |row| {
+        Ok(TrackCopy {
+            id: row.get(0)?,
+            format: row.get(1)?,
+            folder: crate::editions::folder_of(&row.get::<_, String>(2)?),
+        })
+    })?
+    .collect()
 }
 
 pub(crate) fn map_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
@@ -2374,6 +2507,7 @@ pub(crate) fn map_track(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackRow> {
         rating: row.get(27)?,
         file_path: None,
         artists: None,
+        copies: None,
     })
 }
 
@@ -2393,19 +2527,17 @@ pub fn list_album_tracks(
     album_id: &EntityId,
 ) -> rusqlite::Result<Vec<TrackRow>> {
     let sql = format!(
-        "SELECT {TRACK_COLS}, trr.rating
+        "SELECT {TRACK_COLS}, trr.rating, {COPY_COLS}
          FROM tracks t
          LEFT JOIN artists ar ON ar.id = t.artist_id
          LEFT JOIN albums al ON al.id = t.album_id
          LEFT JOIN track_ratings trr ON trr.track_id = t.id AND trr.user_id = ?
          LEFT JOIN libraries l ON l.id = t.library_id
          WHERE t.album_id = ?
-         ORDER BY COALESCE(t.disc_number,1) ASC, COALESCE(t.track_number,9999) ASC, t.title ASC"
+         ORDER BY COALESCE(t.disc_number,1) ASC, COALESCE(t.track_number,9999) ASC, t.title ASC",
+        COPY_COLS = copy_cols(conn)?
     );
-    let mut rows: Vec<TrackRow> = conn
-        .prepare(&sql)?
-        .query_map(rusqlite::params![user_id, album_id], map_track)?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = query_album_rows(conn, &sql, rusqlite::params![user_id, album_id])?;
     crate::credits::view::attach_artist_links(conn, &mut rows)?;
     Ok(rows)
 }
@@ -2436,7 +2568,7 @@ pub fn list_albums_by_group_tracks(
     // album. Starting from `albums` and joining tracks via the indexed `idx_tracks_album` cuts
     // that to a few ms even without a supporting index, since the WHERE now only scans albums.
     let sql = format!(
-        "SELECT {TRACK_COLS}, trr.rating
+        "SELECT {TRACK_COLS}, trr.rating, {COPY_COLS}
          FROM albums al
          JOIN tracks t ON t.album_id = al.id
          LEFT JOIN artists ar ON ar.id = t.artist_id
@@ -2444,7 +2576,8 @@ pub fn list_albums_by_group_tracks(
          LEFT JOIN libraries l ON l.id = t.library_id
          WHERE LOWER(al.title) = LOWER(?) AND al.album_artist = COALESCE(?,'')
            {lib_where}
-         ORDER BY COALESCE(t.disc_number,1) ASC, COALESCE(t.track_number,9999) ASC, t.title ASC"
+         ORDER BY COALESCE(t.disc_number,1) ASC, COALESCE(t.track_number,9999) ASC, t.title ASC",
+        COPY_COLS = copy_cols(conn)?
     );
 
     let mut params: Vec<Value> = vec![
@@ -2456,12 +2589,18 @@ pub fn list_albums_by_group_tracks(
         params.push(id_to_value(id));
     }
 
-    let mut rows: Vec<TrackRow> = conn
-        .prepare(&sql)?
-        .query_map(params_from_iter(params), map_track)?
-        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = query_album_rows(conn, &sql, params_from_iter(params))?;
     crate::credits::view::attach_artist_links(conn, &mut rows)?;
     Ok(rows)
+}
+
+/// The `copy_of, file_path` columns of an album track query (`NULL` for `copy_of` before the D2 migration).
+fn copy_cols(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(if crate::column_exists(conn, "tracks", "copy_of")? {
+        "t.copy_of, t.file_path"
+    } else {
+        "NULL, t.file_path"
+    })
 }
 
 /// Documents the Get Track public API surface.
@@ -2494,6 +2633,8 @@ pub fn get_track(
             row.file_path = Some(file_path);
             row.bits_per_sample = bits;
         }
+        let copies = other_copies(conn, track_id)?;
+        row.copies = (!copies.is_empty()).then_some(copies);
         crate::credits::view::attach_artist_links(conn, std::slice::from_mut(row))?;
     }
     Ok(track)
@@ -2839,6 +2980,8 @@ pub fn get_home_top_rated(
                 label: None,
                 added_at: None,
                 latest_scanned_at: None,
+                edition_label: None,
+                original_year: None,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
