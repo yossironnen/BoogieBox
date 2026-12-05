@@ -51,7 +51,9 @@ Playwright and its Chromium browser are installed and prints the install command
    is generated with FFmpeg once and cached in `tmp/e2e-fixtures/`.
    A fourth artist, Lumen Drift (8 more tracks), carries the album editions fixtures: "Salt Meridian" and its "(Deluxe Edition)",
    a FLAC copy of one Salt Meridian track in a second folder, one album spelled "Tidewater Vol 2" / "Tidewater Vol. 2",
-   and a "Lumen Drift feat. Halcyon Vale" track. Per-album specs skip these (`CORE_ALBUMS`); `editions.spec.ts` checks them.
+   and a "Lumen Drift feat. Halcyon Vale" track. A fifth artist, Coral Ledger (5 tracks), has "Harbor Glass" in two folders
+   tagged with two MusicBrainz release ids, which the scan splits into two albums (D4). Per-album specs skip these
+   (`CORE_ALBUMS`); `editions.spec.ts` checks them.
 3. Starts a mock of every online provider on port 3919 (`support/providers.ts`: MusicBrainz, ListenBrainz, Wikidata,
    Wikipedia, TheAudioDB, Deezer, Libre.fm, an own ListenBrainz-compatible server, the GitHub releases feed of the
    update check; lyrics, Discogs and Spotify answer 404) and points the server's `BOOGIEBOX_*_API_BASE` overrides at it, so a run never reaches the internet and

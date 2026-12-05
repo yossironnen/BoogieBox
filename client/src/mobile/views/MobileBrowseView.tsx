@@ -220,7 +220,16 @@ export default function MobileBrowseView({
       .finally(() => setRadioLoading(false));
   }, [onPlayTrack, selection.artist]);
 
-  const trackActions = useMobileTrackActions<Track>({ playlists, onPlayTrack, onAddToQueue });
+  const trackActions = useMobileTrackActions<Track>({
+    playlists,
+    onPlayTrack,
+    onAddToQueue,
+    onOpenArtist: (link) => {
+      api.artist(link.id)
+        .catch(() => ({ id: link.id, name: link.name, track_count: 0, album_count: 0 }))
+        .then((artist) => onSelectionChange({ artist, album: null, tracks: [] }));
+    },
+  });
   const nowPlayingId = playbackSnapshot?.currentTrack?.id ?? null;
   const atRoot = !selection.artist && !selection.album;
   const atArtist = Boolean(selection.artist && !selection.album);

@@ -207,11 +207,14 @@ pub(crate) fn ensure_track_edition_tags_schema(conn: &Connection) -> rusqlite::R
 mod copies;
 mod merge;
 mod report;
+mod split;
 mod versions;
 pub(crate) use copies::ensure_track_copy_of_schema;
 pub use copies::{folder_of, refresh_track_copies};
 pub use merge::*;
 pub use report::*;
+pub use split::split_tagged_editions;
+pub(crate) use split::{ensure_album_edition_key_schema, pick_edition_row};
 pub(crate) use versions::ensure_album_version_pins_schema;
 pub use versions::{
     album_versions, set_version_pin, versions_index, AlbumVersion, AlbumVersions, VersionInfo,

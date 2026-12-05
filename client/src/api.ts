@@ -531,8 +531,14 @@ export const api = {
   homeGenres: (limit = 6) => get<HomeGenreSummary[]>('/home/genres', { limit }),
   albumTracks: (albumId: ApiEntityId, libraryIds?: ApiEntityId[]) =>
     get<Track[]>(`/albums/${albumId}/tracks`, { library_ids: encodeLibraryIdsParam(libraryIds) }),
-  albumTracksByGroup: (title: string, albumArtist: string | null, libraryIds?: ApiEntityId[]) =>
-    get<Track[]>('/albums/by-group/tracks', { title, album_artist: albumArtist ?? undefined, library_ids: encodeLibraryIdsParam(libraryIds) }),
+  /** `albumId` keeps the group to that album's edition (albums split into editions share a title and album artist). */
+  albumTracksByGroup: (title: string, albumArtist: string | null, libraryIds?: ApiEntityId[], albumId?: ApiEntityId) =>
+    get<Track[]>('/albums/by-group/tracks', {
+      title,
+      album_artist: albumArtist ?? undefined,
+      library_ids: encodeLibraryIdsParam(libraryIds),
+      album_id: albumId == null ? undefined : String(albumId),
+    }),
   albumArtUrl: (albumId: ApiEntityId, size: AlbumArtSize, version?: number) => withVersion(`${BASE}/api/albums/${albumId}/art?size=${size}`, version),
   albumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover`),
   refreshAlbumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover?refresh=1`),

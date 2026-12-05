@@ -1850,6 +1850,16 @@ pub struct AlbumRow {
     pub original_year: Option<i64>,
 }
 
+/// Extra `GROUP BY` term for queries that fold album rows by title and album artist: rows split into editions
+/// (D4) stay apart, so each edition keeps its own tracks and the versions index groups them (empty before D4).
+fn edition_group(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(if column_exists_local(conn, "albums", "edition_key")? {
+        ", al.edition_key"
+    } else {
+        ""
+    })
+}
+
 /// The edition label and original year columns of an album query (`NULL` before the D1b migration);
 /// `grouped` aggregates them for queries that group album rows.
 fn edition_cols(conn: &Connection, grouped: bool) -> rusqlite::Result<&'static str> {
@@ -1948,6 +1958,7 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
     let editions = edition_cols(conn, false)?;
     let grouped_editions = edition_cols(conn, true)?;
     let skip = skip_copies(conn)?;
+    let edition = edition_group(conn)?;
     let sql = if p.by_album_artist {
         format!(
             "SELECT MIN(al.id), al.title, al.album_artist, al.album_artist AS artist,
@@ -1957,7 +1968,7 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
              FROM albums al JOIN tracks t ON t.album_id = al.id{skip}
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
              {where_clause}
-             GROUP BY al.title, COALESCE(al.album_artist,'')
+             GROUP BY al.title, COALESCE(al.album_artist,''){edition}
              ORDER BY LOWER(COALESCE(al.album_artist,'')), MIN(al.year), al.title"
         )
     } else {
@@ -2082,6 +2093,7 @@ pub fn list_albums_latest(
     // Stage 3: aggregate tracks only for the resolved, bounded id set.
     let id_placeholders = album_ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
     let skip = skip_copies(conn)?;
+    let edition = edition_group(conn)?;
     let sql = format!(
         "SELECT MIN(al.id), al.title, al.album_artist, al.album_artist AS artist,
                 MIN(al.year), al.genre, MAX(alr.rating), MIN(al.release_type),
@@ -2090,7 +2102,7 @@ pub fn list_albums_latest(
          FROM albums al JOIN tracks t ON t.album_id = al.id{skip}
          LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?
          WHERE al.id IN ({id_placeholders})
-         GROUP BY al.title, COALESCE(al.album_artist,'')
+         GROUP BY al.title, COALESCE(al.album_artist,''){edition}
          ORDER BY {sort_col} DESC, LOWER(COALESCE(al.album_artist,'')), al.title"
     );
     let mut final_params: Vec<Value> = Vec::with_capacity(1 + album_ids.len());
@@ -2563,8 +2575,9 @@ pub fn list_albums_by_group_tracks(
     title: &str,
     album_artist: &str,
     library_ids: &[EntityId],
+    edition_of: Option<&EntityId>,
 ) -> rusqlite::Result<Vec<TrackRow>> {
-    let lib_where = if library_ids.is_empty() {
+    let mut lib_where = if library_ids.is_empty() {
         String::new()
     } else {
         let ph = library_ids
@@ -2574,6 +2587,17 @@ pub fn list_albums_by_group_tracks(
             .join(", ");
         format!("AND t.library_id IN ({ph})")
     };
+    // D4: only the rows of the opened album's edition (split editions share a title and album artist).
+    let edition_of = if edition_group(conn)?.is_empty() {
+        None
+    } else {
+        edition_of
+    };
+    if edition_of.is_some() {
+        lib_where.push_str(
+            " AND al.edition_key = COALESCE((SELECT e.edition_key FROM albums e WHERE e.id = ?), al.edition_key)",
+        );
+    }
 
     // Driven from `albums` (filtered by the WHERE clause) rather than `tracks`: SQLite has no
     // index usable for `LOWER(al.title) = ...`, so starting the scan from `tracks` — the much
@@ -2600,6 +2624,9 @@ pub fn list_albums_by_group_tracks(
         Value::Text(album_artist.to_owned()),
     ];
     for id in library_ids {
+        params.push(id_to_value(id));
+    }
+    if let Some(id) = edition_of {
         params.push(id_to_value(id));
     }
 
@@ -2791,6 +2818,7 @@ pub fn update_track_metadata(
                 album_title,
                 &effective_artist_name,
                 owner.as_deref(),
+                "",
             )
             .map_err(job_err_to_rusqlite)?;
             let linked: bool = !crate::table_exists(conn, "album_artists")
@@ -2963,8 +2991,9 @@ pub fn get_home_top_rated(
         })?
         .collect::<rusqlite::Result<_>>()?;
 
+    let edition = edition_group(conn)?;
     let albums: Vec<AlbumRow> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT MIN(al.id), al.title, al.album_artist, ar.name AS artist,
                     al.year, al.genre, MAX(alr.rating), MIN(al.release_type),
                     COUNT(DISTINCT t.id), SUM(COALESCE(t.duration,0)), NULL, NULL
@@ -2973,10 +3002,10 @@ pub fn get_home_top_rated(
              LEFT JOIN artists ar ON ar.id = al.artist_id
              LEFT JOIN tracks t ON t.album_id = al.id
              WHERE alr.user_id = ?
-             GROUP BY LOWER(al.title), LOWER(COALESCE(NULLIF(al.album_artist,''),ar.name,''))
+             GROUP BY LOWER(al.title), LOWER(COALESCE(NULLIF(al.album_artist,''),ar.name,'')){edition}
              ORDER BY MAX(alr.rating) DESC, LOWER(al.title) ASC, MIN(al.id) ASC
              LIMIT ?",
-        )?
+        ))?
         .query_map(rusqlite::params![user_id, limit], |row| {
             Ok(AlbumRow {
                 id: row.get(0)?,
@@ -3277,6 +3306,7 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
     let albums: Vec<JsonValue> = if has_query && p.include_albums {
         let prefix = format!("{}%", escape_like_pattern(trimmed));
         let skip = skip_copies(conn)?;
+        let edition = edition_group(conn)?;
         let sql = format!(
             "SELECT MIN(al.id) AS id, al.title, al.album_artist,
                     al.album_artist AS artist,
@@ -3289,7 +3319,7 @@ pub fn search_music(conn: &Connection, p: SearchMusicParams<'_>) -> rusqlite::Re
              JOIN tracks t ON t.album_id = al.id{skip}
              LEFT JOIN album_ratings alr ON alr.album_id = al.id AND alr.user_id = ?1
              WHERE al.title LIKE ?2 ESCAPE '\\' OR al.album_artist LIKE ?2 ESCAPE '\\'
-             GROUP BY al.title, COALESCE(al.album_artist, '')
+             GROUP BY al.title, COALESCE(al.album_artist, ''){edition}
              ORDER BY al.title COLLATE NOCASE {order_dir}
              LIMIT 20"
         );
@@ -3915,7 +3945,8 @@ mod tests {
         .unwrap();
 
         let tracks =
-            list_albums_by_group_tracks(&conn, "user-1", "Greatest Hits", "Weezer", &[]).unwrap();
+            list_albums_by_group_tracks(&conn, "user-1", "Greatest Hits", "Weezer", &[], None)
+                .unwrap();
 
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, coerce_entity_id("track-1"));

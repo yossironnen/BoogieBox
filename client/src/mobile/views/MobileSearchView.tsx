@@ -7,7 +7,7 @@ import { api } from '../../api';
 import ArtImage from '../../components/ArtImage';
 import StarRating from '../../components/StarRating';
 import { hybridMobileContentStyles } from '../../hybridPreview';
-import type { Playlist, SearchResult, Track } from '../../types';
+import type { ArtistLink, Playlist, SearchResult, Track } from '../../types';
 import { phase2 } from '../../uiPhase2';
 import { useMobileTrackActions } from '../components/MobileActionSheets';
 import MobileBottomSheet from '../components/MobileBottomSheet';
@@ -30,9 +30,12 @@ type RatingFilter = 'all' | 'unrated' | 'gte3' | 'gte4';
 export default function MobileSearchView({
   onPlayTrack,
   onAddToQueue,
+  onOpenArtist,
 }: {
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
   onAddToQueue: (track: Track) => void;
+  /** Opens a credited artist from Track Actions. */
+  onOpenArtist?: (artist: ArtistLink) => void;
 }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult>(EMPTY_RESULTS);
@@ -123,7 +126,7 @@ export default function MobileSearchView({
     && results.albums.length === 0
     && (results.top_results?.length ?? 0) === 0;
   const filtersActive = ratingFilter !== 'all' || Boolean(yearFrom || yearTo);
-  const trackActions = useMobileTrackActions<Track>({ playlists, onPlayTrack, onAddToQueue });
+  const trackActions = useMobileTrackActions<Track>({ playlists, onPlayTrack, onAddToQueue, onOpenArtist });
 
   const openTopResult = (item: NonNullable<SearchResult['top_results']>[number]) => {
     const track = results.tracks.find(candidate => candidate.id === item.id);

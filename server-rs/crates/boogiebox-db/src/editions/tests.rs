@@ -1065,3 +1065,165 @@ fn versions_list_each_group_with_labels_plays_and_the_users_pin() {
         ]
     );
 }
+
+#[test]
+fn tagged_editions_split_into_their_own_albums_with_a_copy_of_the_user_data_and_rescans_keep_them()
+{
+    let (conn, lib) = fixture();
+    let songs = [
+        ("/m/a1.flac", "Abbey Road", Some("REL-1987"), None, 1987),
+        ("/m/a2.flac", "Abbey Road", Some("rel-1987"), None, 1987),
+        ("/m/b1.flac", "Abbey Road", Some("rel-2019"), None, 2019),
+        ("/m/m1.flac", "Abbey Road", None, Some("Mono"), 1990),
+        ("/m/u1.flac", "Abbey Road", None, None, 2000),
+        ("/m/l1.flac", "Let It Be", Some("rel-1970"), None, 1970),
+        ("/m/l2.flac", "Let It Be", Some("rel-2021"), None, 2021),
+    ];
+    let scan = |conn: &Connection| {
+        for (path, album, release, version, year) in songs {
+            jobs::upsert_scanned_track(conn, &track(&lib, path, album, release, version, year))
+                .unwrap();
+        }
+    };
+    scan(&conn);
+    let album_of = |path: &str| -> EntityId {
+        conn.query_row(
+            "SELECT album_id FROM tracks WHERE file_path = ?1",
+            [path],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let original = album_of("/m/a1.flac");
+    assert_eq!(album_of("/m/b1.flac"), original, "one row until the split");
+    conn.execute_batch("INSERT INTO users(id, username) VALUES ('u1', 'one');")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO album_ratings(user_id, album_id, rating) VALUES ('u1', ?1, 4.5)",
+        [&original],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO subsonic_stars(user_id, item_type, item_id) VALUES ('u1', 'album', ?1)",
+        [original.to_string()],
+    )
+    .unwrap();
+    let locked = album_of("/m/l1.flac");
+    conn.execute(
+        "UPDATE albums SET metadata_locked = 1 WHERE id = ?1",
+        [&locked],
+    )
+    .unwrap();
+
+    assert_eq!(
+        split_tagged_editions(&conn).unwrap(),
+        2,
+        "Mono and 2019 get rows"
+    );
+    // The first edition keeps the row and the untagged track (E1, E4).
+    assert_eq!(album_of("/m/a2.flac"), original);
+    assert_eq!(album_of("/m/u1.flac"), original);
+    let later = album_of("/m/b1.flac");
+    let mono = album_of("/m/m1.flac");
+    assert!(later != original && mono != original && later != mono);
+    assert_eq!(
+        text(
+            &conn,
+            &format!("SELECT edition_key FROM albums WHERE id = '{original}'")
+        ),
+        Some("mb:rel-1987".into())
+    );
+    assert_eq!(
+        count(
+            &conn,
+            &format!("SELECT year FROM albums WHERE id = '{later}'")
+        ),
+        2019
+    );
+    // Each later edition starts with a copy of the user data.
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM album_ratings WHERE rating = 4.5"
+        ),
+        3
+    );
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM subsonic_stars WHERE item_type = 'album'"
+        ),
+        3
+    );
+    // Locked albums never split (E5).
+    assert_eq!(album_of("/m/l2.flac"), locked);
+
+    // A rescan files each track with its edition, the merge leaves editions apart, and nothing splits again.
+    scan(&conn);
+    assert_eq!(album_of("/m/b1.flac"), later);
+    assert_eq!(album_of("/m/m1.flac"), mono);
+    assert_eq!(album_of("/m/u1.flac"), original);
+    assert_eq!(merge_spelling_variants(&conn).unwrap().albums_merged, 0);
+    assert_eq!(split_tagged_editions(&conn).unwrap(), 0);
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(*) FROM albums WHERE title = 'Abbey Road'"
+        ),
+        3
+    );
+
+    // They are versions of one album, labelled by version tag, else year.
+    refresh_album_editions(&conn).unwrap();
+    let label = |id: &EntityId| {
+        text(
+            &conn,
+            &format!("SELECT edition_label FROM albums WHERE id = '{id}'"),
+        )
+    };
+    assert_eq!(label(&original), Some("1987".into()));
+    assert_eq!(label(&mono), Some("Mono".into()));
+    assert_eq!(label(&later), Some("2019".into()));
+    assert_eq!(
+        count(
+            &conn,
+            "SELECT COUNT(DISTINCT edition_group) FROM albums WHERE title = 'Abbey Road'"
+        ),
+        1
+    );
+
+    // Browse by album artist keeps the editions apart, and an opened edition lists only its own tracks.
+    let grouped = crate::music::list_albums(
+        &conn,
+        crate::music::ListAlbumsParams {
+            user_id: "u1",
+            library_ids: &[],
+            genres: &[],
+            by_album_artist: true,
+            sonic_fingerprint_only: false,
+            after_album_rowid: None,
+            through_album_rowid: None,
+        },
+    )
+    .unwrap();
+    let mut abbey: Vec<i64> = grouped
+        .iter()
+        .filter(|a| a.title == "Abbey Road")
+        .map(|a| a.track_count)
+        .collect();
+    abbey.sort_unstable();
+    assert_eq!(abbey, vec![1, 1, 3]);
+    let album_artist = text(
+        &conn,
+        &format!("SELECT COALESCE(album_artist, '') FROM albums WHERE id = '{later}'"),
+    )
+    .unwrap_or_default();
+    let group = |of: Option<&EntityId>| {
+        crate::music::list_albums_by_group_tracks(&conn, "u1", "Abbey Road", &album_artist, &[], of)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(group(Some(&later)), 1);
+    assert_eq!(group(Some(&original)), 3);
+    assert_eq!(group(None), 5);
+}

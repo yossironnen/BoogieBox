@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Player, { type PlaybackSnapshot, type PlayerEqControls, type PlayerTransportControls } from '../components/Player';
 import type { SleepTimerControls } from '../audio/sleepTimer';
+import type { ArtistLink } from '../types';
 import { api } from '../api';
 import type { MobileBrowseSelection, MobilePlaylistSelection, MobileSharedProps, MobileTabId } from './mobileShell';
 import MobileMiniPlayer from './components/MobileMiniPlayer';
@@ -30,6 +31,15 @@ export default function MobileApp(props: MobileSharedProps) {
   const [eqControls, setEqControls] = useState<PlayerEqControls | null>(null);
   const [transportControls, setTransportControls] = useState<PlayerTransportControls | null>(null);
   const [sleepControls, setSleepControls] = useState<SleepTimerControls | null>(null);
+  // A credited artist opened from Now Playing or a Track Actions sheet shows in Browse.
+  const openArtistLink = useCallback((link: ArtistLink) => {
+    api.artist(link.id)
+      .catch(() => ({ id: link.id, name: link.name, track_count: 0, album_count: 0 }))
+      .then((artist) => {
+        setBrowseSelection({ artist, album: null, tracks: [] });
+        setTab('browse');
+      });
+  }, []);
   const [requestedPlaylistId, setRequestedPlaylistId] = useState<string | null>(null);
   const takeover = usePlayOnContext()?.takeover ?? null;
   const { onPlaybackPosition } = props;
@@ -110,6 +120,7 @@ export default function MobileApp(props: MobileSharedProps) {
         <MobileSearchView
           onPlayTrack={(track, allTracks) => props.onPlayTrack(track, allTracks)}
           onAddToQueue={props.onAddToQueue}
+          onOpenArtist={openArtistLink}
         />
       )}
       {tab === 'playlists' && (
@@ -122,18 +133,12 @@ export default function MobileApp(props: MobileSharedProps) {
           onAddToQueue={props.onAddToQueue}
           queueSource={props.playerState.queueSource}
           onReplaceUpcoming={props.onReplaceUpcoming}
+          onOpenArtist={openArtistLink}
         />
       )}
       {tab === 'now-playing' && (
         <MobileNowPlayingView
-          onOpenArtist={(link) => {
-            api.artist(link.id)
-              .catch(() => ({ id: link.id, name: link.name, track_count: 0, album_count: 0 }))
-              .then((artist) => {
-                setBrowseSelection({ artist, album: null, tracks: [] });
-                setTab('browse');
-              });
-          }}
+          onOpenArtist={openArtistLink}
           onOpenAlbum={(albumId) => {
             api.album(albumId)
               .then((album) => {

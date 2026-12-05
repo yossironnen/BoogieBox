@@ -934,6 +934,10 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-12-smart-original-year",
             apply: smart_playlists::ensure_original_year_trigger,
         },
+        Migration {
+            id: "2026-12-13-album-edition-key",
+            apply: editions::ensure_album_edition_key_schema,
+        },
     ]
 }
 

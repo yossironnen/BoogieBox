@@ -22,6 +22,43 @@ const chip: React.CSSProperties = {
   border: '1px solid var(--border)', background: 'var(--bg)', color: 'var(--text)',
 };
 
+const note: React.CSSProperties = {
+  display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12.5, color: 'var(--text-muted)',
+};
+
+function TagIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ color: 'var(--accent)', opacity: 0.85, flexShrink: 0 }}>
+      <path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" />
+      <circle cx="7.5" cy="7.5" r="1.5" />
+    </svg>
+  );
+}
+
+function LockIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="11" width="16" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+    </svg>
+  );
+}
+
+/** "{n} of {total} tracks have a release id · {m} have a version tag" (approved 2026-12-05). */
+function coverageLine(report: Pick<EditionsPreview, 'tracksTotal' | 'tracksWithReleaseId' | 'tracksWithVersion'>): string {
+  const n = (value: number) => value.toLocaleString();
+  return `${n(report.tracksWithReleaseId)} of ${n(report.tracksTotal)} tracks have a release id · `
+    + `${n(report.tracksWithVersion)} have a version tag`;
+}
+
+function untaggedNote(count: number): string {
+  return count === 1
+    ? '1 untagged track stays with the first edition'
+    : `${count.toLocaleString()} untagged tracks stay with the first edition`;
+}
+
 function Arrow() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
@@ -92,13 +129,22 @@ export default function AlbumEditionsReport() {
         </button>
       </div>
       {error && <div role="alert" style={{ color: '#f87171', fontSize: 13.5 }}>{error}</div>}
+      {report && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13.5, color: 'var(--text-muted)' }} data-testid="editions-coverage">
+          <TagIcon />{coverageLine(report)}
+        </div>
+      )}
       {empty && <div role="status" style={{ fontSize: 14, color: 'var(--text-muted)' }}>No albums would change.</div>}
       {report && report.splits.length > 0 && (
         <div>
           <div style={heading}>Albums the next scan would split</div>
           {report.splits.map((split) => (
             <div key={String(split.albumId)} style={row}>
-              <span>{split.title} — {split.albumArtist}</span>
+              <span style={{ display: 'grid', gap: 3, minWidth: 0 }}>
+                <span>{split.title} — {split.albumArtist}</span>
+                {split.locked && <span style={note}><LockIcon />Locked, won't split</span>}
+                {split.untaggedTracks > 0 && <span style={note}>{untaggedNote(split.untaggedTracks)}</span>}
+              </span>
               <Arrow />
               <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {split.editions.map((edition) => (

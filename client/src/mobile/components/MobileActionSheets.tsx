@@ -6,11 +6,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import ArtImage from '../../components/ArtImage';
 import { hybridMobileContentStyles } from '../../hybridPreview';
-import type { Playlist, PlaylistTrack, Track } from '../../types';
+import type { ArtistLink, Playlist, PlaylistTrack, Track } from '../../types';
 import type { EntityId } from '../../entityId';
 import MobileBottomSheet from './MobileBottomSheet';
 import { useFavourites } from '../../favourites';
 import { isLibraryTrackId } from '../../radioStations';
+import { ArtistChooser } from '../../credits/ArtistChooser';
 
 type TrackLike = Track | PlaylistTrack;
 
@@ -223,6 +224,7 @@ export function MobileTrackActionsSheet({
   onPlayNow,
   onAddToQueue,
   onAddToPlaylist,
+  onGoToArtist,
 }: {
   open: boolean;
   track: TrackLike | null;
@@ -230,6 +232,8 @@ export function MobileTrackActionsSheet({
   onPlayNow: () => void;
   onAddToQueue: () => void;
   onAddToPlaylist: () => void;
+  /** Opens the credited artist, or the chooser when there are several; no entry without it or without links. */
+  onGoToArtist?: () => void;
 }) {
   const favourites = useFavourites();
   const trackId = track ? String(track.id) : '';
@@ -266,6 +270,12 @@ export function MobileTrackActionsSheet({
             <span style={styles.actionMeta}>{isFavourite ? 'Take it out of Favourites' : 'Find it again under Favourites'}</span>
           </button>
         ) : null}
+        {onGoToArtist && track?.artists?.length ? (
+          <button type="button" aria-label="Go To Artist" style={styles.actionButton} onClick={onGoToArtist}>
+            <span style={styles.actionTitle}>Go To Artist</span>
+            <span style={styles.actionMeta}>{track.artists.map((artist) => artist.name).join(', ')}</span>
+          </button>
+        ) : null}
       </div>
     </MobileSheet>
   );
@@ -276,12 +286,16 @@ export function useMobileTrackActions<TTrack extends TrackLike>({
   playlists,
   onPlayTrack,
   onAddToQueue,
+  onOpenArtist,
 }: {
   playlists: Playlist[];
   onPlayTrack: (track: TTrack, allTracks?: TTrack[]) => void;
   onAddToQueue: (track: TTrack) => void;
+  /** Adds "Go To Artist" for tracks that carry artist links. */
+  onOpenArtist?: (artist: ArtistLink) => void;
 }) {
   const [activeTrack, setActiveTrack] = useState<TTrack | null>(null);
+  const [chooserArtists, setChooserArtists] = useState<ArtistLink[] | null>(null);
   const [activeQueue, setActiveQueue] = useState<TTrack[] | undefined>(undefined);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -345,10 +359,18 @@ export function useMobileTrackActions<TTrack extends TrackLike>({
     openForTrack,
     closeAll,
     actionsSheet: (
+      <>
       <MobileTrackActionsSheet
         open={actionsOpen}
         track={activeTrack}
         onClose={closeAll}
+        onGoToArtist={onOpenArtist ? () => {
+          const artists = activeTrack?.artists ?? [];
+          if (!artists.length) return;
+          closeAll();
+          if (artists.length === 1) onOpenArtist(artists[0]);
+          else setChooserArtists(artists);
+        } : undefined}
         onPlayNow={() => {
           if (!activeTrack) return;
           closeAll();
@@ -364,6 +386,15 @@ export function useMobileTrackActions<TTrack extends TrackLike>({
           setPickerOpen(true);
         }}
       />
+      {chooserArtists && onOpenArtist ? (
+        <ArtistChooser
+          variant="sheet"
+          artists={chooserArtists}
+          onChoose={onOpenArtist}
+          onClose={() => setChooserArtists(null)}
+        />
+      ) : null}
+      </>
     ),
     pickerSheet: (
       <MobilePlaylistPickerSheet

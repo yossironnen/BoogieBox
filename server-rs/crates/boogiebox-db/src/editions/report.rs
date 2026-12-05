@@ -248,15 +248,22 @@ struct AlbumRow {
     release_group: Option<String>,
     year: Option<i64>,
     track_count: i64,
+    /// The edition a split row holds (D4), `''` otherwise.
+    edition: String,
 }
 
 fn load_albums(conn: &Connection) -> rusqlite::Result<Vec<AlbumRow>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT al.id, al.title, COALESCE(al.album_artist, ''), COALESCE(al.metadata_locked, 0),
-                al.musicbrainz_release_group_id, MIN(t.year), COUNT(t.id)
-         FROM albums al JOIN tracks t ON t.album_id = al.id
-         GROUP BY al.id",
-    )?;
+                    al.musicbrainz_release_group_id, MIN(t.year), COUNT(t.id), {edition}
+             FROM albums al JOIN tracks t ON t.album_id = al.id
+             GROUP BY al.id",
+        edition = if crate::column_exists(conn, "albums", "edition_key")? {
+            "al.edition_key"
+        } else {
+            "''"
+        }
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok(AlbumRow {
             id: row.get(0)?,
@@ -266,6 +273,7 @@ fn load_albums(conn: &Connection) -> rusqlite::Result<Vec<AlbumRow>> {
             release_group: row.get(4)?,
             year: row.get(5)?,
             track_count: row.get(6)?,
+            edition: row.get(7)?,
         })
     })?;
     rows.collect()
@@ -286,10 +294,14 @@ impl Units {
     fn build(albums: &[AlbumRow]) -> Units {
         let mut by_key: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, album) in albums.iter().enumerate() {
-            by_key
-                .entry(match_key(&album.album_artist, &album.title))
-                .or_default()
-                .push(i);
+            // Split editions (D4) never merge with each other.
+            let key = match_key(&album.album_artist, &album.title);
+            let key = if album.edition.is_empty() {
+                key
+            } else {
+                format!("{key}#{}", album.edition)
+            };
+            by_key.entry(key).or_default().push(i);
         }
         let mut units = Units {
             unit_of: HashMap::new(),

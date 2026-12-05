@@ -29,7 +29,7 @@ export type FixtureAlbum = {
   /** `folder` writes folder.jpg beside the tracks; `embedded` puts the cover inside each file. */
   art: 'folder' | 'embedded'
   /** MusicBrainz ids written into every track (the mock providers know them). */
-  musicbrainz?: { artist: string; releaseGroup?: string }
+  musicbrainz?: { artist?: string; releaseGroup?: string; release?: string }
   /** Folder name when it differs from the album title (a second folder of one album). */
   folder?: string
   /** Album editions fixture (Lumen Drift): checked by `editions.spec.ts`, left out of the per-album specs. */
@@ -165,6 +165,39 @@ export const ALBUMS: FixtureAlbum[] = [
     editions: true,
     tracks: [{ title: 'Ferry Hymn', frequency: 730, artist: 'Lumen Drift feat. Halcyon Vale' }],
   },
+  // D4: one album title holding two MusicBrainz releases; the scan splits it into one album per release.
+  {
+    artist: 'Coral Ledger',
+    album: 'Harbor Glass',
+    year: 2016,
+    genre: 'Folk',
+    format: 'mp3',
+    coverColor: '0x8f3f6a',
+    art: 'folder',
+    editions: true,
+    musicbrainz: { release: '0d4e0001-0000-4000-8000-000000002016' },
+    tracks: [
+      { title: 'Lamp Tide', frequency: 760 },
+      { title: 'Rope Lantern', frequency: 790 },
+    ],
+  },
+  {
+    artist: 'Coral Ledger',
+    album: 'Harbor Glass',
+    folder: 'Harbor Glass 2019',
+    year: 2019,
+    genre: 'Folk',
+    format: 'mp3',
+    coverColor: '0x8f3f6a',
+    art: 'folder',
+    editions: true,
+    musicbrainz: { release: '0d4e0002-0000-4000-8000-000000002019' },
+    tracks: [
+      { title: 'Lamp Tide', frequency: 760 },
+      { title: 'Rope Lantern', frequency: 790 },
+      { title: 'Quay Bell', frequency: 820 },
+    ],
+  },
 ]
 
 /** Albums the library holds after a scan. */
@@ -189,6 +222,18 @@ export const EDITIONS = {
   featTrack: 'Ferry Hymn',
 }
 
+/** The album the scan splits by MusicBrainz release (D4). */
+export const SPLIT = {
+  artist: 'Coral Ledger',
+  album: 'Harbor Glass',
+  first: { year: 2016, tracks: ['Lamp Tide', 'Rope Lantern'] },
+  later: { year: 2019, tracks: ['Lamp Tide', 'Rope Lantern', 'Quay Bell'] },
+}
+
+/** Tracks tagged with a MusicBrainz release id. */
+export const RELEASE_TAGGED = ALBUMS.filter((album) => album.musicbrainz?.release)
+  .reduce((sum, album) => sum + album.tracks.length, 0)
+
 export const ARTISTS = [...new Set(ALBUMS.map((album) => album.artist))]
 export const TRACK_COUNT = ALBUMS.reduce((sum, album) => sum + album.tracks.length, 0)
 
@@ -203,12 +248,10 @@ function musicbrainzTags(album: FixtureAlbum): string[] {
   const ids = album.musicbrainz
   if (!ids) return []
   const names = album.format === 'flac'
-    ? { artist: 'MUSICBRAINZ_ARTISTID', releaseGroup: 'MUSICBRAINZ_RELEASEGROUPID' }
-    : { artist: 'MusicBrainz Artist Id', releaseGroup: 'MusicBrainz Release Group Id' }
-  return [
-    '-metadata', `${names.artist}=${ids.artist}`,
-    ...(ids.releaseGroup ? ['-metadata', `${names.releaseGroup}=${ids.releaseGroup}`] : []),
-  ]
+    ? { artist: 'MUSICBRAINZ_ARTISTID', releaseGroup: 'MUSICBRAINZ_RELEASEGROUPID', release: 'MUSICBRAINZ_ALBUMID' }
+    : { artist: 'MusicBrainz Artist Id', releaseGroup: 'MusicBrainz Release Group Id', release: 'MusicBrainz Album Id' }
+  return (['artist', 'releaseGroup', 'release'] as const)
+    .flatMap((key) => (ids[key] ? ['-metadata', `${names[key]}=${ids[key]}`] : []))
 }
 
 function safeName(value: string): string {
@@ -216,7 +259,7 @@ function safeName(value: string): string {
 }
 
 function manifestHash(): string {
-  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 5 })).digest('hex')
+  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 6 })).digest('hex')
 }
 
 function generate(ffmpeg: string, outDir: string): void {

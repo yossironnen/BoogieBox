@@ -35,6 +35,25 @@ describe('AlbumEditionsReport', () => {
     expect(screen.getByText('Edition groups')).toBeInTheDocument();
     expect(screen.getByText('1984 · 11 tracks')).toBeInTheDocument();
     expect(screen.getByText('2010 Deluxe · 28 tracks')).toBeInTheDocument();
+    expect(screen.getByTestId('editions-coverage')).toHaveTextContent('20 of 30 tracks have a release id · 1 have a version tag');
+    expect(screen.queryByText("Locked, won't split")).toBeNull();
+  });
+
+  it('says when a split album is locked and how many untagged tracks stay', async () => {
+    const split = (albumId: string, locked: boolean, untaggedTracks: number) => ({
+      albumId, title: `Album ${albumId}`, albumArtist: 'A', locked, untaggedTracks,
+      editions: [{ key: 'mb:a', label: '1987', trackCount: 3, year: 1987 }, { key: 'mb:b', label: '2019', trackCount: 2, year: 2019 }],
+    });
+    apiMock.editionsPreview.mockResolvedValue({
+      tracksTotal: 12500, tracksWithReleaseId: 1205, tracksWithVersion: 0, merges: [], copies: [], groups: [],
+      splits: [split('1', true, 2), split('2', false, 1)],
+    });
+    render(<AlbumEditionsReport />);
+    fireEvent.click(screen.getByRole('button', { name: 'Check editions' }));
+    expect(await screen.findByText("Locked, won't split")).toBeInTheDocument();
+    expect(screen.getByText('2 untagged tracks stay with the first edition')).toBeInTheDocument();
+    expect(screen.getByText('1 untagged track stays with the first edition')).toBeInTheDocument();
+    expect(screen.getByTestId('editions-coverage')).toHaveTextContent(`${(1205).toLocaleString()} of ${(12500).toLocaleString()} tracks`);
   });
 
   it('lists the albums that would merge, locked rows and duplicate copies', async () => {

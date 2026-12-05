@@ -278,6 +278,10 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         boogiebox_db::jobs::prune_missing_tracks(&conn, &claimed.library_id, &seen_paths, &guard)?;
     record_prune_outcome(&conn, &claimed.library_id, &mut counters, &outcome)?;
     boogiebox_db::jobs::prune_orphaned_music_entities(&conn)?;
+    let split = boogiebox_db::editions::split_tagged_editions(&conn)?;
+    if split > 0 {
+        tracing::info!("Split {split} album edition(s) out by release id or version tag");
+    }
     boogiebox_db::editions::refresh_album_editions(&conn)?;
     boogiebox_db::jobs::enqueue_default_music_post_scan_jobs(&conn, &claimed.library_id)?;
     let error_log = (!counters.messages.is_empty()).then(|| counters.messages.join("\n"));

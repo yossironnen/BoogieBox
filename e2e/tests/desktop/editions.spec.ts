@@ -5,7 +5,7 @@
  */
 
 import type { Page } from '@playwright/test'
-import { EDITIONS } from '../../support/library.ts'
+import { EDITIONS, RELEASE_TAGGED, SPLIT, TRACK_COUNT } from '../../support/library.ts'
 import { dock, expect, expectAudioPlaying, goTo, main, openAlbum, openApp, openArtist, openSettingsTab, test, trackRow, uniqueName } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -58,7 +58,8 @@ test('versions: one card with a badge, Show all, album page label, year line, ot
       await browseTab(page, 'Albums')
       await expect(main(page).getByText(EDITIONS.album, { exact: true })).toBeVisible()
       await expect(main(page).getByText(EDITIONS.deluxe, { exact: true })).toHaveCount(0)
-      await expect(main(page).getByTestId(/versions-(badge|chip)/)).toHaveText(['2 versions'])
+      // Salt Meridian and the split Harbor Glass each hold two versions.
+      await expect(main(page).getByTestId(/versions-(badge|chip)/)).toHaveText(['2 versions', '2 versions'])
     })
 
     await test.step('Refine › Versions › Show all lists both, with a chip', async () => {
@@ -94,6 +95,26 @@ test('versions: one card with a badge, Show all, album page label, year line, ot
   } finally {
     await unpinAll(page)
   }
+})
+
+test('an album holding two MusicBrainz releases splits into one album per release, shown as versions', async ({ page }) => {
+  await browseTab(page, 'Albums')
+  await expect(main(page).getByText(SPLIT.album, { exact: true })).toHaveCount(1)
+  await main(page).getByText(SPLIT.album, { exact: true }).click()
+  await expect(breadcrumb(page, SPLIT.album)).toBeVisible()
+  await expect(trackRow(page, 'Lamp Tide')).toBeVisible()
+  const showsLater = (await trackRow(page, 'Quay Bell').count()) > 0
+  const [shown, other] = showsLater ? [SPLIT.later, SPLIT.first] : [SPLIT.first, SPLIT.later]
+  const expectTracks = async (edition: typeof SPLIT.first) => {
+    for (const title of edition.tracks) await expect(trackRow(page, title)).toHaveCount(1)
+    if (edition === SPLIT.first) await expect(trackRow(page, 'Quay Bell')).toHaveCount(0)
+  }
+  await expectTracks(shown)
+  const others = main(page).getByTestId('other-versions')
+  await expect(others.getByRole('button')).toHaveCount(2)
+  await others.locator('button:not([aria-current])').click()
+  await expect(main(page).getByText(String(other.year)).first()).toBeVisible()
+  await expectTracks(other)
 })
 
 test('original year: the artist page sorts and the smart rule matches the reissue by its original year', async ({ page }) => {
@@ -183,8 +204,10 @@ test('Settings › Libraries: Check editions reports copies and groups; Artist c
   await expect(report).toContainText('Preferred')
   await expect(report.getByText('Edition groups', { exact: true })).toBeVisible()
   await expect(report).toContainText('Deluxe Edition · 3 tracks')
-  // The scan already merged the "Vol. 2" spelling, so nothing is left to merge.
+  // The scan already merged the "Vol. 2" spelling and split Harbor Glass, so nothing is left to do.
   await expect(report.getByText('Albums the next scan would merge', { exact: true })).toHaveCount(0)
+  await expect(report.getByTestId('editions-coverage'))
+    .toHaveText(`${RELEASE_TAGGED} of ${TRACK_COUNT} tracks have a release id · 0 have a version tag`)
 
   await expect(main(page).getByText('Artist credits', { exact: true }).first()).toBeVisible()
   await main(page).getByLabel('Try an artist name').fill('Nova Pier feat. Gale Rook')

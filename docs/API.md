@@ -153,6 +153,14 @@ tagged text.
 Album rows (grid, artist page, album detail) carry `edition_label` and `original_year`; artist releases sort by
 original year.
 
+Edition split (D4): a scan splits an unlocked album whose tracks carry two or more editions (MusicBrainz release
+id, else a version tag) into one album per edition. The earliest edition keeps the album id and the untagged
+tracks; each later edition gets a new album with a copy of the ratings, stars, saved EQ, styles and album artists.
+The editions are versions of one album (`edition_label` = version tag, else year). `GET /api/admin/editions/preview`
+lists what the next scan would split. Lists that fold albums by title and album artist (`group_by=album_artist`,
+latest, search, home top rated) keep split editions apart; `GET /api/albums/by-group/tracks` takes an optional
+`album_id` to list only that album's edition.
+
 Duplicate copies (decision E15): when an album holds a track in more than one file (same disc, number,
 title, length within 2 s), album track lists return only the preferred copy (lossless, then bit depth, sample
 rate, bitrate), which carries `copies: [{ id, format, folder }]` for the files it stands for; album play,

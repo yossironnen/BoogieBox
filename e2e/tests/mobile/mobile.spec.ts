@@ -280,6 +280,21 @@ test('album versions and copies: badge on the artist page, label, Other versions
   }
 })
 
+test('Track Actions › Go To Artist on a search result offers each credited artist', async ({ page }) => {
+  await tabs(page).getByRole('button', { name: 'Search', exact: true }).click()
+  await page.getByRole('searchbox', { name: 'Search your music library' })
+    .or(page.getByRole('textbox', { name: 'Search your music library' }))
+    .fill(EDITIONS.featTrack)
+  await page.getByRole('button', { name: `More actions for ${EDITIONS.featTrack}` }).first().click()
+  const goTo = page.getByRole('button', { name: 'Go To Artist' })
+  await expect(goTo).toContainText(EDITIONS.featured)
+  await goTo.click()
+  const chooser = page.getByRole('menu', { name: 'Go to artist' })
+  await expect(chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.artist) })).toBeVisible()
+  await chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.featured) }).click()
+  await expect(page.getByRole('heading', { name: EDITIONS.featured })).toBeVisible()
+})
+
 test('Now Playing artist line offers each credited artist', async ({ page }) => {
   await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
   await page.getByLabel('Artists').getByRole('button', { name: new RegExp(`^${EDITIONS.artist}`) }).click()

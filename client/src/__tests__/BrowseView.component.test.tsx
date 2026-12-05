@@ -573,7 +573,7 @@ describe('BrowseView component flows', () => {
       />
     );
 
-    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One'));
+    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One', undefined, expect.anything()));
 
     fireEvent.click(screen.getByRole('button', { name: 'Browse' }));
 
@@ -599,7 +599,7 @@ describe('BrowseView component flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Albums' }));
     await waitFor(() => expect(apiMock.albums).toHaveBeenCalled());
     fireEvent.click(screen.getByTitle('Album One'));
-    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One'));
+    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One', undefined, expect.anything()));
 
     await waitFor(() => {
       const detailCover = screen.getAllByAltText('Album One').find((node) =>
@@ -634,7 +634,7 @@ describe('BrowseView component flows', () => {
     });
 
     fireEvent.click(screen.getByTitle('Album One'));
-    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One'));
+    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One', undefined, expect.anything()));
 
     fireEvent.click(screen.getByRole('button', { name: 'Browse' }));
 
@@ -662,7 +662,7 @@ describe('BrowseView component flows', () => {
     expect(screen.getByText('4.5')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle('Album One'));
-    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One'));
+    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Album One', 'Artist One', undefined, expect.anything()));
 
     fireEvent.keyDown(screen.getByRole('slider', { name: 'Album One album rating' }), { key: 'End' });
     await waitFor(() => expect(apiMock.setAlbumRating).toHaveBeenCalledWith('10', 5));
@@ -1133,7 +1133,7 @@ describe('BrowseView component flows', () => {
     });
 
     fireEvent.click(screen.getByText('Top Rated'));
-    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Top Rated', 'Artist One'));
+    await waitFor(() => expect(apiMock.albumTracksByGroup).toHaveBeenCalledWith('Top Rated', 'Artist One', undefined, expect.anything()));
     // Album detail's track list has no rating filter/sort of its own — it
     // always shows every track in album order.
     await waitFor(() => {

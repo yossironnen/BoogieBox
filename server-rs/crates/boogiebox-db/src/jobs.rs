@@ -5,7 +5,7 @@ use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
 use uuid::{NoContext, Timestamp, Uuid};
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     Uuid::new_v7(Timestamp::now(NoContext)).to_string()
 }
 
@@ -775,6 +775,11 @@ pub fn upsert_scanned_track_with(
         .iter()
         .find(|c| c.credit.role == CreditRole::Main)
         .map(|c| c.credit.name.clone());
+    // Which edition of the album this file is (D4): release id, else version tag.
+    let edition = crate::editions::edition_key(
+        input.musicbrainz.release.as_deref(),
+        input.edition.version.as_deref(),
+    );
     // A rescan re-derives artist/album purely from the file's raw tags, which
     // would silently undo a locked (user-edited) album/artist the moment its
     // title stops matching those tags: the track gets moved to a fresh
@@ -841,6 +846,7 @@ pub fn upsert_scanned_track_with(
                         &input.album,
                         &input.album_artist,
                         album_owner.as_deref(),
+                        &edition,
                     )?,
                     false,
                 )
@@ -853,6 +859,7 @@ pub fn upsert_scanned_track_with(
                 &input.album,
                 &input.album_artist,
                 album_owner.as_deref(),
+                &edition,
             )?;
             (EntityId::Str(new_id()), main_artist, album_id, false)
         }
@@ -1725,32 +1732,30 @@ pub(crate) fn upsert_album_owned(
     title: &str,
     album_artist: &str,
     owner: Option<&str>,
+    edition: &str,
 ) -> Result<EntityId, JobError> {
     let title = defaulted(Some(title), "Unknown Album");
     let album_artist = defaulted(Some(album_artist), "Unknown Artist");
-    if let Some(existing) = conn
-        .query_row(
-            "SELECT id FROM albums
-             WHERE LOWER(TRIM(title))=LOWER(TRIM(?1))
-               AND LOWER(TRIM(album_artist))=LOWER(TRIM(?2))
-             LIMIT 1",
-            params![title, album_artist],
-            |row| row.get(0),
-        )
-        .optional()?
-    {
+    // Exact spelling first; among split editions (D4), the row holding this track's edition, else the first.
+    let exact = album_rows(
+        conn,
+        "SELECT id, {EDITION} FROM albums
+         WHERE LOWER(TRIM(title))=LOWER(TRIM(?1))
+           AND LOWER(TRIM(album_artist))=LOWER(TRIM(?2))
+         ORDER BY id",
+        params![title, album_artist],
+    )?;
+    if let Some(existing) = crate::editions::pick_edition_row(&exact, edition) {
         return Ok(existing);
     }
     let key = crate::editions::match_key(&album_artist, &title);
-    if let Some(existing) = conn
-        .query_row(
-            "SELECT id FROM albums WHERE match_key = ?1 AND COALESCE(metadata_locked, 0) = 0
-             ORDER BY id LIMIT 1",
-            [&key],
-            |row| row.get(0),
-        )
-        .optional()?
-    {
+    let spelled = album_rows(
+        conn,
+        "SELECT id, {EDITION} FROM albums WHERE match_key = ?1 AND COALESCE(metadata_locked, 0) = 0
+         ORDER BY id",
+        params![key],
+    )?;
+    if let Some(existing) = crate::editions::pick_edition_row(&spelled, edition) {
         return Ok(existing);
     }
     // The album is owned by the artist named in its own album_artist tag, not
@@ -1769,6 +1774,27 @@ pub(crate) fn upsert_album_owned(
         params![album_id, title, album_artist, owning_artist_id, key],
     )?;
     Ok(album_id)
+}
+
+/// Album rows `(id, edition_key)` a query finds; `{EDITION}` reads `''` on a database without D4's column.
+fn album_rows(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params + Clone,
+) -> Result<Vec<(EntityId, String)>, JobError> {
+    let read = |edition: &str| -> rusqlite::Result<Vec<(EntityId, String)>> {
+        conn.prepare_cached(&sql.replace("{EDITION}", edition))?
+            .query_map(params.clone(), |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    };
+    match read("edition_key") {
+        Err(rusqlite::Error::SqliteFailure(_, Some(message)))
+            if message.contains("no such column") =>
+        {
+            Ok(read("''")?)
+        }
+        other => Ok(other?),
+    }
 }
 
 fn refresh_track_fts(

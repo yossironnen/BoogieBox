@@ -4,7 +4,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
-import type { ClientEntityId, Playlist, PlaylistSnapshot, PlaylistTrack, QueueSource, Track } from '../../types';
+import type { ArtistLink, ClientEntityId, Playlist, PlaylistSnapshot, PlaylistTrack, QueueSource, Track } from '../../types';
 import type { EntityId } from '../../entityId';
 import type { MobilePlaylistSelection } from '../mobileShell';
 import ArtImage from '../../components/ArtImage';
@@ -272,6 +272,7 @@ export default function MobilePlaylistsView({
   onAddToQueue,
   queueSource = null,
   onReplaceUpcoming,
+  onOpenArtist,
 }: {
   initialPlaylistId: EntityId | null;
   selection: MobilePlaylistSelection;
@@ -283,6 +284,8 @@ export default function MobilePlaylistsView({
   queueSource?: QueueSource | null;
   /** Replaces what comes next in the queue. */
   onReplaceUpcoming?: (playlistId: ClientEntityId, tracks: Track[]) => void;
+  /** Opens a credited artist from Track Actions. */
+  onOpenArtist?: (artist: ArtistLink) => void;
 }) {
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('playlists');
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -560,6 +563,7 @@ export default function MobilePlaylistsView({
     playlists,
     onPlayTrack,
     onAddToQueue,
+    onOpenArtist,
   });
 
   const openCreateEditor = useCallback(() => {

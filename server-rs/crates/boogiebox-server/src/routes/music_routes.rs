@@ -235,6 +235,8 @@ struct AlbumByGroupQuery {
     album_artist: Option<String>,
     library_id: Option<String>,
     library_ids: Option<String>,
+    /// The opened album: only rows of its edition (D4 splits share a title and album artist).
+    album_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1355,6 +1357,11 @@ async fn albums_by_group_tracks_handler(
     };
     let album_artist = q.album_artist.as_deref().unwrap_or("").to_owned();
     let library_ids = parse_library_ids(q.library_ids.as_deref(), q.library_id.as_deref());
+    let edition_of = q
+        .album_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(coerce_entity_id);
     let user_id = user.id;
     match tokio::task::spawn_blocking(move || {
         list_albums_by_group_tracks(
@@ -1363,6 +1370,7 @@ async fn albums_by_group_tracks_handler(
             &title,
             &album_artist,
             &library_ids,
+            edition_of.as_ref(),
         )
     })
     .await

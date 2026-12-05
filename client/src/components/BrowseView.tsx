@@ -441,8 +441,9 @@ export function mergeAlbumChanges(
   groupBy: 'artist' | 'album_artist',
 ): Album[] {
   if (!changes.length) return current;
+  // Editions of one album split by release (D4) share a title and album artist; their labels tell them apart.
   const keyFor = (album: Album) => groupBy === 'album_artist'
-    ? `${album.title}\u0000${album.album_artist ?? ''}`
+    ? `${album.title}\u0000${album.album_artist ?? ''}\u0000${album.edition_label ?? ''}`
     : String(album.id);
   const next = [...current];
   const indexes = new Map(next.map((album, index) => [keyFor(album), index]));
@@ -3043,9 +3044,7 @@ export default function BrowseView({
   // Helper: fetch tracks for an album, merging across split rows when in album_artist mode
   const fetchAlbumTracks = useCallback(async (album: Album, mode: 'artist' | 'album_artist') => {
     if (mode === 'album_artist') {
-      return activeLibraryIds
-        ? api.albumTracksByGroup(album.title, album.album_artist, activeLibraryIds)
-        : api.albumTracksByGroup(album.title, album.album_artist);
+      return api.albumTracksByGroup(album.title, album.album_artist, activeLibraryIds ?? undefined, album.id);
     }
     return activeLibraryIds ? api.albumTracks(album.id, activeLibraryIds) : api.albumTracks(album.id);
   }, [activeLibraryIds]);

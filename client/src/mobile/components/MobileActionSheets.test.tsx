@@ -3,10 +3,10 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../api';
-import type { Playlist } from '../../types';
+import type { ArtistLink, Playlist } from '../../types';
 import { MobilePlaylistEditorSheet, useMobileTrackActions } from './MobileActionSheets';
 import { favouritesStore } from '../../favourites';
 vi.mock('../../api', () => ({
@@ -33,11 +33,12 @@ const playlists: Playlist[] = [
   },
 ];
 
-function Harness() {
+function Harness({ artists, onOpenArtist }: { artists?: ArtistLink[]; onOpenArtist?: (artist: ArtistLink) => void } = {}) {
   const actions = useMobileTrackActions({
     playlists,
     onPlayTrack: vi.fn(),
     onAddToQueue: vi.fn(),
+    onOpenArtist,
   });
 
   return (
@@ -66,6 +67,7 @@ function Harness() {
           comment: null,
           bpm: null,
           scanned_at: '2026-01-01',
+          artists,
         })}
       >
         Open
@@ -135,5 +137,34 @@ describe('MobileActionSheets', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Remove From Favourites' }));
     await waitFor(() => expect(api.favourites.remove).toHaveBeenCalledWith('track', '22'));
+  });
+
+  it('Go To Artist opens a single credited artist, or the chooser when there are several', async () => {
+    const onOpenArtist = vi.fn();
+    const main: ArtistLink = { id: 'm', name: 'Main Act', role: 'main' };
+    const guest: ArtistLink = { id: 'g', name: 'Guest', role: 'featured' };
+    const { unmount } = render(<Harness artists={[main]} onOpenArtist={onOpenArtist} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Go To Artist' }));
+    expect(onOpenArtist).toHaveBeenCalledWith(main);
+    unmount();
+
+    onOpenArtist.mockClear();
+    render(<Harness artists={[main, guest]} onOpenArtist={onOpenArtist} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    const entry = await screen.findByRole('button', { name: 'Go To Artist' });
+    expect(entry).toHaveTextContent('Main Act, Guest');
+    fireEvent.click(entry);
+    const chooser = await screen.findByRole('menu', { name: 'Go to artist' });
+    fireEvent.click(within(chooser).getByRole('menuitem', { name: /Guest/ }));
+    expect(onOpenArtist).toHaveBeenCalledWith(guest);
+    await waitFor(() => expect(screen.queryByRole('menu', { name: 'Go to artist' })).not.toBeInTheDocument());
+  });
+
+  it('has no Go To Artist entry without credited artists or a handler', async () => {
+    render(<Harness onOpenArtist={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    await screen.findByRole('button', { name: 'Add To Queue' });
+    expect(screen.queryByRole('button', { name: 'Go To Artist' })).toBeNull();
   });
 });

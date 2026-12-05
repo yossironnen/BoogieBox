@@ -134,19 +134,25 @@ pub fn merge_spelling_variants(conn: &Connection) -> rusqlite::Result<MergeOutco
         return Ok(MergeOutcome::default());
     }
     sync_match_keys(conn)?;
-    let mut groups: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
-    let mut stmt = conn.prepare(
-        "SELECT al.match_key, al.id, (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id)
+    // Editions a scan split apart (D4) stay apart: only rows holding the same edition merge.
+    let edition = if crate::column_exists(conn, "albums", "edition_key")? {
+        "al.edition_key"
+    } else {
+        "''"
+    };
+    let mut groups: BTreeMap<(String, String), Vec<Candidate>> = BTreeMap::new();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT al.match_key, al.id, (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id), {edition}
          FROM albums al
          WHERE COALESCE(al.metadata_locked, 0) = 0
            AND al.match_key IN (
              SELECT match_key FROM albums
              WHERE COALESCE(metadata_locked, 0) = 0 AND match_key IS NOT NULL
-             GROUP BY match_key HAVING COUNT(*) > 1)",
-    )?;
+             GROUP BY match_key HAVING COUNT(*) > 1)"
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
-            row.get::<_, String>(0)?,
+            (row.get::<_, String>(0)?, row.get::<_, String>(3)?),
             Candidate {
                 id: row.get(1)?,
                 track_count: row.get(2)?,
@@ -160,7 +166,10 @@ pub fn merge_spelling_variants(conn: &Connection) -> rusqlite::Result<MergeOutco
     drop(stmt);
 
     let mut outcome = MergeOutcome::default();
-    for (key, rows) in groups {
+    for ((key, _), rows) in groups {
+        if rows.len() < 2 {
+            continue;
+        }
         let Some(at) = pick_survivor(&rows, |c| c.track_count, |c| id_text(&c.id)) else {
             continue;
         };
@@ -341,26 +350,43 @@ pub fn refresh_album_editions(conn: &Connection) -> rusqlite::Result<usize> {
         year: Option<i64>,
         stored: (Option<String>, Option<String>, Option<i64>),
     }
+    // A split edition (D4) shares its title with the others: its label is its version tag, else its year.
+    let split = if crate::column_exists(conn, "albums", "edition_key")? {
+        "al.edition_key <> '' AND EXISTS (SELECT 1 FROM albums s WHERE s.id <> al.id
+           AND s.edition_key <> '' AND s.match_key = al.match_key)"
+    } else {
+        "0"
+    };
     let rows: Vec<Row> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT al.id, COALESCE(al.title, ''), COALESCE(al.album_artist, ''),
                     al.musicbrainz_release_group_id,
                     (SELECT MIN(t.original_year) FROM tracks t WHERE t.album_id = al.id),
                     COALESCE((SELECT MIN(t.year) FROM tracks t WHERE t.album_id = al.id AND t.year > 0),
                              NULLIF(al.year, 0)),
-                    al.edition_group, al.edition_label, al.original_year
-             FROM albums al",
-        )?
+                    al.edition_group, al.edition_label, al.original_year,
+                    {split},
+                    (SELECT MIN(NULLIF(TRIM(t.album_version), '')) FROM tracks t WHERE t.album_id = al.id)
+             FROM albums al"
+        ))?
         .query_map([], |row| {
             let title: String = row.get(1)?;
             let album_artist: String = row.get(2)?;
             let release_group: Option<String> = row.get(3)?;
+            let year: Option<i64> = row.get(5)?;
+            let is_split: bool = row.get(9)?;
+            let version: Option<String> = row.get(10)?;
+            let label = strip_edition_words(&title).1.or_else(|| {
+                is_split
+                    .then(|| version.or_else(|| year.map(|y| y.to_string())))
+                    .flatten()
+            });
             Ok(Row {
                 id: row.get(0)?,
                 group: edition_group(release_group.as_deref(), &album_artist, &title),
-                label: strip_edition_words(&title).1,
+                label,
                 tagged_original: row.get(4)?,
-                year: row.get(5)?,
+                year,
                 stored: (row.get(6)?, row.get(7)?, row.get(8)?),
             })
         })?
