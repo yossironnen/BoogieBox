@@ -256,6 +256,42 @@ echo  [8/8] Writing release metadata files...
   echo.
   echo The optional service wrapper boogiebox-service.exe is WinSW v2.12.0 x64.
   echo WinSW is MIT licensed. See https://github.com/winsw/winsw for terms.
+  echo.
+  echo ## BoogieMix Python Components
+  echo.
+  echo BoogieMix deep analysis is optional. Its Python files are under resources\Services\boogiemix\python.
+  echo.
+  echo ### Included in this release
+  echo.
+  echo - madmom 0.16.1 wheel: code under a BSD licence. Its model files, madmom/models, are licensed
+  echo   Creative Commons Attribution-NonCommercial-ShareAlike 4.0 and must not be used for commercial
+  echo   purposes. https://github.com/CPJKU/madmom
+  echo - diffq 0.2.4 wheel: Creative Commons Attribution-NonCommercial 4.0, non-commercial use only.
+  echo   https://github.com/facebookresearch/diffq
+  echo - Demucs htdemucs pretrained models in model-cache, unless the release was built with
+  echo   --no-model-cache: published by Meta with Demucs, which is released under the MIT licence.
+  echo   https://github.com/facebookresearch/demucs
+  echo.
+  echo ### Installed by BoogieMix setup
+  echo.
+  echo BoogieMix setup downloads these onto this machine from the Python package index, the PyTorch
+  echo package index and nuget.org; they are not part of this release. Each package's licence files
+  echo are in the setup's Python environment, site-packages.
+  echo.
+  echo - Python runtime: Python Software Foundation License.
+  echo - PyTorch, torchaudio: BSD-3-Clause / BSD-style.
+  echo - Demucs, dora-search, julius, openunmix, einops, submitit, audioread, mido, PyYAML, filelock,
+  echo   platformdirs, charset-normalizer, urllib3, pip, setuptools, wheel: MIT. cffi: MIT-0.
+  echo - numpy, scipy, scikit-learn, joblib, threadpoolctl, numba, soundfile, pooch, lazy-loader,
+  echo   networkx, sympy, mpmath, fsspec, idna, Jinja2, MarkupSafe, omegaconf, antlr4-python3-runtime,
+  echo   cloudpickle, colorama, decorator, pycparser: BSD licences.
+  echo - librosa: ISC. treetable: Unlicense. typing_extensions: PSF-2.0.
+  echo - msgpack, requests, retrying, Cython: Apache-2.0. packaging: Apache-2.0 or BSD-2-Clause.
+  echo   llvmlite: BSD-2-Clause and Apache-2.0 with LLVM exception.
+  echo - certifi: MPL-2.0. tqdm: MPL-2.0 and MIT.
+  echo - soxr: LGPL-2.1-or-later. lameenc: LGPL-3.0-or-later. soundfile bundles libsndfile: LGPL-2.1.
+  echo - numpy and scipy bundle OpenBLAS: BSD-3-Clause.
+  echo - diffq and madmom as above, including their non-commercial terms.
 ) > "%DIST_DIR%\THIRD_PARTY_NOTICES.md"
 
 set "SETUP_NAME_SUFFIX="

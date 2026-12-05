@@ -331,6 +331,42 @@ This BoogieBox release bundles a static FFmpeg and FFprobe build under resources
 The included build is sourced from https://johnvansickle.com/ffmpeg/ (LGPL static build).
 FFmpeg is licensed under the GNU Lesser General Public License (LGPL) version 2.1 or later.
 See https://ffmpeg.org/legal.html for terms.
+
+## BoogieMix Python Components
+
+BoogieMix deep analysis is optional. Its Python files are under resources/Services/boogiemix/python.
+
+### Included in this release
+
+- madmom 0.16.1 wheel: code under a BSD licence. Its model files, madmom/models, are licensed
+  Creative Commons Attribution-NonCommercial-ShareAlike 4.0 and must not be used for commercial
+  purposes. https://github.com/CPJKU/madmom
+- diffq 0.2.4 wheel: Creative Commons Attribution-NonCommercial 4.0, non-commercial use only.
+  https://github.com/facebookresearch/diffq
+- Demucs htdemucs pretrained models in model-cache, unless the release was built with
+  --no-model-cache: published by Meta with Demucs, which is released under the MIT licence.
+  https://github.com/facebookresearch/demucs
+
+### Installed by BoogieMix setup
+
+`install.sh --with-boogiemix` downloads these onto this machine from the Python package index and the
+PyTorch package index; they are not part of this release. Each package's licence files are in the
+setup's Python environment, site-packages.
+
+- Python runtime: Python Software Foundation License.
+- PyTorch, torchaudio: BSD-3-Clause / BSD-style.
+- Demucs, dora-search, julius, openunmix, einops, submitit, audioread, mido, PyYAML, filelock,
+  platformdirs, charset-normalizer, urllib3, pip, setuptools, wheel: MIT. cffi: MIT-0.
+- numpy, scipy, scikit-learn, joblib, threadpoolctl, numba, soundfile, pooch, lazy-loader,
+  networkx, sympy, mpmath, fsspec, idna, Jinja2, MarkupSafe, omegaconf, antlr4-python3-runtime,
+  cloudpickle, colorama, decorator, pycparser: BSD licences.
+- librosa: ISC. treetable: Unlicense. typing_extensions: PSF-2.0.
+- msgpack, requests, retrying, Cython: Apache-2.0. packaging: Apache-2.0 or BSD-2-Clause.
+  llvmlite: BSD-2-Clause and Apache-2.0 with LLVM exception.
+- certifi: MPL-2.0. tqdm: MPL-2.0 and MIT.
+- soxr: LGPL-2.1-or-later. lameenc: LGPL-3.0-or-later. soundfile bundles libsndfile: LGPL-2.1.
+- numpy and scipy bundle OpenBLAS: BSD-3-Clause.
+- diffq and madmom as above, including their non-commercial terms.
 EOF
 
 # ------------------------------------------------------------------
