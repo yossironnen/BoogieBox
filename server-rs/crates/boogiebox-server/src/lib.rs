@@ -70,6 +70,7 @@ pub mod server_config;
 pub mod settings;
 pub mod shutdown_event;
 pub mod similar_artists;
+pub mod sound_profiles;
 pub mod story_image;
 pub mod subsonic;
 pub mod tag_bag;

@@ -303,6 +303,11 @@ the same file; "Analyse all" and library or playlist runs still retry it.
 | `POST` | `/api/boogiemix/deep-analysis/pause` | Pause background deep-analysis jobs. |
 | `POST` | `/api/boogiemix/deep-analysis/resume` | Resume paused background deep-analysis jobs. |
 | `POST` | `/api/boogiemix/deep-analysis/cache/clear` | Clear the deep-analysis cache. |
+| `GET` | `/api/boogiemix/deep-analysis/setup` | Admin. In-app setup status: `{ supported, state, kind, step, stepPercent, startedAtMs, finishedAtMs, error, exitCode, lines, installed, freeBytes, requiredBytes, soundModel, soundModelRequiredBytes }`. `state` is `idle`, `running`, `succeeded`, `failed` or `cancelled`; `kind` is `full` (the whole environment, Windows only) or `sound_model` (only the Deep Analysis 2.0 sound model), `null` before the first run; `step` is `{ index, total, key }` (a full run has 9 steps, the 8th `sound_model`); `stepPercent` 0–100 when the step reports it; `error` is a reason key; `soundModel` is `ready` or `missing`. |
+| `POST` | `/api/boogiemix/deep-analysis/setup/install` | Admin, Windows. Set up the environment in `%PROGRAMDATA%\BoogieBox\boogiemix` (Python, PyTorch, Demucs, the sound model). `409` with `not_supported`, `already_running`, `jobs_running`, `script_missing` or `low_disk`. Answers the status. |
+| `POST` | `/api/boogiemix/deep-analysis/setup/sound-model` | Admin, Windows and Linux. Download only the sound model (PANNs CNN14, 327 MB, from Zenodo; resumes a partial download, checks the SHA-256) into an environment that predates it. Deep-analysis jobs keep running. `409` with `already_running`, `not_installed` (no BoogieMix Python), `script_missing` or `low_disk`. Answers the status. |
+| `POST` | `/api/boogiemix/deep-analysis/setup/cancel` | Admin. Stop the running setup: a full run deletes the half-built environment, a sound model run keeps its partial file for the next try. `409` `not_running`. |
+| `POST` | `/api/boogiemix/deep-analysis/setup/remove` | Admin, Windows. Delete the environment and the model cache, sound model included. Stored analysis is kept. `409` with `not_supported`, `already_running`, `jobs_running` or `not_installed`; `500` `remove_failed`. |
 
 ## Play On (UPnP/DLNA Renderers)
 

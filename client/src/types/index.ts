@@ -856,7 +856,11 @@ export type BoogieMixSetupState = 'idle' | 'running' | 'succeeded' | 'failed' | 
 export interface BoogieMixSetupSnapshot {
   supported: boolean;
   state: BoogieMixSetupState;
+  /** What the current or last run sets up: the whole environment, or only the Deep Analysis 2.0 sound model. */
+  kind: 'full' | 'sound_model' | null;
   step: { index: number; total: number; key: string } | null;
+  /** How far the current step is (0–100), when the step reports it. */
+  stepPercent: number | null;
   startedAtMs: number | null;
   finishedAtMs: number | null;
   /** Reason key, e.g. `exit_code`, `verify_failed`; the client owns the wording. */
@@ -867,6 +871,9 @@ export interface BoogieMixSetupSnapshot {
   installed: boolean;
   freeBytes: number | null;
   requiredBytes: number;
+  /** Whether the Deep Analysis 2.0 sound model is downloaded. */
+  soundModel: 'ready' | 'missing';
+  soundModelRequiredBytes: number;
 }
 
 /** Per-playlist deep analysis progress returned by the progress endpoint. */

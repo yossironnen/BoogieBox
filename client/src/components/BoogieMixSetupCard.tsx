@@ -1,7 +1,9 @@
 /**
- * Settings › Advanced › BoogieMix "Deep analysis setup" card (wip/microsoft-store-distribution-plan.md §1,
- * copy in wip/boogiemix-setup-approved-copy.md). Admins install, cancel or remove the deep-analysis
- * environment (Python, PyTorch, Demucs) from here on Windows; Linux shows the install.sh hint instead.
+ * Settings › Advanced › BoogieMix "Deep Analysis 2.0" card (wip/microsoft-store-distribution-plan.md §1,
+ * copy in wip/boogiemix-setup-approved-copy.md and wip/deep-analysis-2-plan.md §8). Admins install, cancel or
+ * remove the deep-analysis environment (Python, PyTorch, Demucs) from here on Windows; Linux shows the
+ * install.sh hint instead. On both, the sound model row downloads the Deep Analysis 2.0 sound model into an
+ * environment that predates it.
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -24,8 +26,12 @@ export const SETUP_STEP_LABELS: Record<string, string> = {
   packages: 'Installing analysis packages',
   extras: 'Installing beat tracking',
   models: 'Downloading the Demucs models',
+  sound_model: 'Download the sound model (327 MB)',
   check: 'Checking the installation',
 };
+
+const TITLE = 'Deep Analysis 2.0';
+const FULL_SETUP_NEEDS = '6 GB';
 
 const INTRO =
   'Deep analysis needs Python, PyTorch and the Demucs models on this server. Setup downloads 2–5 GB and takes '
@@ -36,13 +42,22 @@ export function setupStepLabel(key: string): string {
   return SETUP_STEP_LABELS[key] ?? key;
 }
 
-/** Why setup failed or couldn't start, for a reason key from the server. */
-export function setupReason(key: string, snap: Pick<BoogieMixSetupSnapshot, 'freeBytes' | 'exitCode'> | null): string {
+/** Free space the sound model download needs, in the decimal megabytes the copy uses ("327 MB"). */
+function soundModelNeeds(snap: Pick<BoogieMixSetupSnapshot, 'soundModelRequiredBytes'> | null): string {
+  return `${Math.round((snap?.soundModelRequiredBytes ?? 400_000_000) / 1_000_000)} MB`;
+}
+
+/** Why setup failed or couldn't start, for a reason key from the server. `needs` is the space the action asks for. */
+export function setupReason(
+  key: string,
+  snap: Pick<BoogieMixSetupSnapshot, 'freeBytes' | 'exitCode'> | null,
+  needs = FULL_SETUP_NEEDS,
+): string {
   switch (key) {
     case 'jobs_running':
       return 'Deep analysis is running. Pause it and wait for the current track to finish, then try again.';
     case 'low_disk':
-      return `Not enough free space: setup needs 6 GB and ${formatBytes(snap?.freeBytes ?? 0)} is free.`;
+      return `Not enough free space: setup needs ${needs} and ${formatBytes(snap?.freeBytes ?? 0)} is free.`;
     case 'script_missing':
       return 'The setup script is missing from this install. Reinstall BoogieBox Server.';
     case 'spawn_failed':
@@ -66,13 +81,31 @@ export function setupReason(key: string, snap: Pick<BoogieMixSetupSnapshot, 'fre
 
 export type SetupView = 'running' | 'ready' | 'ready_legacy' | 'failed' | 'cancelled' | 'not_installed';
 
-/** Which status the card shows. */
+/** Which status the card shows. A sound model download leaves the environment's status alone. */
 export function setupView(snap: BoogieMixSetupSnapshot, runtime: Runtime): SetupView {
-  if (snap.state === 'running') return 'running';
-  if (snap.state === 'failed') return 'failed';
+  const state = snap.kind === 'sound_model' ? 'idle' : snap.state;
+  if (state === 'running') return 'running';
+  if (state === 'failed') return 'failed';
   if (runtime?.enabled) return snap.installed || !snap.supported ? 'ready' : 'ready_legacy';
-  if (snap.state === 'cancelled') return 'cancelled';
+  if (state === 'cancelled') return 'cancelled';
   return 'not_installed';
+}
+
+export type SoundModelView = 'hidden' | 'running' | 'failed' | 'ready' | 'missing';
+
+/** The sound model row: shown once the environment works (a full setup downloads the model itself). */
+export function soundModelView(snap: BoogieMixSetupSnapshot, runtime: Runtime): SoundModelView {
+  const own = snap.kind === 'sound_model';
+  if (own && snap.state === 'running') return 'running';
+  if (snap.soundModel === 'ready') return 'ready';
+  if (snap.state === 'running' || !runtime?.enabled) return 'hidden';
+  return own && snap.state === 'failed' ? 'failed' : 'missing';
+}
+
+/** The sound model row's text. */
+export function soundModelStatusText(view: SoundModelView): string {
+  if (view === 'running') return setupStepLabel('sound_model');
+  return view === 'ready' ? 'Sound model ready' : 'Sound model not downloaded';
 }
 
 /** The status row's text. */
@@ -105,6 +138,15 @@ const ICON_PROPS = {
   strokeLinejoin: 'round' as const,
   'aria-hidden': true,
 };
+
+/** Waveform glyph for the sound model row. */
+function SoundIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg {...ICON_PROPS} width={size} height={size}>
+      <path d="M3 12h1M7 8v8M11 4v16M15 7v10M19 10v4" />
+    </svg>
+  );
+}
 
 /** Chip glyph for the status row. */
 function EngineIcon({ size = 18 }: { size?: number }) {
@@ -161,6 +203,7 @@ interface Props {
 export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
   const [snap, setSnap] = useState<BoogieMixSetupSnapshot | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [soundError, setSoundError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
   const [showOutput, setShowOutput] = useState(false);
@@ -187,14 +230,19 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
     return () => clearInterval(timer);
   }, [running, load]);
 
-  const act = async (action: () => Promise<BoogieMixSetupSnapshot>, after?: () => void) => {
+  const act = async (
+    action: () => Promise<BoogieMixSetupSnapshot>,
+    after?: () => void,
+    setError: (error: string | null) => void = setActionError,
+  ) => {
     setBusy(true);
     setActionError(null);
+    setSoundError(null);
     try {
       setSnap(await action());
       after?.();
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
       setPending(null);
@@ -209,7 +257,7 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
   if (!snap) {
     return (
       <div style={cardStyle} data-testid="boogiemix-setup-card">
-        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>Deep analysis setup</div>
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>{TITLE}</div>
         <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>{INTRO}</div>
       </div>
     );
@@ -221,10 +269,14 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
   const statusColor = ready ? 'var(--success)' : view === 'failed' ? 'var(--danger)' : 'var(--text)';
   const canInstall = snap.supported && (view === 'not_installed' || view === 'cancelled' || view === 'failed');
   const lines = snap.lines.slice(-OUTPUT_LINES);
+  const sound = soundModelView(snap, runtime);
+  const soundNeeds = soundModelNeeds(snap);
+  const fullTotal = snap.step?.total ?? 8;
+  const fullDone = (snap.step?.index ?? 1) - 1 + (snap.stepPercent ?? 0) / 100;
 
   return (
     <div style={cardStyle} data-testid="boogiemix-setup-card">
-      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>Deep analysis setup</div>
+      <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>{TITLE}</div>
       <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>{INTRO}</div>
 
       <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600, color: statusColor }}>
@@ -234,8 +286,8 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
       {view === 'running' && (
         <progress
           aria-label="Setup progress"
-          max={snap.step?.total ?? 8}
-          value={(snap.step?.index ?? 1) - 1}
+          max={fullTotal}
+          value={fullDone}
           style={{ width: '100%', marginTop: 8, accentColor: 'var(--accent)' }}
         />
       )}
@@ -270,7 +322,7 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
               <StopIcon />Cancel
             </button>
           )}
-          {view === 'ready' && snap.installed && (
+          {view === 'ready' && snap.installed && !running && (
             <button type="button" style={hybridControlStyles.secondaryButton} disabled={busy} onClick={() => setPending('remove')}>
               <TrashIcon />Remove
             </button>
@@ -281,7 +333,63 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
         <div style={{ fontSize: 13, color: 'var(--danger)', marginTop: 8, lineHeight: 1.6 }}>{setupReason(actionError, snap)}</div>
       )}
 
-      {snap.supported && (snap.state !== 'idle' || lines.length > 0) && (
+      {sound !== 'hidden' && (
+        <div data-testid="boogiemix-sound-model" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+          <div
+            role="status"
+            style={{
+              display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600,
+              color: sound === 'ready' ? 'var(--success)' : 'var(--text)',
+            }}
+          >
+            <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex' }}><SoundIcon /></span>
+            <span>{soundModelStatusText(sound)}</span>
+          </div>
+          {sound === 'running' && (
+            <progress
+              aria-label="Sound model progress"
+              max={100}
+              value={snap.stepPercent ?? 0}
+              style={{ width: '100%', marginTop: 8, accentColor: 'var(--accent)' }}
+            />
+          )}
+          {sound === 'failed' && snap.error && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.6 }}>
+              {setupReason(snap.error, snap, soundNeeds)}
+            </div>
+          )}
+          {(sound === 'missing' || sound === 'failed' || sound === 'running') && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+              {sound === 'running' ? (
+                <button
+                  type="button"
+                  style={hybridControlStyles.secondaryButton}
+                  disabled={busy}
+                  onClick={() => { void act(() => api.boogiemix.cancelDeepAnalysisSetup(), undefined, setSoundError); }}
+                >
+                  <StopIcon />Cancel
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  style={hybridControlStyles.primaryButton}
+                  disabled={busy}
+                  onClick={() => { void act(() => api.boogiemix.downloadSoundModel(), undefined, setSoundError); }}
+                >
+                  <DownloadIcon />Download
+                </button>
+              )}
+            </div>
+          )}
+          {soundError && (
+            <div style={{ fontSize: 13, color: 'var(--danger)', marginTop: 8, lineHeight: 1.6 }}>
+              {setupReason(soundError, snap, soundNeeds)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(snap.supported || snap.kind === 'sound_model') && (snap.state !== 'idle' || lines.length > 0) && (
         <div style={{ marginTop: 12 }}>
           <button
             type="button"

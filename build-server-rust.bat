@@ -175,6 +175,8 @@ if exist "Services\boogiemix\python" (
   IF ERRORLEVEL 8 (echo [ERROR] Failed to copy BoogieMix Python assets & goto :Fail)
 )
 if exist "%DIST_DIR%\resources\Services\boogiemix\python\.venv" rmdir /s /q "%DIST_DIR%\resources\Services\boogiemix\python\.venv"
+REM The Deep Analysis 2.0 sound model is never shipped: BoogieMix setup downloads it. A manual bootstrap here may have put it in the source tree.
+if exist "%DIST_DIR%\resources\Services\boogiemix\python\model-cache\torch\panns" rmdir /s /q "%DIST_DIR%\resources\Services\boogiemix\python\model-cache\torch\panns"
 if "%SKIP_MODEL_CACHE%"=="1" (
   if exist "%DIST_DIR%\resources\Services\boogiemix\python\model-cache" (
     echo  Excluding Demucs model cache from release ^(--no-model-cache^) - BoogieMix setup will download models on first use instead.
@@ -271,13 +273,21 @@ echo  [8/8] Writing release metadata files...
   echo - Demucs htdemucs pretrained models in model-cache, unless the release was built with
   echo   --no-model-cache: published by Meta with Demucs, which is released under the MIT licence.
   echo   https://github.com/facebookresearch/demucs
+  echo - panns_cnn14.py, the Deep Analysis 2.0 sound model network: adapted from PANNs by Qiuqiang Kong,
+  echo   MIT licence, Copyright 2018-2020 Qiuqiang Kong; the licence text is at the top of the file.
+  echo   https://github.com/qiuqiangkong/audioset_tagging_cnn
   echo.
   echo ### Installed by BoogieMix setup
   echo.
   echo BoogieMix setup downloads these onto this machine from the Python package index, the PyTorch
-  echo package index and nuget.org; they are not part of this release. Each package's licence files
-  echo are in the setup's Python environment, site-packages.
+  echo package index, nuget.org and Zenodo; they are not part of this release. Each package's licence
+  echo files are in the setup's Python environment, site-packages.
   echo.
+  echo - PANNs CNN14 pretrained weights, Cnn14_mAP=0.431.pth, the Deep Analysis 2.0 sound model:
+  echo   Qiuqiang Kong, Yin Cao, Turab Iqbal, Yuxuan Wang, Wenwu Wang and Mark D. Plumbley, "PANNs:
+  echo   Large-Scale Pretrained Audio Neural Networks for Audio Pattern Recognition", arXiv:1912.10211.
+  echo   Downloaded from Zenodo, https://zenodo.org/records/3987831, and used unmodified. Licensed
+  echo   Creative Commons Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
   echo - Python runtime: Python Software Foundation License.
   echo - PyTorch, torchaudio: BSD-3-Clause / BSD-style.
   echo - Demucs, dora-search, julius, openunmix, einops, submitit, audioread, mido, PyYAML, filelock,

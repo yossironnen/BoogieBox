@@ -205,6 +205,10 @@ pub fn boogiemix_router(state: SharedState) -> Router {
             "/api/boogiemix/deep-analysis/setup/remove",
             post(deep_setup_remove_handler),
         )
+        .route(
+            "/api/boogiemix/deep-analysis/setup/sound-model",
+            post(deep_setup_sound_model_handler),
+        )
         .with_state(state)
 }
 
@@ -1185,6 +1189,12 @@ async fn deep_setup_install_handler(
 
 async fn deep_setup_cancel_handler(AdminUser(_user): AdminUser) -> Response {
     setup_result(crate::boogiemix_setup::hub().cancel()).await
+}
+
+/// Downloads the Deep Analysis 2.0 sound model on its own (Windows and Linux).
+async fn deep_setup_sound_model_handler(AdminUser(_user): AdminUser) -> Response {
+    setup_result(crate::boogiemix_setup::install_sound_model(crate::boogiemix_setup::hub()).await)
+        .await
 }
 
 async fn deep_setup_remove_handler(
@@ -2682,6 +2692,7 @@ mod route_tests {
             ("POST", "/api/boogiemix/deep-analysis/setup/install"),
             ("POST", "/api/boogiemix/deep-analysis/setup/cancel"),
             ("POST", "/api/boogiemix/deep-analysis/setup/remove"),
+            ("POST", "/api/boogiemix/deep-analysis/setup/sound-model"),
         ] {
             let (unauth, _) = send(
                 app.clone(),

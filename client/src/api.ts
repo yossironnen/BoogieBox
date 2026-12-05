@@ -893,6 +893,8 @@ export const api = {
       post<import('./types').BoogieMixSetupSnapshot>('/boogiemix/deep-analysis/setup/cancel'),
     removeDeepAnalysis: () =>
       post<import('./types').BoogieMixSetupSnapshot>('/boogiemix/deep-analysis/setup/remove'),
+    downloadSoundModel: () =>
+      post<import('./types').BoogieMixSetupSnapshot>('/boogiemix/deep-analysis/setup/sound-model'),
     pauseDeepAnalysisBackground: () =>
       post<{ ok: boolean }>('/boogiemix/deep-analysis/pause'),
     resumeDeepAnalysisBackground: () =>

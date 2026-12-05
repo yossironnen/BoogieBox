@@ -6,6 +6,9 @@
 //! server log. One setup runs at a time. Linux keeps `install.sh --with-boogiemix`, so there the setup is
 //! reported as not supported.
 //!
+//! The same hub also runs the Deep Analysis 2.0 sound model download on its own (`sound_model.py`, Settings ›
+//! Download, Windows and Linux) for environments set up before the model existed.
+//!
 //! Every path and argument is chosen by the server; nothing from a request reaches the command line.
 
 use serde::Serialize;
@@ -22,8 +25,8 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Steps `bootstrap_env.ps1` announces (python, venv, tools, torch, packages, extras, models, check).
-pub const SETUP_TOTAL_STEPS: u32 = 8;
+/// Steps `bootstrap_env.ps1` announces (python, venv, tools, torch, packages, extras, models, sound_model, check).
+pub const SETUP_TOTAL_STEPS: u32 = 9;
 /// Output lines kept for the Settings card.
 pub const LOG_TAIL_LINES: usize = 200;
 /// Longer output lines are cut.
@@ -33,6 +36,10 @@ pub const REQUIRED_FREE_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 /// The import check after the script finishes.
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(180);
 const STEP_PREFIX: &str = "##BB-STEP ";
+/// `##BB-PROGRESS n`: how far the current step is, 0–100 (the sound model download prints it).
+const PROGRESS_PREFIX: &str = "##BB-PROGRESS ";
+/// The step key of the sound model download.
+pub const SOUND_MODEL_STEP: &str = "sound_model";
 
 /// Error keys returned to the client (it owns the wording).
 pub mod errors {
@@ -61,6 +68,24 @@ pub enum SetupState {
     Cancelled,
 }
 
+/// What a run sets up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupKind {
+    /// The whole environment (`bootstrap_env.ps1`), sound model included.
+    Full,
+    /// Only the sound model, into an environment that is already there.
+    SoundModel,
+}
+
+/// Whether the Deep Analysis 2.0 sound model is downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SoundModelState {
+    Ready,
+    Missing,
+}
+
 /// The step the script last announced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,7 +101,11 @@ pub struct SetupStep {
 pub struct SetupSnapshot {
     pub supported: bool,
     pub state: SetupState,
+    /// What the current or last run set up; `None` before the first run.
+    pub kind: Option<SetupKind>,
     pub step: Option<SetupStep>,
+    /// How far the current step is (0–100), when the step reports it.
+    pub step_percent: Option<u8>,
     pub started_at_ms: Option<i64>,
     pub finished_at_ms: Option<i64>,
     pub error: Option<String>,
@@ -86,31 +115,53 @@ pub struct SetupSnapshot {
     pub installed: bool,
     pub free_bytes: Option<u64>,
     pub required_bytes: u64,
+    pub sound_model: SoundModelState,
+    /// Free space the sound model download asks for.
+    pub sound_model_required_bytes: u64,
 }
 
 /// Paths one setup run uses.
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
+    pub kind: SetupKind,
+    /// `bootstrap_env.ps1` for a full run, `sound_model.py` for a sound model run.
     pub script: PathBuf,
     pub venv_dir: PathBuf,
     pub torch_home: PathBuf,
     /// Where the bootstrap copies a base Python that lives in a user profile (the service account can't read it).
     pub base_python_dir: PathBuf,
+    /// Where the sound model goes.
+    pub sound_model_dir: PathBuf,
+    /// The Python (command and leading arguments) that runs `sound_model.py` on a sound model run.
+    pub python: Option<(PathBuf, Vec<String>)>,
 }
 
-/// Builds the commands a run executes; production uses PowerShell, tests use small shell commands.
+/// Builds the commands a run executes; production uses PowerShell and Python, tests use small shell commands.
 pub trait SetupRunner: Send + Sync + 'static {
     /// The bootstrap command.
     fn command(&self, plan: &LaunchPlan) -> Command;
-    /// The check that the environment imports torch and demucs.
-    fn verify_command(&self, plan: &LaunchPlan) -> Command;
+    /// The check after a successful run, if the run has one (a full run checks that torch and demucs import).
+    fn verify_command(&self, plan: &LaunchPlan) -> Option<Command>;
 }
 
-/// Runs `bootstrap_env.ps1` with Windows PowerShell.
-pub struct PowerShellRunner;
+/// Runs `bootstrap_env.ps1` with Windows PowerShell, or `sound_model.py` with the BoogieMix Python.
+pub struct DefaultRunner;
 
-impl SetupRunner for PowerShellRunner {
+impl SetupRunner for DefaultRunner {
     fn command(&self, plan: &LaunchPlan) -> Command {
+        if plan.kind == SetupKind::SoundModel {
+            let (python, args) = plan
+                .python
+                .clone()
+                .unwrap_or_else(|| (PathBuf::from("python"), Vec::new()));
+            let mut cmd = Command::new(python);
+            cmd.args(args)
+                .arg("-u")
+                .arg(&plan.script)
+                .arg("--dest")
+                .arg(&plan.sound_model_dir);
+            return cmd;
+        }
         let mut cmd = Command::new(powershell_exe());
         cmd.arg("-NoProfile")
             .arg("-NonInteractive")
@@ -126,14 +177,19 @@ impl SetupRunner for PowerShellRunner {
             .arg("-TorchHome")
             .arg(&plan.torch_home)
             .arg("-BasePythonDir")
-            .arg(&plan.base_python_dir);
+            .arg(&plan.base_python_dir)
+            .arg("-SoundModelDir")
+            .arg(&plan.sound_model_dir);
         cmd
     }
 
-    fn verify_command(&self, plan: &LaunchPlan) -> Command {
-        let mut cmd = Command::new(venv_python(&plan.venv_dir));
-        cmd.arg("-c").arg("import torch, demucs");
-        cmd
+    fn verify_command(&self, plan: &LaunchPlan) -> Option<Command> {
+        // sound_model.py exits 0 only after the SHA-256 check and the rename.
+        (plan.kind == SetupKind::Full).then(|| {
+            let mut cmd = Command::new(venv_python(&plan.venv_dir));
+            cmd.arg("-c").arg("import torch, demucs");
+            cmd
+        })
     }
 }
 
@@ -149,7 +205,9 @@ fn powershell_exe() -> PathBuf {
 #[derive(Default)]
 struct Inner {
     state: Option<SetupState>,
+    kind: Option<SetupKind>,
     step: Option<SetupStep>,
+    step_percent: Option<u8>,
     started_at_ms: Option<i64>,
     finished_at_ms: Option<i64>,
     error: Option<String>,
@@ -184,13 +242,21 @@ impl SetupHub {
         self.state() == SetupState::Running
     }
 
+    /// Whether a full setup is rebuilding the environment (a sound model download leaves it alone).
+    pub fn is_rebuilding(&self) -> bool {
+        let inner = self.lock();
+        inner.state == Some(SetupState::Running) && inner.kind == Some(SetupKind::Full)
+    }
+
     /// The run's state; `installed` and disk figures are filled in by [`snapshot`].
     fn core_snapshot(&self) -> SetupSnapshot {
         let inner = self.lock();
         SetupSnapshot {
             supported: supported(),
             state: inner.state.unwrap_or(SetupState::Idle),
+            kind: inner.kind,
             step: inner.step.clone(),
+            step_percent: inner.step_percent,
             started_at_ms: inner.started_at_ms,
             finished_at_ms: inner.finished_at_ms,
             error: inner.error.clone(),
@@ -199,6 +265,8 @@ impl SetupHub {
             installed: false,
             free_bytes: None,
             required_bytes: REQUIRED_FREE_BYTES,
+            sound_model: SoundModelState::Missing,
+            sound_model_required_bytes: crate::sound_profiles::DOWNLOAD_FREE_BYTES,
         }
     }
 
@@ -210,14 +278,22 @@ impl SetupHub {
             if inner.state == Some(SetupState::Running) {
                 return Err(errors::ALREADY_RUNNING);
             }
+            // A sound model run is one step; its script reports progress but no step marker.
+            let step = (plan.kind == SetupKind::SoundModel).then(|| SetupStep {
+                index: 1,
+                total: 1,
+                key: SOUND_MODEL_STEP.to_string(),
+            });
             *inner = Inner {
                 state: Some(SetupState::Running),
+                kind: Some(plan.kind),
+                step,
                 started_at_ms: Some(now_ms()),
                 cancel: Some(cancel.clone()),
                 ..Inner::default()
             };
         }
-        tracing::info!("[boogiemix:setup] started");
+        tracing::info!("[boogiemix:setup] started ({:?})", plan.kind);
         let inner = self.inner.clone();
         let runner = self.runner.clone();
         tokio::spawn(async move { run(inner, runner, plan, cancel).await });
@@ -283,7 +359,19 @@ pub fn parse_step_line(line: &str) -> Option<SetupStep> {
     })
 }
 
-/// Adds one output line: a step marker updates the step, anything else goes to the tail and the server log.
+/// A `##BB-PROGRESS n` line (0–100), or `None`.
+pub fn parse_progress_line(line: &str) -> Option<u8> {
+    let value: u8 = line
+        .trim()
+        .strip_prefix(PROGRESS_PREFIX)?
+        .trim()
+        .parse()
+        .ok()?;
+    (value <= 100).then_some(value)
+}
+
+/// Adds one output line: a step or progress marker updates the step, anything else goes to the tail and the
+/// server log.
 fn record_line(inner: &Mutex<Inner>, raw: &str) {
     let line = raw.trim_end_matches(['\r', '\n']);
     if line.trim().is_empty() {
@@ -298,6 +386,11 @@ fn record_line(inner: &Mutex<Inner>, raw: &str) {
             step.key
         );
         guard.step = Some(step);
+        guard.step_percent = None;
+        return;
+    }
+    if let Some(percent) = parse_progress_line(line) {
+        guard.step_percent = Some(percent);
         return;
     }
     let line: String = if line.chars().count() > MAX_LINE_CHARS {
@@ -397,9 +490,12 @@ async fn run(
 
     match outcome {
         None => {
-            // A half-built environment is no use; the next install starts clean anyway.
-            let venv = plan.venv_dir.clone();
-            let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&venv)).await;
+            // A half-built environment is no use; the next install starts clean anyway. A cancelled sound model
+            // download keeps its partial file: the next one resumes it.
+            if plan.kind == SetupKind::Full {
+                let venv = plan.venv_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || remove_dir_if_present(&venv)).await;
+            }
             finish(&inner, SetupState::Cancelled, None, None);
         }
         Some(Err(e)) => {
@@ -431,7 +527,9 @@ async fn run(
 }
 
 async fn verify(runner: &dyn SetupRunner, plan: &LaunchPlan) -> bool {
-    let mut cmd = runner.verify_command(plan);
+    let Some(mut cmd) = runner.verify_command(plan) else {
+        return true;
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -594,22 +692,28 @@ pub fn preflight(
 /// The server's setup hub.
 pub fn hub() -> &'static SetupHub {
     static HUB: OnceLock<SetupHub> = OnceLock::new();
-    HUB.get_or_init(|| SetupHub::new(Arc::new(PowerShellRunner)))
+    HUB.get_or_init(|| SetupHub::new(Arc::new(DefaultRunner)))
 }
 
-/// The full snapshot: run state plus whether the environment exists and the free space.
+/// The full snapshot: run state plus whether the environment and the sound model exist, and the free space.
 pub async fn snapshot(hub: &SetupHub) -> SetupSnapshot {
     let mut snap = hub.core_snapshot();
     let root = managed_root();
-    let (installed, free) = tokio::task::spawn_blocking(move || {
+    let (installed, free, model_ready) = tokio::task::spawn_blocking(move || {
         let installed = installed_managed_python().is_some();
         let free = root.as_deref().and_then(free_bytes);
-        (installed, free)
+        let model_ready = crate::sound_profiles::installed_model_dir().is_some();
+        (installed, free, model_ready)
     })
     .await
-    .unwrap_or((false, None));
+    .unwrap_or((false, None, false));
     snap.installed = installed;
     snap.free_bytes = free;
+    snap.sound_model = if model_ready {
+        SoundModelState::Ready
+    } else {
+        SoundModelState::Missing
+    };
     snap
 }
 
@@ -633,10 +737,44 @@ pub async fn install(hub: &SetupHub, jobs_running: bool) -> Result<(), &'static 
         return Err(errors::NOT_SUPPORTED);
     };
     hub.start(LaunchPlan {
+        kind: SetupKind::Full,
         script,
         base_python_dir: venv_dir.with_file_name("python"),
         venv_dir,
         torch_home: crate::deep_analysis::model_cache_path(),
+        sound_model_dir: crate::sound_profiles::download_dir(),
+        python: None,
+    })
+}
+
+/// Starts the sound model download on its own (Windows and Linux): needs the deep-analysis Python and room for
+/// the model. Deep-analysis jobs keep running; the download doesn't touch the environment.
+pub async fn install_sound_model(hub: &SetupHub) -> Result<(), &'static str> {
+    if hub.is_running() {
+        return Err(errors::ALREADY_RUNNING);
+    }
+    let python = crate::deep_analysis::python_command()
+        .await
+        .ok_or(errors::NOT_INSTALLED)?;
+    let (script, dest, free) = tokio::task::spawn_blocking(|| {
+        let dest = crate::sound_profiles::download_dir();
+        let free = free_bytes(&dest);
+        (crate::sound_profiles::model_script(), dest, free)
+    })
+    .await
+    .unwrap_or_else(|_| (None, PathBuf::new(), None));
+    let script = script.ok_or(errors::SCRIPT_MISSING)?;
+    if free.is_some_and(|f| f < crate::sound_profiles::DOWNLOAD_FREE_BYTES) {
+        return Err(errors::LOW_DISK);
+    }
+    hub.start(LaunchPlan {
+        kind: SetupKind::SoundModel,
+        script,
+        venv_dir: PathBuf::new(),
+        torch_home: PathBuf::new(),
+        base_python_dir: PathBuf::new(),
+        sound_model_dir: dest,
+        python: Some(python),
     })
 }
 
@@ -704,17 +842,29 @@ mod tests {
         fn command(&self, _plan: &LaunchPlan) -> Command {
             shell(self.script)
         }
-        fn verify_command(&self, _plan: &LaunchPlan) -> Command {
-            shell(&format!("exit {}", self.verify_code))
+        fn verify_command(&self, _plan: &LaunchPlan) -> Option<Command> {
+            Some(shell(&format!("exit {}", self.verify_code)))
         }
     }
 
     fn plan(dir: &Path) -> LaunchPlan {
         LaunchPlan {
+            kind: SetupKind::Full,
             script: dir.join("bootstrap_env.ps1"),
             venv_dir: dir.join(".venv"),
             torch_home: dir.join("models"),
             base_python_dir: dir.join("python"),
+            sound_model_dir: dir.join("models").join("panns"),
+            python: None,
+        }
+    }
+
+    fn sound_model_plan(dir: &Path) -> LaunchPlan {
+        LaunchPlan {
+            kind: SetupKind::SoundModel,
+            script: dir.join("sound_model.py"),
+            python: Some((PathBuf::from("python"), Vec::new())),
+            ..plan(dir)
         }
     }
 
@@ -783,6 +933,30 @@ mod tests {
     }
 
     #[test]
+    fn progress_lines_update_the_step_percent_until_the_next_step() {
+        assert_eq!(parse_progress_line("##BB-PROGRESS 40\r"), Some(40));
+        assert_eq!(parse_progress_line("  ##BB-PROGRESS 100 "), Some(100));
+        for bad in [
+            "##BB-PROGRESS 101",
+            "##BB-PROGRESS -1",
+            "##BB-PROGRESS x",
+            "##BB-PROGRESS",
+        ] {
+            assert_eq!(parse_progress_line(bad), None, "{bad}");
+        }
+        let inner = Mutex::new(Inner::default());
+        record_line(&inner, "##BB-STEP 8/9 sound_model\n");
+        record_line(&inner, "##BB-PROGRESS 30\n");
+        {
+            let guard = inner.lock().unwrap();
+            assert_eq!(guard.step_percent, Some(30));
+            assert!(guard.lines.is_empty());
+        }
+        record_line(&inner, "##BB-STEP 9/9 check\n");
+        assert_eq!(inner.lock().unwrap().step_percent, None);
+    }
+
+    #[test]
     fn record_line_cuts_long_lines() {
         let inner = Mutex::new(Inner::default());
         record_line(&inner, &"é".repeat(MAX_LINE_CHARS + 10));
@@ -835,6 +1009,13 @@ mod tests {
         }));
         let json = serde_json::to_value(hub.core_snapshot()).unwrap();
         assert_eq!(json["state"], "idle");
+        assert_eq!(json["kind"], serde_json::Value::Null);
+        assert_eq!(json["soundModel"], "missing");
+        assert_eq!(
+            json["soundModelRequiredBytes"],
+            crate::sound_profiles::DOWNLOAD_FREE_BYTES
+        );
+        assert!(json.get("stepPercent").is_some());
         assert_eq!(json["supported"], supported());
         assert_eq!(json["requiredBytes"], REQUIRED_FREE_BYTES);
         assert!(json["lines"].as_array().unwrap().is_empty());
@@ -862,6 +1043,112 @@ mod tests {
         assert_eq!(snap.exit_code, Some(0));
         assert!(snap.finished_at_ms.is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn sound_model_run_is_one_step_and_does_not_block_deep_analysis() {
+        let dir = temp_dir("sound");
+        let script = if cfg!(windows) {
+            "echo ##BB-PROGRESS 50&& ping -n 2 127.0.0.1 >nul"
+        } else {
+            "echo '##BB-PROGRESS 50'; sleep 1"
+        };
+        let hub = SetupHub::new(Arc::new(ShellRunner {
+            script,
+            verify_code: 0,
+        }));
+        hub.start(sound_model_plan(&dir)).unwrap();
+        assert!(hub.is_running());
+        assert!(!hub.is_rebuilding());
+        let running = hub.core_snapshot();
+        assert_eq!(running.kind, Some(SetupKind::SoundModel));
+        assert_eq!(
+            running.step,
+            Some(SetupStep {
+                index: 1,
+                total: 1,
+                key: SOUND_MODEL_STEP.into()
+            })
+        );
+        let snap = wait_until_done(&hub).await;
+        assert_eq!(snap.state, SetupState::Succeeded);
+        assert_eq!(snap.step.unwrap().key, SOUND_MODEL_STEP);
+        assert_eq!(snap.step_percent, Some(50));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn full_runs_block_deep_analysis_while_they_rebuild() {
+        let dir = temp_dir("rebuild");
+        let long = if cfg!(windows) {
+            "ping -n 3 127.0.0.1 >nul"
+        } else {
+            "sleep 2"
+        };
+        let hub = SetupHub::new(Arc::new(ShellRunner {
+            script: long,
+            verify_code: 0,
+        }));
+        hub.start(plan(&dir)).unwrap();
+        assert!(hub.is_rebuilding());
+        assert_eq!(hub.core_snapshot().kind, Some(SetupKind::Full));
+        let snap = wait_until_done(&hub).await;
+        assert_eq!(snap.state, SetupState::Succeeded);
+        assert!(!hub.is_rebuilding());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_sound_model_run_keeps_the_environment() {
+        let dir = temp_dir("cancel-sound");
+        std::fs::create_dir_all(dir.join(".venv").join("Lib")).unwrap();
+        let long = if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul"
+        } else {
+            "sleep 30"
+        };
+        let hub = SetupHub::new(Arc::new(ShellRunner {
+            script: long,
+            verify_code: 0,
+        }));
+        hub.start(sound_model_plan(&dir)).unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        hub.cancel().unwrap();
+        let snap = wait_until_done(&hub).await;
+        assert_eq!(snap.state, SetupState::Cancelled);
+        assert!(dir.join(".venv").join("Lib").is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_runner_builds_both_kinds_of_command() {
+        let dir = Path::new("d");
+        let full = DefaultRunner.command(&plan(dir));
+        let args: Vec<String> = full
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "-SoundModelDir").unwrap();
+        assert_eq!(
+            Path::new(&args[at + 1]),
+            dir.join("models").join("panns").as_path()
+        );
+        assert!(DefaultRunner.verify_command(&plan(dir)).is_some());
+
+        let mut sound = sound_model_plan(dir);
+        sound.python = Some((PathBuf::from("py"), vec!["-3".into()]));
+        let cmd = DefaultRunner.command(&sound);
+        assert_eq!(cmd.as_std().get_program(), "py");
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args[..2], ["-3", "-u"]);
+        assert!(args[2].ends_with("sound_model.py"));
+        assert_eq!(args[3], "--dest");
+        assert!(DefaultRunner.verify_command(&sound).is_none());
     }
 
     #[tokio::test]
@@ -923,8 +1210,8 @@ mod tests {
             fn command(&self, _plan: &LaunchPlan) -> Command {
                 Command::new("boogiebox-no-such-program-xyz")
             }
-            fn verify_command(&self, _plan: &LaunchPlan) -> Command {
-                Command::new("boogiebox-no-such-program-xyz")
+            fn verify_command(&self, _plan: &LaunchPlan) -> Option<Command> {
+                Some(Command::new("boogiebox-no-such-program-xyz"))
             }
         }
         let dir = temp_dir("spawn");

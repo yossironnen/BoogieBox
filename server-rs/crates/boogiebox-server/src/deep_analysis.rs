@@ -170,8 +170,9 @@ async fn run_tick(
     last_runtime: &mut Option<(Instant, RuntimeStatus)>,
     last_empty_discovery: &mut Option<Instant>,
 ) {
-    // In-app setup rebuilds the environment; no job may start on a half-built one.
-    if crate::boogiemix_setup::hub().is_running() {
+    // In-app setup rebuilds the environment; no job may start on a half-built one. (A sound model download
+    // leaves the environment alone.)
+    if crate::boogiemix_setup::hub().is_rebuilding() {
         *last_runtime = None;
         return;
     }
@@ -1132,6 +1133,14 @@ async fn detect_python_with_debug(dbg: bool) -> Option<PythonInvocation> {
         "[boogiemix:deep] detect_python: no suitable Python found"
     );
     None
+}
+
+/// The Python deep analysis uses (command and leading arguments), for the sound-profile worker and the sound
+/// model download.
+pub(crate) async fn python_command() -> Option<(PathBuf, Vec<String>)> {
+    detect_python_with_debug(false)
+        .await
+        .map(|p| (p.command, p.base_args))
 }
 
 fn python_candidates() -> Vec<PythonInvocation> {

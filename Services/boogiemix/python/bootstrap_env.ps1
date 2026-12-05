@@ -16,7 +16,9 @@ param(
   [switch]$Cuda,
   [switch]$CpuOnly,
   [switch]$PrimeDemucsModel,
-  [switch]$Force
+  [switch]$Force,
+  # Deep Analysis 2.0 sound model folder; defaults to <TorchHome>\panns.
+  [string]$SoundModelDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,7 +36,7 @@ if ($BasePythonDir) {
 
 # Progress markers parsed by the server's in-app setup (boogiemix_setup.rs); the keys are stable, the
 # client owns the wording. Keep the total in step with SETUP_TOTAL_STEPS.
-$bbStepTotal = 8
+$bbStepTotal = 9
 function Write-BBStep {
   param([int]$Index, [string]$Key)
   Write-Host "##BB-STEP $Index/$bbStepTotal $Key"
@@ -61,6 +63,43 @@ function Invoke-NativeQuiet {
     $ErrorActionPreference = $previousEap
   }
 }
+
+# Runs a native command and passes each output line on as it comes (progress lines must not wait for the end).
+# Returns the exit code, 1 if the command can't start.
+function Invoke-NativeStreamed {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$Command,
+    [string[]]$Arguments = @()
+  )
+
+  $previousEap = $ErrorActionPreference
+  $ErrorActionPreference = "Continue"
+  try {
+    & $Command @Arguments 2>&1 | ForEach-Object { Write-Host $_.ToString() }
+    return $LASTEXITCODE
+  } catch {
+    Write-Host $_.Exception.Message
+    return 1
+  } finally {
+    $ErrorActionPreference = $previousEap
+  }
+}
+
+# Deep Analysis 2.0: the PANNs sound model (327 MB, CC BY 4.0) from Zenodo, resumable and checksum-verified.
+# A failure is only a warning: deep analysis works without it, and Settings can download it later.
+function Install-SoundModel {
+  param([string]$Python, [string]$Dest)
+  Write-Host "Downloading the sound model (327 MB) to $Dest..."
+  $code = Invoke-NativeStreamed $Python @("-u", (Join-Path $root "sound_model.py"), "--dest", $Dest)
+  if ($code -ne 0) {
+    Write-Warning "The sound model could not be downloaded (exit $code). Download it later from Settings."
+  }
+  return $code
+}
+
+$soundModelTorchHome = if ($TorchHome) { $TorchHome } else { Join-Path $root "model-cache\torch" }
+$soundModelFull = if ($SoundModelDir) { $SoundModelDir } else { Join-Path $soundModelTorchHome "panns" }
 
 Write-BBStep 1 "python"
 
@@ -470,7 +509,10 @@ if ($PrimeDemucsModel) {
   }
 }
 
-Write-BBStep 8 "check"
+Write-BBStep 8 "sound_model"
+$null = Install-SoundModel $py $soundModelFull
+
+Write-BBStep 9 "check"
 Invoke-NativeChecked $py @("-c", "import torch, demucs")
 if ($pipCacheDir -and (Test-Path $pipCacheDir)) {
   Remove-Item -Recurse -Force $pipCacheDir -ErrorAction SilentlyContinue
@@ -479,4 +521,5 @@ if ($pipCacheDir -and (Test-Path $pipCacheDir)) {
 Write-Host "BoogieMix deep-analysis worker environment ready: $venvFull"
 Write-Host "PyTorch mode: $torchMode"
 Write-Host "Torch model cache: $torchHome"
+Write-Host "Sound model folder: $soundModelFull"
 exit 0

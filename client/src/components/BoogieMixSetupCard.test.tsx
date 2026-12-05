@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot } from '../types';
-import BoogieMixSetupCard, { setupReason, setupStatusText, setupStepLabel, setupView } from './BoogieMixSetupCard';
+import BoogieMixSetupCard, {
+  setupReason, setupStatusText, setupStepLabel, setupView, soundModelStatusText, soundModelView,
+} from './BoogieMixSetupCard';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -10,7 +12,9 @@ function snap(over: Partial<BoogieMixSetupSnapshot> = {}): BoogieMixSetupSnapsho
   return {
     supported: true,
     state: 'idle',
+    kind: null,
     step: null,
+    stepPercent: null,
     startedAtMs: null,
     finishedAtMs: null,
     error: null,
@@ -19,6 +23,8 @@ function snap(over: Partial<BoogieMixSetupSnapshot> = {}): BoogieMixSetupSnapsho
     installed: false,
     freeBytes: 40 * GB,
     requiredBytes: 6 * GB,
+    soundModel: 'missing',
+    soundModelRequiredBytes: 400_000_000,
     ...over,
   };
 }
@@ -35,12 +41,14 @@ function runtime(enabled: boolean, gpu = false): BoogieMixDeepAnalysisStatus['ru
 describe('setup helpers', () => {
   it('labels steps and falls back to the key', () => {
     expect(setupStepLabel('torch')).toBe('Installing PyTorch (the largest download)');
+    expect(setupStepLabel('sound_model')).toBe('Download the sound model (327 MB)');
     expect(setupStepLabel('mystery')).toBe('mystery');
   });
 
   it('words every reason key', () => {
     const s = { freeBytes: 2 * GB, exitCode: 3 };
     expect(setupReason('low_disk', s)).toBe('Not enough free space: setup needs 6 GB and 2.0 GB is free.');
+    expect(setupReason('low_disk', s, '400 MB')).toBe('Not enough free space: setup needs 400 MB and 2.0 GB is free.');
     expect(setupReason('exit_code', s)).toContain('(code 3)');
     expect(setupReason('exit_code', null)).toContain('(code ?)');
     for (const key of ['jobs_running', 'script_missing', 'spawn_failed', 'wait_failed', 'verify_failed', 'remove_failed', 'already_running', 'not_installed']) {
@@ -57,11 +65,28 @@ describe('setup helpers', () => {
     expect(setupView(snap({ supported: false }), runtime(true))).toBe('ready');
     expect(setupView(snap({ state: 'cancelled' }), runtime(false))).toBe('cancelled');
     expect(setupView(snap(), null)).toBe('not_installed');
+    // A sound model download doesn't change the environment's status.
+    expect(setupView(snap({ kind: 'sound_model', state: 'running', installed: true }), runtime(true))).toBe('ready');
+    expect(setupView(snap({ kind: 'sound_model', state: 'failed', installed: true }), runtime(true))).toBe('ready');
+  });
+
+  it('picks the sound model row', () => {
+    expect(soundModelView(snap(), runtime(true))).toBe('missing');
+    expect(soundModelView(snap(), runtime(false))).toBe('hidden');
+    expect(soundModelView(snap({ soundModel: 'ready' }), null)).toBe('ready');
+    expect(soundModelView(snap({ kind: 'full', state: 'running' }), runtime(true))).toBe('hidden');
+    expect(soundModelView(snap({ kind: 'sound_model', state: 'running' }), runtime(true))).toBe('running');
+    expect(soundModelView(snap({ kind: 'sound_model', state: 'failed' }), runtime(true))).toBe('failed');
+    expect(soundModelView(snap({ kind: 'full', state: 'failed' }), runtime(true))).toBe('missing');
+    expect(soundModelStatusText('running')).toBe('Download the sound model (327 MB)');
+    expect(soundModelStatusText('ready')).toBe('Sound model ready');
+    expect(soundModelStatusText('missing')).toBe('Sound model not downloaded');
+    expect(soundModelStatusText('failed')).toBe('Sound model not downloaded');
   });
 
   it('writes the status row', () => {
-    const s = snap({ state: 'running', step: { index: 4, total: 8, key: 'torch' } });
-    expect(setupStatusText('running', s, null)).toBe('Installing · step 4 of 8: Installing PyTorch (the largest download)');
+    const s = snap({ state: 'running', step: { index: 4, total: 9, key: 'torch' } });
+    expect(setupStatusText('running', s, null)).toBe('Installing · step 4 of 9: Installing PyTorch (the largest download)');
     expect(setupStatusText('running', snap({ state: 'running' }), null)).toBe('Installing · step 1 of 8: Finding or installing Python 3.12');
     expect(setupStatusText('ready', s, runtime(true, true))).toBe('Ready · GPU (CUDA)');
     expect(setupStatusText('ready', s, runtime(true))).toBe('Ready · CPU only');
@@ -187,8 +212,77 @@ describe('BoogieMixSetupCard', () => {
   it('keeps showing the intro when the status call fails', async () => {
     vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockRejectedValue(new Error('Server error 500'));
     render(<BoogieMixSetupCard runtime={null} onChanged={vi.fn()} />);
-    expect(screen.getByText('Deep analysis setup')).toBeInTheDocument();
+    expect(screen.getByText('Deep Analysis 2.0')).toBeInTheDocument();
     await waitFor(() => expect(api.boogiemix.deepAnalysisSetup).toHaveBeenCalled());
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('counts the step percent into the setup progress bar', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(
+      snap({ state: 'running', kind: 'full', step: { index: 8, total: 9, key: 'sound_model' }, stepPercent: 50 }),
+    );
+    render(<BoogieMixSetupCard runtime={null} onChanged={vi.fn()} />);
+    expect(await screen.findByText('Installing · step 8 of 9: Download the sound model (327 MB)')).toBeInTheDocument();
+    const bar = screen.getByRole('progressbar', { name: 'Setup progress' }) as HTMLProgressElement;
+    expect(bar.max).toBe(9);
+    expect(bar.value).toBeCloseTo(7.5);
+    expect(screen.queryByTestId('boogiemix-sound-model')).not.toBeInTheDocument();
+  });
+
+  it('downloads the sound model into a ready environment and cancels without asking', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ installed: true, state: 'succeeded', kind: 'full' }));
+    const running = snap({
+      installed: true, state: 'running', kind: 'sound_model', step: { index: 1, total: 1, key: 'sound_model' }, stepPercent: 30,
+    });
+    const download = vi.spyOn(api.boogiemix, 'downloadSoundModel').mockResolvedValue(running);
+    const cancel = vi.spyOn(api.boogiemix, 'cancelDeepAnalysisSetup').mockResolvedValue(snap({
+      installed: true, state: 'cancelled', kind: 'sound_model',
+    }));
+    render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
+    expect(await screen.findByText('Sound model not downloaded')).toBeInTheDocument();
+    expect(screen.getByText('Ready · CPU only')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(download).toHaveBeenCalled());
+    expect(await screen.findByText('Download the sound model (327 MB)')).toBeInTheDocument();
+    // The environment stays ready, with no Remove while the download runs.
+    expect(screen.getByText('Ready · CPU only')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    const bar = screen.getByRole('progressbar', { name: 'Sound model progress' }) as HTMLProgressElement;
+    expect(bar.value).toBe(30);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(cancel).toHaveBeenCalled());
+    expect(screen.queryByText('What was installed so far is deleted.')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Download' })).toBeInTheDocument();
+  });
+
+  it('shows a ready sound model without a Download button', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ installed: true, soundModel: 'ready' }));
+    render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
+    expect(await screen.findByText('Sound model ready')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Download' })).not.toBeInTheDocument();
+  });
+
+  it('shows why a sound model download failed, without offering a reinstall', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({
+      installed: true, state: 'failed', kind: 'sound_model', error: 'exit_code', exitCode: 1, lines: ['Could not download the sound model.'],
+    }));
+    render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
+    expect(await screen.findByText('Sound model not downloaded')).toBeInTheDocument();
+    expect(screen.getByText(/Setup stopped with an error \(code 1\)/)).toBeInTheDocument();
+    expect(screen.getByText('Ready · CPU only')).toBeInTheDocument();
+    expect(screen.queryByText('Setup failed')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show setup output' }));
+    expect(screen.getByTestId('boogiemix-setup-output')).toHaveTextContent('Could not download the sound model.');
+  });
+
+  it('offers the sound model download on Linux and words a refusal with its own size', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ supported: false, freeBytes: GB / 8 }));
+    vi.spyOn(api.boogiemix, 'downloadSoundModel').mockRejectedValue(new Error('low_disk'));
+    render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
+    expect(await screen.findByText(/On Linux, deep analysis is set up by the installer/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect(await screen.findByText('Not enough free space: setup needs 400 MB and 128 MB is free.')).toBeInTheDocument();
   });
 });

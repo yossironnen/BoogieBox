@@ -4,7 +4,7 @@
 #
 # Usage:
 #   bootstrap_env.sh [--python <exe>] [--venv <path>] [--cpu-only|--cuda|--auto]
-#                    [--prime-model] [--force] [--log <file>]
+#                    [--prime-model] [--force] [--log <file>] [--sound-model-dir <dir>]
 #
 # Options:
 #   --python <exe>   Python executable to use (default: auto-detect 3.10+)
@@ -15,6 +15,9 @@
 #   --prime-model    Prime htdemucs model cache after install
 #   --force          Delete and recreate an existing venv
 #   --log <file>     Append all output to a log file in addition to stdout
+#   --sound-model-dir <dir>
+#                    Where the Deep Analysis 2.0 sound model goes (default: $TORCH_HOME/panns when
+#                    TORCH_HOME is set, as install.sh and the systemd unit do; else model-cache/torch/panns)
 
 set -euo pipefail
 
@@ -30,6 +33,9 @@ AUTO=0
 PRIME_MODEL=0
 FORCE=0
 LOG_FILE=""
+SOUND_MODEL_DIR=""
+# install.sh passes the server's TORCH_HOME; read it before the Demucs cache setup below replaces it.
+INCOMING_TORCH_HOME="${TORCH_HOME:-}"
 DEFAULT_DEMUCS_MODEL="htdemucs"
 CUDA_INDEX_URL="https://download.pytorch.org/whl/cu128"
 CPU_INDEX_URL="https://download.pytorch.org/whl/cpu"
@@ -45,6 +51,7 @@ while [[ $# -gt 0 ]]; do
     --prime-model) PRIME_MODEL=1;   shift   ;;
     --force)      FORCE=1;          shift   ;;
     --log)        LOG_FILE="$2";    shift 2 ;;
+    --sound-model-dir) SOUND_MODEL_DIR="$2"; shift 2 ;;
     *) echo "[ERROR] Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -279,9 +286,21 @@ if [[ "$PRIME_MODEL" -eq 1 ]]; then
   fi
 fi
 
+# ── Deep Analysis 2.0 sound model ─────────────────────────────────────────────
+# PANNs CNN14 (327 MB, CC BY 4.0) from Zenodo: resumable, SHA-256 checked. A failure is only a warning; deep
+# analysis works without it and Settings can download it later.
+if [[ -z "$SOUND_MODEL_DIR" ]]; then
+  SOUND_MODEL_DIR="${INCOMING_TORCH_HOME:-$TORCH_HOME_DIR}/panns"
+fi
+echo "[bootstrap_env.sh] Downloading the sound model (327 MB) to ${SOUND_MODEL_DIR}..."
+if ! "$VENV_PY" -u "${SCRIPT_DIR}/sound_model.py" --dest "$SOUND_MODEL_DIR"; then
+  echo "[bootstrap_env.sh] WARNING: The sound model could not be downloaded. Download it later from Settings."
+fi
+
 echo ""
 echo "[bootstrap_env.sh] BoogieMix deep-analysis worker environment ready."
 echo "  Venv:             $VENV_FULL"
 echo "  PyTorch mode:     $TORCH_MODE"
 echo "  Torch model cache: $TORCH_HOME_DIR"
+echo "  Sound model:      $SOUND_MODEL_DIR"
 exit 0
