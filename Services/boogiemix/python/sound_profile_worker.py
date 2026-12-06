@@ -197,7 +197,8 @@ def main(argv=None):
     parser.add_argument('--model-dir', required=True)
     parser.add_argument('--ffmpeg', required=True)
     parser.add_argument('--threads', type=int, default=4)
-    parser.add_argument('--decode-threads', type=int, default=2)
+    # 0 = 4 on a GPU (decoding is the whole cost there), 2 on the CPU (the model is).
+    parser.add_argument('--decode-threads', type=int, default=0)
     parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
     args = parser.parse_args(argv)
 
@@ -214,8 +215,9 @@ def main(argv=None):
         fatal('model_load_failed', str(e))
     emit({'ready': True, 'model': MODEL_ID, 'modelVersion': MODEL_VERSION, 'device': profiler.device,
           'threads': profiler.threads})
+    decode_threads = args.decode_threads or (4 if profiler.device == 'cuda' else 2)
     stdin = (line.decode('utf-8', 'replace') for line in sys.stdin.buffer)
-    run(profiler, args.ffmpeg, stdin, args.decode_threads)
+    run(profiler, args.ffmpeg, stdin, decode_threads)
     return 0
 
 

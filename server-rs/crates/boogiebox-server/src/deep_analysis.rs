@@ -292,7 +292,8 @@ async fn run_tick(
     );
 
     while running_snapshot(&running).0 < settings.max_concurrent {
-        let include_background = !settings.pause_background;
+        // While the sound-profile lane has tracks to do, background jobs wait for it (jobs someone asked for don't).
+        let include_background = !settings.pause_background && !crate::sound_profiles::wants_cpu();
         let claimed = on_db(state, move |state| {
             claim_job(state, include_background, claim_floor)
         })

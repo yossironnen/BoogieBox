@@ -1,16 +1,22 @@
 //! Deep Analysis 2.0 sound profiles (`wip/deep-analysis-2-plan.md`, ADR-0015): where the PANNs sound model lives
 //! and the client for `sound_profile_worker.py`, which turns tracks into 256-number profiles (512 bytes of
-//! little-endian float16). Phase 1 ships the model download and the worker; the lane, table and index that use
-//! them are phase 2.
+//! little-endian float16), the background lane that stores them (`track_sound_profiles`) and the in-memory index
+//! that finds tracks that sound alike.
 //!
 //! Every path and argument is chosen by the server; nothing from a request reaches the command line.
 
+use crate::{lane_failures::LaneFailures, DbPool};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -274,16 +280,6 @@ impl WorkerConfig {
     }
 }
 
-fn hide_window(cmd: &mut Command) {
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(windows))]
-    let _ = cmd;
-}
-
 /// Profiles one batch: writes every request, closes stdin, and hands each result to `on_result` as it arrives
 /// (in request order). Returns the worker's ready line once every request has an answer.
 pub async fn run_batch<F>(
@@ -300,7 +296,7 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    hide_window(&mut cmd);
+    crate::boogiemix_setup::hide_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| WorkerError::Spawn(e.to_string()))?;
 
     // The whole batch goes in at once and stdin closes; the worker decodes ahead and answers as it goes.
@@ -376,13 +372,14 @@ where
         }
     };
 
-    // A worker that answered everything exits on its own once stdin is closed; one that doesn't is stopped.
+    // A worker that answered everything exits on its own once stdin is closed; one that doesn't is stopped, with
+    // the interpreter a venv's launcher started.
     if outcome.is_err()
         || tokio::time::timeout(EXIT_GRACE, child.wait())
             .await
             .is_err()
     {
-        let _ = child.kill().await;
+        crate::boogiemix_setup::kill_tree(&mut child).await;
     }
     if let Some(writer) = writer {
         writer.abort();
@@ -401,6 +398,689 @@ where
             received,
         })
     })
+}
+
+// ── Lane ───────────────────────────────────────────────────────────────────────
+//
+// Profiles every track in the background, a batch of `BATCH` per worker process. It follows deep analysis's
+// switches (off, Pause background), waits while a scan, a mix render or a full setup runs, and takes turns with
+// deep analysis: jobs someone asked for go first; while the lane has work, background deep-analysis jobs wait
+// for it (`wants_cpu`), so the one-off pass over the library isn't starved by days of background analysis.
+
+/// PyTorch threads for the worker (plan §0: default 4, at most about physical cores − 2). No Settings control yet.
+pub const THREADS_KEY: &str = "boogiemixSoundProfileThreads";
+const DEFAULT_THREADS: u32 = 4;
+/// Tracks per worker process (the model loads once per batch; memory stays flat well past this, plan §0).
+const BATCH: usize = 200;
+const LANE_TICK: Duration = Duration::from_secs(60);
+/// How long the lane's claim keeps background deep analysis waiting after the lane last asked.
+const CPU_CLAIM_TTL: Duration = Duration::from_secs(180);
+/// After the worker refuses to start (no PyTorch, unreadable model), the lane waits this long before trying again.
+const FATAL_BACKOFF: Duration = Duration::from_secs(30 * 60);
+
+/// A pass is going (re-entrancy guard).
+static LANE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// A batch is being profiled.
+static WORKING: AtomicBool = AtomicBool::new(false);
+static FAILURES: LaneFailures = LaneFailures::new("sound profiles");
+static CPU_CLAIM: Mutex<Option<Instant>> = Mutex::new(None);
+static FATAL_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// True while a batch is being profiled.
+pub fn is_running() -> bool {
+    WORKING.load(Ordering::SeqCst)
+}
+
+/// Files the lane has given up on since the server started.
+pub fn failed_count() -> usize {
+    FAILURES.count()
+}
+
+/// Whether background deep analysis should wait: the lane has tracks to profile.
+pub fn wants_cpu() -> bool {
+    lock(&CPU_CLAIM).is_some_and(|at| at.elapsed() < CPU_CLAIM_TTL)
+}
+
+fn set_cpu_claim(on: bool) {
+    *lock(&CPU_CLAIM) = on.then(Instant::now);
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// PyTorch threads: the setting (default 4), between 1 and half the logical CPUs minus two.
+pub fn thread_count(raw: Option<&str>, logical_cpus: usize) -> u32 {
+    let cap = (logical_cpus / 2).saturating_sub(2).max(1) as u32;
+    raw.and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(DEFAULT_THREADS)
+        .clamp(1, cap)
+}
+
+/// Why the lane is waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneHold {
+    /// Deep analysis is switched off.
+    Disabled,
+    /// Deep analysis's Pause background is on.
+    Paused,
+    NoModel,
+    Setup,
+    Scan,
+    MixRender,
+    DeepAnalysis,
+}
+
+/// The deep-analysis settings the lane follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LaneSettings {
+    enabled: bool,
+    paused: bool,
+    threads: u32,
+    device: &'static str,
+}
+
+fn setting_bool(conn: &rusqlite::Connection, key: &str, default: bool) -> bool {
+    match boogiebox_db::boogiemix::get_setting(conn, key)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("true") => true,
+        Some("false") => false,
+        _ => default,
+    }
+}
+
+fn lane_settings(conn: &rusqlite::Connection) -> LaneSettings {
+    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+    LaneSettings {
+        enabled: setting_bool(conn, "boogiemixDeepAnalysisEnabled", true),
+        paused: setting_bool(conn, "boogiemixDeepAnalysisPauseBackground", false),
+        threads: thread_count(
+            boogiebox_db::boogiemix::get_setting(conn, THREADS_KEY).as_deref(),
+            logical,
+        ),
+        device: if setting_bool(conn, "boogiemixDeepAnalysisPreferGpu", true) {
+            "auto"
+        } else {
+            "cpu"
+        },
+    }
+}
+
+/// Holds that need no database: a mix render or a full setup.
+fn process_hold() -> Option<LaneHold> {
+    if crate::mix_priority_gate::is_active() {
+        Some(LaneHold::MixRender)
+    } else if crate::boogiemix_setup::hub().is_rebuilding() {
+        Some(LaneHold::Setup)
+    } else {
+        None
+    }
+}
+
+/// Why the lane would wait right now, for the status route (`None`: it can work). Reads the database.
+pub fn current_hold(conn: &rusqlite::Connection, model_ready: bool) -> Option<LaneHold> {
+    let settings = lane_settings(conn);
+    if !settings.enabled {
+        return Some(LaneHold::Disabled);
+    }
+    if settings.paused {
+        return Some(LaneHold::Paused);
+    }
+    if !model_ready {
+        return Some(LaneHold::NoModel);
+    }
+    if let Some(hold) = process_hold() {
+        return Some(hold);
+    }
+    if boogiebox_db::sound_profiles::scan_running(conn).unwrap_or(false) {
+        return Some(LaneHold::Scan);
+    }
+    if boogiebox_db::sound_profiles::deep_analysis_busy(conn).unwrap_or(false) {
+        return Some(LaneHold::DeepAnalysis);
+    }
+    None
+}
+
+/// Starts the lane: a pass now, then every minute until `cancel`. Each tick also drops an idle index.
+pub fn start_sound_profile_scheduler(db: DbPool, cancel: CancellationToken) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(LANE_TICK);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    drop_idle_index();
+                    run_until_done(&db, &cancel).await;
+                }
+            }
+        }
+    });
+}
+
+/// Profiles batches until nothing is left or something asks the lane to wait.
+pub async fn run_until_done(db: &DbPool, cancel: &CancellationToken) {
+    if lock(&FATAL_UNTIL).is_some_and(|until| Instant::now() < until) {
+        return;
+    }
+    let ready = tokio::task::spawn_blocking(|| {
+        let model_dir = installed_model_dir();
+        (model_dir, worker_script())
+    })
+    .await;
+    let Ok((Some(model_dir), Some(script))) = ready else {
+        set_cpu_claim(false);
+        return;
+    };
+    let mut source = RealWorker {
+        python: None,
+        script,
+        model_dir,
+        ffmpeg: crate::ffmpeg::resolve_ffmpeg(),
+    };
+    run_lane(db, cancel, &mut source).await;
+}
+
+/// Where the lane gets its worker command.
+trait WorkerSource {
+    async fn command(&mut self, settings: &LaneSettings) -> Option<Command>;
+}
+
+/// The real worker: the BoogieMix Python (looked up once per pass, only when there is work).
+struct RealWorker {
+    python: Option<Option<(PathBuf, Vec<String>)>>,
+    script: PathBuf,
+    model_dir: PathBuf,
+    ffmpeg: PathBuf,
+}
+
+impl WorkerSource for RealWorker {
+    async fn command(&mut self, settings: &LaneSettings) -> Option<Command> {
+        if self.python.is_none() {
+            self.python = Some(crate::deep_analysis::python_command().await);
+        }
+        let (python, python_args) = self.python.as_ref()?.as_ref()?;
+        Some(
+            WorkerConfig {
+                python: python.clone(),
+                python_args: python_args.clone(),
+                script: self.script.clone(),
+                model_dir: self.model_dir.clone(),
+                ffmpeg: self.ffmpeg.clone(),
+                threads: settings.threads,
+                device: settings.device,
+            }
+            .command(),
+        )
+    }
+}
+
+/// What one look at the database found.
+enum Step {
+    Hold,
+    Done,
+    Work {
+        settings: LaneSettings,
+        work: Vec<boogiebox_db::sound_profiles::ProfileWork>,
+        deep_busy: bool,
+    },
+}
+
+/// The lane loop, with the worker command supplied by the caller (tests use a stand-in worker).
+async fn run_lane(db: &DbPool, cancel: &CancellationToken, source: &mut impl WorkerSource) {
+    if LANE_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let mut keep_claim = false;
+    while !cancel.is_cancelled() && process_hold().is_none() {
+        let skip = FAILURES.skipped();
+        let step = blocking(db, move |conn| {
+            let settings = lane_settings(conn);
+            if !settings.enabled
+                || settings.paused
+                || boogiebox_db::sound_profiles::scan_running(conn)?
+            {
+                return Ok(Step::Hold);
+            }
+            let work = boogiebox_db::sound_profiles::tracks_needing_profiles(
+                conn,
+                MODEL_ID,
+                MODEL_VERSION,
+                BATCH,
+                &skip,
+            )?;
+            if work.is_empty() {
+                return Ok(Step::Done);
+            }
+            let deep_busy = boogiebox_db::sound_profiles::deep_analysis_busy(conn)?;
+            Ok(Step::Work {
+                settings,
+                work,
+                deep_busy,
+            })
+        })
+        .await;
+        let (settings, work) = match step {
+            Ok(Step::Work {
+                deep_busy: true, ..
+            }) => {
+                // Background deep analysis stops taking new jobs; a later tick starts once the running one ends.
+                set_cpu_claim(true);
+                keep_claim = true;
+                break;
+            }
+            Ok(Step::Work { settings, work, .. }) => (settings, work),
+            Ok(Step::Hold | Step::Done) => break,
+            Err(error) => {
+                tracing::warn!("[sound-profiles] lane stopped: {error}");
+                break;
+            }
+        };
+        set_cpu_claim(true);
+        let Some(cmd) = source.command(&settings).await else {
+            tracing::debug!("[sound-profiles] no BoogieMix Python; waiting");
+            break;
+        };
+        match profile_batch(db, cancel, cmd, work).await {
+            BatchEnd::More => {}
+            BatchEnd::Stop => break,
+        }
+    }
+    if !keep_claim {
+        set_cpu_claim(false);
+    }
+    LANE_ACTIVE.store(false, Ordering::SeqCst);
+}
+
+enum BatchEnd {
+    More,
+    Stop,
+}
+
+/// Profiles one batch with one worker process and stores what comes back.
+async fn profile_batch(
+    db: &DbPool,
+    cancel: &CancellationToken,
+    cmd: Command,
+    work: Vec<boogiebox_db::sound_profiles::ProfileWork>,
+) -> BatchEnd {
+    let (present, missing) = tokio::task::spawn_blocking(move || {
+        work.into_iter()
+            .partition::<Vec<_>, _>(|w| Path::new(&w.file_path).is_file())
+    })
+    .await
+    .unwrap_or_default();
+    for w in &missing {
+        FAILURES.note_missing(&w.track_id);
+    }
+    if present.is_empty() {
+        // Nothing in the batch was there: the share may be offline. Try again next tick.
+        tracing::info!(
+            "[sound-profiles] {} files not found; waiting for the next check",
+            missing.len()
+        );
+        return BatchEnd::Stop;
+    }
+    let items: Vec<ProfileRequest> = present
+        .into_iter()
+        .map(|w| ProfileRequest {
+            id: w.track_id,
+            path: PathBuf::from(w.file_path),
+            duration: w.duration,
+        })
+        .collect();
+
+    // A mix render or a full setup stops the batch; what was profiled so far is kept.
+    let batch_cancel = cancel.child_token();
+    let watcher = {
+        let token = batch_cancel.clone();
+        tokio::spawn(async move {
+            while !token.is_cancelled() {
+                if process_hold().is_some() {
+                    token.cancel();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+    };
+    WORKING.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let mut profiles: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut failures: Vec<(String, String)> = Vec::new();
+    let result = run_batch(
+        cmd,
+        &items,
+        &batch_cancel,
+        WORKER_IDLE_TIMEOUT,
+        |item, outcome| match outcome {
+            ProfileOutcome::Profile(bytes) => profiles.push((item.id.clone(), bytes)),
+            ProfileOutcome::Failed(error) => failures.push((item.id.clone(), error)),
+        },
+    )
+    .await;
+    batch_cancel.cancel();
+    let _ = watcher.await;
+
+    for (id, error) in &failures {
+        // Too short or unreadable as a request won't change on a retry.
+        FAILURES.note_failure(id, matches!(error.as_str(), "too_short" | "bad_request"));
+    }
+    let stored = profiles.len();
+    for (id, bytes) in &profiles {
+        index_upsert(id, bytes);
+    }
+    let write = blocking(db, move |conn| {
+        boogiebox_db::sound_profiles::record_profiles(conn, MODEL_ID, MODEL_VERSION, &profiles)
+    })
+    .await;
+    WORKING.store(false, Ordering::SeqCst);
+    if let Err(error) = write {
+        tracing::warn!("[sound-profiles] storing profiles failed: {error}");
+        return BatchEnd::Stop;
+    }
+
+    let secs = started.elapsed().as_secs_f64();
+    match result {
+        Ok(ready) => {
+            tracing::info!(
+                "[sound-profiles] batch: {stored} profiled, {} failed, {} missing, {:.0} s on {} ({} threads)",
+                failures.len(),
+                missing.len(),
+                secs,
+                ready.device,
+                ready.threads
+            );
+            BatchEnd::More
+        }
+        Err(WorkerError::Cancelled { received }) => {
+            tracing::info!("[sound-profiles] batch stopped after {received} tracks");
+            BatchEnd::Stop
+        }
+        Err(WorkerError::Exited { received, .. } | WorkerError::Timeout { received }) => {
+            // The track the worker was on when it died or hung is the likely cause: count it against that file.
+            if let Some(item) = items.get(received) {
+                FAILURES.note_failure(&item.id, false);
+            }
+            tracing::warn!(
+                "[sound-profiles] worker stopped after {received} of {} tracks ({result:?})",
+                items.len()
+            );
+            BatchEnd::More
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[sound-profiles] worker could not run ({error:?}); trying again in 30 minutes"
+            );
+            *lock(&FATAL_UNTIL) = Some(Instant::now() + FATAL_BACKOFF);
+            BatchEnd::Stop
+        }
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    db: &DbPool,
+    work: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        work(&conn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+// ── Index ──────────────────────────────────────────────────────────────────────
+//
+// Every current profile as unit-length f32 (60k tracks ≈ 60 MB), loaded on first use in short reads, kept up to
+// date as the lane stores profiles, and dropped after `INDEX_IDLE` unused. Search is brute-force cosine (a dot
+// product of unit vectors): 60k × 256 multiply-adds, a few milliseconds.
+
+pub const PROFILE_DIMS: usize = PROFILE_BYTES / 2;
+const INDEX_PAGE: usize = 5000;
+const INDEX_IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Profiles in memory.
+#[derive(Default)]
+pub struct SoundIndex {
+    ids: Vec<String>,
+    positions: HashMap<String, usize>,
+    vectors: Vec<f32>,
+}
+
+impl SoundIndex {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Adds or replaces a profile; a silent (all-zero) or malformed profile is left out.
+    pub fn upsert(&mut self, id: &str, profile: &[u8]) {
+        let Some(vector) = unit_vector(profile) else {
+            return;
+        };
+        match self.positions.get(id) {
+            Some(&at) => {
+                self.vectors[at * PROFILE_DIMS..(at + 1) * PROFILE_DIMS].copy_from_slice(&vector)
+            }
+            None => {
+                self.positions.insert(id.to_string(), self.ids.len());
+                self.ids.push(id.to_string());
+                self.vectors.extend_from_slice(&vector);
+            }
+        }
+    }
+
+    pub fn vector(&self, id: &str) -> Option<&[f32]> {
+        self.positions
+            .get(id)
+            .map(|&at| &self.vectors[at * PROFILE_DIMS..(at + 1) * PROFILE_DIMS])
+    }
+
+    /// The `limit` tracks most like `seed` (cosine, highest first), among those `accept` lets through.
+    pub fn nearest(
+        &self,
+        seed: &[f32],
+        limit: usize,
+        mut accept: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, f32)> {
+        if seed.len() != PROFILE_DIMS || limit == 0 {
+            return Vec::new();
+        }
+        let mut scored: Vec<(usize, f32)> = self
+            .vectors
+            .as_chunks::<PROFILE_DIMS>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (i, v.iter().zip(seed).map(|(a, b)| a * b).sum::<f32>()))
+            .collect();
+        scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        scored
+            .into_iter()
+            .filter(|(i, _)| accept(&self.ids[*i]))
+            .take(limit)
+            .map(|(i, score)| (self.ids[i].clone(), score))
+            .collect()
+    }
+}
+
+/// An IEEE half-precision number as f32.
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((bits >> 10) & 0x1f);
+    let fraction = f32::from(bits & 0x3ff);
+    match exponent {
+        0 => sign * fraction * 2f32.powi(-24),
+        31 if fraction == 0.0 => sign * f32::INFINITY,
+        31 => f32::NAN,
+        _ => sign * (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
+    }
+}
+
+/// A stored profile as a unit-length vector; `None` when it is malformed, silent or not finite.
+pub fn unit_vector(profile: &[u8]) -> Option<Vec<f32>> {
+    if profile.len() != PROFILE_BYTES {
+        return None;
+    }
+    let vector: Vec<f32> = profile
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| f16_to_f32(u16::from_le_bytes(*b)))
+        .collect();
+    let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    (norm.is_finite() && norm > 0.0).then(|| vector.into_iter().map(|x| x / norm).collect())
+}
+
+struct LoadedIndex {
+    index: SoundIndex,
+    last_used: Instant,
+}
+
+static INDEX: Mutex<Option<LoadedIndex>> = Mutex::new(None);
+static INDEX_LOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Keeps a loaded index current (the lane calls it for every profile it stores).
+fn index_upsert(id: &str, profile: &[u8]) {
+    if let Some(loaded) = lock(&INDEX).as_mut() {
+        loaded.index.upsert(id, profile);
+    }
+}
+
+fn drop_idle_index() {
+    let mut slot = lock(&INDEX);
+    if slot
+        .as_ref()
+        .is_some_and(|l| l.last_used.elapsed() >= INDEX_IDLE)
+    {
+        *slot = None;
+        tracing::debug!("[sound-profiles] index dropped after being idle");
+    }
+}
+
+/// Runs `f` on the index, loading it first if needed (page by page, the DB lock released between pages).
+pub async fn with_index<T>(db: &DbPool, f: impl FnOnce(&SoundIndex) -> T) -> Result<T, String> {
+    {
+        let mut slot = lock(&INDEX);
+        if let Some(loaded) = slot.as_mut() {
+            loaded.last_used = Instant::now();
+            return Ok(f(&loaded.index));
+        }
+    }
+    let _loading = INDEX_LOAD.lock().await;
+    if lock(&INDEX).is_none() {
+        let mut index = SoundIndex::default();
+        let mut after = String::new();
+        loop {
+            let from = after.clone();
+            let page = blocking(db, move |conn| {
+                boogiebox_db::sound_profiles::profiles_page(
+                    conn,
+                    MODEL_ID,
+                    MODEL_VERSION,
+                    &from,
+                    INDEX_PAGE,
+                )
+            })
+            .await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = last.clone();
+            let full = page.len() == INDEX_PAGE;
+            for (id, profile) in &page {
+                index.upsert(id, profile);
+            }
+            if !full {
+                break;
+            }
+        }
+        tracing::info!("[sound-profiles] index loaded: {} profiles", index.len());
+        *lock(&INDEX) = Some(LoadedIndex {
+            index,
+            last_used: Instant::now(),
+        });
+    }
+    let mut slot = lock(&INDEX);
+    let loaded = slot.as_mut().ok_or("index not loaded")?;
+    loaded.last_used = Instant::now();
+    Ok(f(&loaded.index))
+}
+
+/// The tracks that sound most like `track_id` (its preferred copy's profile), best first, among those `accept`
+/// lets through; the seed itself is left out. `None` when the track has no profile.
+pub async fn similar_tracks(
+    db: &DbPool,
+    track_id: &str,
+    limit: usize,
+    mut accept: impl FnMut(&str) -> bool,
+) -> Result<Option<Vec<(String, f32)>>, String> {
+    let id = track_id.to_string();
+    let Some(owner) = blocking(db, move |conn| {
+        boogiebox_db::sound_profiles::profile_owner(conn, &id)
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    with_index(db, |index| {
+        let seed = index.vector(&owner)?.to_vec();
+        Some(index.nearest(&seed, limit, |candidate| {
+            candidate != owner && accept(candidate)
+        }))
+    })
+    .await
+}
+
+// ── Status ─────────────────────────────────────────────────────────────────────
+
+/// What `GET /api/boogiemix/sound-profiles/status` returns.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaneStatus {
+    pub model_ready: bool,
+    pub profiled: i64,
+    pub total: i64,
+    /// A batch is being profiled now.
+    pub running: bool,
+    /// Files given up on since the server started.
+    pub failed: usize,
+    /// Deep analysis's Pause background is on (or deep analysis is off).
+    pub paused: bool,
+    /// Why the lane is waiting, when it is.
+    pub hold: Option<LaneHold>,
+}
+
+/// The lane's status (reads the database briefly and checks the model file).
+pub async fn status(db: &DbPool) -> Result<LaneStatus, String> {
+    let model_ready = tokio::task::spawn_blocking(|| installed_model_dir().is_some())
+        .await
+        .unwrap_or(false);
+    blocking(db, move |conn| {
+        let counts = boogiebox_db::sound_profiles::profile_counts(conn, MODEL_ID, MODEL_VERSION)?;
+        let hold = current_hold(conn, model_ready);
+        Ok(LaneStatus {
+            model_ready,
+            profiled: counts.profiled,
+            total: counts.total,
+            running: is_running(),
+            failed: failed_count(),
+            paused: matches!(hold, Some(LaneHold::Disabled | LaneHold::Paused)),
+            hold: if is_running() { None } else { hold },
+        })
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -750,6 +1430,294 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(WorkerError::Spawn(_))));
+    }
+
+    // ── Lane and index ──
+
+    static LANE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// 256 float16 numbers from half-precision bit patterns, the rest zero.
+    fn half_profile(bits: &[u16]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PROFILE_BYTES);
+        for i in 0..PROFILE_DIMS {
+            out.extend_from_slice(&bits.get(i).copied().unwrap_or(0).to_le_bytes());
+        }
+        out
+    }
+
+    const ONE: u16 = 0x3C00;
+    const MINUS_ONE: u16 = 0xBC00;
+
+    #[test]
+    fn thread_count_defaults_to_four_within_the_machine() {
+        assert_eq!(thread_count(None, 32), 4);
+        assert_eq!(thread_count(Some(" 6 "), 32), 6);
+        assert_eq!(thread_count(Some("64"), 32), 14);
+        assert_eq!(thread_count(Some("0"), 32), 1);
+        assert_eq!(thread_count(Some("x"), 20), 4);
+        assert_eq!(thread_count(None, 8), 2);
+        assert_eq!(thread_count(None, 2), 1);
+    }
+
+    #[test]
+    fn half_precision_numbers_convert() {
+        assert_eq!(f16_to_f32(0), 0.0);
+        assert_eq!(f16_to_f32(ONE), 1.0);
+        assert_eq!(f16_to_f32(0xC000), -2.0);
+        assert_eq!(f16_to_f32(0x7BFF), 65504.0);
+        assert_eq!(f16_to_f32(0x0001), 2f32.powi(-24));
+        assert_eq!(f16_to_f32(0x3555), 0.333_251_95);
+        assert_eq!(f16_to_f32(0x7C00), f32::INFINITY);
+        assert!(f16_to_f32(0x7E00).is_nan());
+    }
+
+    #[test]
+    fn the_index_ranks_by_cosine_and_skips_silent_profiles() {
+        assert!(unit_vector(&half_profile(&[])).is_none(), "silent");
+        assert!(unit_vector(&[0; 10]).is_none(), "malformed");
+        let mut index = SoundIndex::default();
+        index.upsert("a", &half_profile(&[ONE]));
+        index.upsert("b", &half_profile(&[ONE, ONE]));
+        index.upsert("c", &half_profile(&[0, ONE]));
+        index.upsert("d", &half_profile(&[MINUS_ONE]));
+        index.upsert("silent", &half_profile(&[]));
+        assert_eq!(index.len(), 4);
+        let seed = index.vector("a").unwrap().to_vec();
+        let found = index.nearest(&seed, 10, |id| id != "a");
+        let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "d"]);
+        assert!((found[0].1 - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((found[2].1 + 1.0).abs() < 1e-6);
+        assert_eq!(index.nearest(&seed, 1, |_| true).len(), 1);
+        assert!(index.nearest(&[1.0], 5, |_| true).is_empty());
+        // Replacing a profile moves the track.
+        index.upsert("d", &half_profile(&[ONE]));
+        assert_eq!(index.len(), 4);
+        assert_eq!(index.nearest(&seed, 1, |id| id != "a")[0].0, "d");
+    }
+
+    fn lane_db(dir: &Path, tracks: &[(&str, bool)]) -> DbPool {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT);
+             CREATE TABLE tracks (id TEXT PRIMARY KEY, file_path TEXT NOT NULL, duration REAL NOT NULL DEFAULT 0,
+               added_at TEXT, copy_of TEXT);",
+        )
+        .unwrap();
+        boogiebox_db::sound_profiles::ensure_sound_profiles_schema(&conn).unwrap();
+        for (i, (id, exists)) in tracks.iter().enumerate() {
+            let path = dir.join(format!("{id}.flac"));
+            if *exists {
+                std::fs::write(&path, b"x").unwrap();
+            }
+            conn.execute(
+                "INSERT INTO tracks VALUES (?1, ?2, 180, ?3, NULL)",
+                rusqlite::params![id, path.to_string_lossy(), format!("2026-01-{:02}", i + 1)],
+            )
+            .unwrap();
+        }
+        std::sync::Arc::new(std::sync::Mutex::new(conn))
+    }
+
+    fn lane_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bb-sound-lane-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Hands out one stand-in worker per batch from `runs`; `None` once they are used up (like a missing Python).
+    struct FakeSource {
+        runs: Vec<Vec<String>>,
+        calls: usize,
+    }
+
+    impl WorkerSource for FakeSource {
+        async fn command(&mut self, _settings: &LaneSettings) -> Option<Command> {
+            self.calls += 1;
+            (!self.runs.is_empty()).then(|| fake(&self.runs.remove(0), false))
+        }
+    }
+
+    fn one_profile_line(id: &str) -> String {
+        format!(
+            r#"{{"id":"{id}","profile":"{}"}}"#,
+            STANDARD.encode(half_profile(&[ONE]))
+        )
+    }
+
+    fn stored(db: &DbPool) -> Vec<String> {
+        let conn = db.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT track_id FROM track_sound_profiles ORDER BY track_id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_lane_stores_profiles_counts_failures_and_lets_go_of_the_cpu() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        FAILURES.clear();
+        *lock(&INDEX) = None;
+        let dir = lane_dir("store");
+        let db = lane_db(
+            &dir,
+            &[("t1", true), ("t2", true), ("t3", true), ("t4", false)],
+        );
+        let mut source = FakeSource {
+            runs: vec![
+                vec![
+                    READY.to_string(),
+                    one_profile_line("t3"),
+                    r#"{"id":"t2","error":"decode_failed"}"#.to_string(),
+                    one_profile_line("t1"),
+                ],
+                vec![
+                    READY.to_string(),
+                    r#"{"id":"t2","error":"decode_failed"}"#.to_string(),
+                ],
+            ],
+            calls: 0,
+        };
+        run_lane(&db, &CancellationToken::new(), &mut source).await;
+        assert_eq!(stored(&db), ["t1", "t3"]);
+        // Newest first: t4's file is missing (left alone, not a failure); t2 failed twice; the third batch found
+        // no Python and stopped the pass.
+        assert_eq!(source.calls, 3);
+        assert!(FAILURES.skipped().contains("t4"));
+        assert_eq!(failed_count(), 0);
+        assert!(!wants_cpu());
+        assert!(!is_running());
+        let counts = boogiebox_db::sound_profiles::profile_counts(
+            &db.lock().unwrap(),
+            MODEL_ID,
+            MODEL_VERSION,
+        )
+        .unwrap();
+        assert_eq!((counts.profiled, counts.total), (2, 4));
+
+        // The index loads what the lane stored, and a copy finds its preferred track's neighbours.
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO tracks VALUES ('t1b', 'x', 180, '2026-02-01', 't1')",
+                [],
+            )
+            .unwrap();
+        let near = similar_tracks(&db, "t1b", 5, |_| true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].0, "t3");
+        assert!(similar_tracks(&db, "t2", 5, |_| true)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(similar_tracks(&db, "nope", 5, |_| true)
+            .await
+            .unwrap()
+            .is_none());
+        *lock(&INDEX) = None;
+        FAILURES.clear();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_lane_follows_pause_and_waits_for_deep_analysis_jobs() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        FAILURES.clear();
+        set_cpu_claim(false);
+        let dir = lane_dir("hold");
+        let db = lane_db(&dir, &[("t1", true)]);
+        let mut source = FakeSource {
+            runs: Vec::new(),
+            calls: 0,
+        };
+        let pause = |value: &str| {
+            boogiebox_db::upsert_setting(
+                &db.lock().unwrap(),
+                "boogiemixDeepAnalysisPauseBackground",
+                value,
+            )
+            .unwrap()
+        };
+        pause("true");
+        run_lane(&db, &CancellationToken::new(), &mut source).await;
+        assert_eq!(source.calls, 0);
+        assert!(!wants_cpu());
+        assert_eq!(
+            current_hold(&db.lock().unwrap(), true),
+            Some(LaneHold::Paused)
+        );
+
+        // A running deep-analysis job: the lane waits but claims the CPU, so background jobs stop starting.
+        pause("false");
+        db.lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE deep_analysis_jobs (id TEXT PRIMARY KEY, status TEXT, priority INTEGER);
+                 INSERT INTO deep_analysis_jobs VALUES ('d1', 'running', 10);",
+            )
+            .unwrap();
+        run_lane(&db, &CancellationToken::new(), &mut source).await;
+        assert_eq!(source.calls, 0);
+        assert!(wants_cpu());
+        assert_eq!(
+            current_hold(&db.lock().unwrap(), true),
+            Some(LaneHold::DeepAnalysis)
+        );
+        assert_eq!(
+            current_hold(&db.lock().unwrap(), false),
+            Some(LaneHold::NoModel)
+        );
+
+        // Once it ends, the lane works (here: no Python, so it stops) and lets go of the CPU.
+        db.lock()
+            .unwrap()
+            .execute("UPDATE deep_analysis_jobs SET status = 'done'", [])
+            .unwrap();
+        assert_eq!(current_hold(&db.lock().unwrap(), true), None);
+        run_lane(&db, &CancellationToken::new(), &mut source).await;
+        assert_eq!(source.calls, 1);
+        assert!(!wants_cpu());
+
+        // A mix render holds the lane before it looks at the database.
+        let priority = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
+        run_lane(&db, &CancellationToken::new(), &mut source).await;
+        assert_eq!(source.calls, 1);
+        drop(priority);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn status_reports_counts_and_the_hold() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        let dir = lane_dir("status");
+        let db = lane_db(&dir, &[("t1", true), ("t2", true)]);
+        boogiebox_db::sound_profiles::record_profiles(
+            &db.lock().unwrap(),
+            MODEL_ID,
+            MODEL_VERSION,
+            &[("t1".into(), half_profile(&[ONE]))],
+        )
+        .unwrap();
+        boogiebox_db::upsert_setting(&db.lock().unwrap(), "boogiemixDeepAnalysisEnabled", "false")
+            .unwrap();
+        let status = status(&db).await.unwrap();
+        assert_eq!((status.profiled, status.total), (1, 2));
+        assert!(status.paused);
+        assert_eq!(status.hold, Some(LaneHold::Disabled));
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["hold"], "disabled");
+        assert!(json.get("modelReady").is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The real worker, started the way the server starts it (phase 0 §0: test this first on Windows).

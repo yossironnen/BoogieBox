@@ -876,6 +876,21 @@ export interface BoogieMixSetupSnapshot {
   soundModelRequiredBytes: number;
 }
 
+/** `GET /boogiemix/sound-profiles/status`: Deep Analysis 2.0 sound profiles. */
+export interface SoundProfilesStatus {
+  modelReady: boolean;
+  profiled: number;
+  /** Tracks that need a profile (copies share their preferred track's). */
+  total: number;
+  /** A batch is being profiled now. */
+  running: boolean;
+  /** Files given up on since the server started. */
+  failed: number;
+  paused: boolean;
+  /** Why the lane is waiting, when it is. */
+  hold: 'disabled' | 'paused' | 'no_model' | 'setup' | 'scan' | 'mix_render' | 'deep_analysis' | null;
+}
+
 /** Per-playlist deep analysis progress returned by the progress endpoint. */
 export interface PlaylistDeepAnalysisProgress {
   total: number;

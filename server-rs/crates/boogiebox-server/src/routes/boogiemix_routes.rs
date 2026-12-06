@@ -209,6 +209,10 @@ pub fn boogiemix_router(state: SharedState) -> Router {
             "/api/boogiemix/deep-analysis/setup/sound-model",
             post(deep_setup_sound_model_handler),
         )
+        .route(
+            "/api/boogiemix/sound-profiles/status",
+            get(sound_profiles_status_handler),
+        )
         .with_state(state)
 }
 
@@ -1189,6 +1193,20 @@ async fn deep_setup_install_handler(
 
 async fn deep_setup_cancel_handler(AdminUser(_user): AdminUser) -> Response {
     setup_result(crate::boogiemix_setup::hub().cancel()).await
+}
+
+/// Deep Analysis 2.0 sound profiles: how many tracks have one and what the lane is doing.
+async fn sound_profiles_status_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+) -> Response {
+    let Some(db) = get_db(&state) else {
+        return db_not_configured();
+    };
+    match crate::sound_profiles::status(&db).await {
+        Ok(status) => (StatusCode::OK, Json(status)).into_response(),
+        Err(e) => internal_error(&e),
+    }
 }
 
 /// Downloads the Deep Analysis 2.0 sound model on its own (Windows and Linux).

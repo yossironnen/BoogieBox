@@ -9,13 +9,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { hybridControlStyles } from '../hybridPreview';
-import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot } from '../types';
+import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot, SoundProfilesStatus } from '../types';
 import { formatBytes } from '../utils';
 import ConfirmModal from './ConfirmModal';
 
 type Runtime = BoogieMixDeepAnalysisStatus['runtime'];
 
 const POLL_MS = 2000;
+/** How often the profile count refreshes while the lane works. */
+const PROFILES_POLL_MS = 30_000;
 const OUTPUT_LINES = 50;
 
 export const SETUP_STEP_LABELS: Record<string, string> = {
@@ -100,6 +102,11 @@ export function soundModelView(snap: BoogieMixSetupSnapshot, runtime: Runtime): 
   if (snap.soundModel === 'ready') return 'ready';
   if (snap.state === 'running' || !runtime?.enabled) return 'hidden';
   return own && snap.state === 'failed' ? 'failed' : 'missing';
+}
+
+/** The progress line under a ready sound model. */
+export function soundProfilesText(status: Pick<SoundProfilesStatus, 'profiled' | 'total'>): string {
+  return `${status.profiled.toLocaleString()} of ${status.total.toLocaleString()} tracks have a sound profile`;
 }
 
 /** The sound model row's text. */
@@ -207,6 +214,7 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<Pending>(null);
   const [showOutput, setShowOutput] = useState(false);
+  const [profiles, setProfiles] = useState<SoundProfilesStatus | null>(null);
   const wasRunning = useRef(false);
   const onChangedRef = useRef(onChanged);
   onChangedRef.current = onChanged;
@@ -220,6 +228,23 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  const modelReady = snap?.soundModel === 'ready';
+  useEffect(() => {
+    if (!modelReady) return undefined;
+    let alive = true;
+    const loadProfiles = async () => {
+      try {
+        const status = await api.boogiemix.soundProfilesStatus();
+        if (alive) setProfiles(status);
+      } catch {
+        // Keep the last count.
+      }
+    };
+    void loadProfiles();
+    const timer = setInterval(() => { void loadProfiles(); }, PROFILES_POLL_MS);
+    return () => { alive = false; clearInterval(timer); };
+  }, [modelReady]);
 
   const running = snap?.state === 'running';
   useEffect(() => {
@@ -345,6 +370,11 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
             <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex' }}><SoundIcon /></span>
             <span>{soundModelStatusText(sound)}</span>
           </div>
+          {sound === 'ready' && profiles && profiles.total > 0 && (
+            <div data-testid="sound-profiles-progress" style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>
+              {soundProfilesText(profiles)}
+            </div>
+          )}
           {sound === 'running' && (
             <progress
               aria-label="Sound model progress"

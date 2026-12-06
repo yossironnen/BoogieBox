@@ -92,7 +92,7 @@ export interface ServerJobs {
 }
 
 export interface BackgroundLaneRow {
-  lane: 'loudness' | 'bpm' | 'waveforms' | string;
+  lane: 'loudness' | 'bpm' | 'waveforms' | 'sound_profiles' | string;
   waiting: number;
 }
 

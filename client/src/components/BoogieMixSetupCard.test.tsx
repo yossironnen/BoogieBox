@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot } from '../types';
 import BoogieMixSetupCard, {
-  setupReason, setupStatusText, setupStepLabel, setupView, soundModelStatusText, soundModelView,
+  setupReason, setupStatusText, setupStepLabel, setupView, soundModelStatusText, soundModelView, soundProfilesText,
 } from './BoogieMixSetupCard';
 
 const GB = 1024 * 1024 * 1024;
@@ -82,6 +82,7 @@ describe('setup helpers', () => {
     expect(soundModelStatusText('ready')).toBe('Sound model ready');
     expect(soundModelStatusText('missing')).toBe('Sound model not downloaded');
     expect(soundModelStatusText('failed')).toBe('Sound model not downloaded');
+    expect(soundProfilesText({ profiled: 18_250, total: 59_731 })).toBe('18,250 of 59,731 tracks have a sound profile');
   });
 
   it('writes the status row', () => {
@@ -255,11 +256,25 @@ describe('BoogieMixSetupCard', () => {
     expect(await screen.findByRole('button', { name: 'Download' })).toBeInTheDocument();
   });
 
-  it('shows a ready sound model without a Download button', async () => {
+  it('shows a ready sound model with the profile count and no Download button', async () => {
     vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ installed: true, soundModel: 'ready' }));
+    const counts = vi.spyOn(api.boogiemix, 'soundProfilesStatus').mockResolvedValue({
+      modelReady: true, profiled: 1200, total: 4000, running: true, failed: 0, paused: false, hold: null,
+    });
     render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
     expect(await screen.findByText('Sound model ready')).toBeInTheDocument();
+    expect(await screen.findByText('1,200 of 4,000 tracks have a sound profile')).toBeInTheDocument();
+    expect(counts).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Download' })).not.toBeInTheDocument();
+  });
+
+  it('asks for the profile count only once the model is there', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ installed: true }));
+    const counts = vi.spyOn(api.boogiemix, 'soundProfilesStatus');
+    render(<BoogieMixSetupCard runtime={runtime(true)} onChanged={vi.fn()} />);
+    expect(await screen.findByText('Sound model not downloaded')).toBeInTheDocument();
+    expect(counts).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('sound-profiles-progress')).not.toBeInTheDocument();
   });
 
   it('shows why a sound model download failed, without offering a reinstall', async () => {

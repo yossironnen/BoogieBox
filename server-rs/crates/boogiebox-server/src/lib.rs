@@ -513,6 +513,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
     waveform_map::start_waveform_map_scheduler(db_pool.clone(), cancel.clone());
     bpm_analysis::start_bpm_analysis_scheduler(db_pool.clone(), cancel.clone());
     loudness_analysis::start_loudness_scheduler(db_pool.clone(), cancel.clone());
+    sound_profiles::start_sound_profile_scheduler(db_pool.clone(), cancel.clone());
     radio_metadata::start_radio_metadata_scheduler(
         db_pool.clone(),
         s.http_client.clone(),

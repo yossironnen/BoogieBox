@@ -419,7 +419,8 @@ async fn read_lines<R: AsyncRead + Unpin>(reader: R, inner: Arc<Mutex<Inner>>) {
     }
 }
 
-fn hide_window(cmd: &mut Command) {
+/// No console window for a child process on Windows (the server may run without one).
+pub(crate) fn hide_window(cmd: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -429,8 +430,9 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Stops the script and everything it started (Python, pip, the Python installer).
-async fn kill_tree(child: &mut Child) {
+/// Stops a process and everything it started (Python, pip, the Python installer; a venv's `python.exe` is a
+/// launcher that starts the real interpreter as a child).
+pub(crate) async fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     if let Some(pid) = child.id() {
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());

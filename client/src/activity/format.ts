@@ -119,6 +119,7 @@ const BACKGROUND_LANE: Record<string, { name: string; state: string }> = {
   loudness: { name: 'Volume levelling', state: 'measuring' },
   bpm: { name: 'BPM analysis', state: 'running' },
   waveforms: { name: 'Waveforms', state: 'running' },
+  sound_profiles: { name: 'Sound profiles', state: 'running' },
 };
 
 /** `Volume levelling · measuring, 1,234 tracks waiting`. */

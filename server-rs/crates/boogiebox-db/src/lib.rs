@@ -22,6 +22,7 @@ pub mod scrobble;
 pub mod smart_playlists;
 pub mod smart_steer;
 pub mod smart_suggest;
+pub mod sound_profiles;
 pub mod subsonic;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -937,6 +938,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-13-album-edition-key",
             apply: editions::ensure_album_edition_key_schema,
+        },
+        Migration {
+            id: "2026-12-14-track-sound-profiles",
+            apply: sound_profiles::ensure_sound_profiles_schema,
         },
     ]
 }
