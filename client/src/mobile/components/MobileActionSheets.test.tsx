@@ -9,6 +9,7 @@ import { api } from '../../api';
 import type { ArtistLink, Playlist } from '../../types';
 import { MobilePlaylistEditorSheet, useMobileTrackActions } from './MobileActionSheets';
 import { favouritesStore } from '../../favourites';
+import { SOUNDS_LIKE_EVENT, resetSoundProfilesAvailability, type SoundsLikeRequest } from '../../soundsLike/soundsLike';
 vi.mock('../../api', () => ({
   api: {
     albumArtUrl: vi.fn((albumId: string, size: number) => `/api/albums/${albumId}/art?size=${size}`),
@@ -17,6 +18,7 @@ vi.mock('../../api', () => ({
       addTrack: vi.fn(),
     },
     favourites: { ids: vi.fn(), add: vi.fn().mockResolvedValue({ ok: true }), remove: vi.fn().mockResolvedValue({ ok: true }) },
+    boogiemix: { soundProfilesStatus: vi.fn().mockResolvedValue({ profiled: 0, total: 0 }) },
   },
 }));
 
@@ -159,6 +161,25 @@ describe('MobileActionSheets', () => {
     fireEvent.click(within(chooser).getByRole('menuitem', { name: /Guest/ }));
     expect(onOpenArtist).toHaveBeenCalledWith(guest);
     await waitFor(() => expect(screen.queryByRole('menu', { name: 'Go to artist' })).not.toBeInTheDocument());
+  });
+
+  it('offers Sounds Like This and Sound Radio once sound profiles exist', async () => {
+    resetSoundProfilesAvailability();
+    vi.mocked(api.boogiemix.soundProfilesStatus).mockResolvedValueOnce({
+      modelReady: true, profiled: 5, total: 9, running: false, failed: 0, paused: false, hold: null,
+    });
+    const seen: SoundsLikeRequest[] = [];
+    const listener = (e: Event) => seen.push((e as CustomEvent<SoundsLikeRequest>).detail);
+    window.addEventListener(SOUNDS_LIKE_EVENT, listener);
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(await screen.findByRole('button', { name: 'Sounds Like This' })).toBeInTheDocument();
+    expect(screen.getByText('Tracks with a similar sound')).toBeInTheDocument();
+    expect(screen.getByText('Play this track, then similar ones')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sound Radio' }));
+    window.removeEventListener(SOUNDS_LIKE_EVENT, listener);
+    expect(seen).toEqual([{ trackId: '22', mode: 'radio' }]);
+    resetSoundProfilesAvailability();
   });
 
   it('has no Go To Artist entry without credited artists or a handler', async () => {

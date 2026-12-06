@@ -15,6 +15,7 @@ import {
   type ContextTarget,
 } from '../components/ContextMenu';
 import { favouritesStore } from '../favourites';
+import { SOUNDS_LIKE_EVENT, resetSoundProfilesAvailability, type SoundsLikeRequest } from '../soundsLike/soundsLike';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -26,6 +27,7 @@ const { apiMock } = vi.hoisted(() => ({
     },
     albumTracks: vi.fn(),
     favourites: { ids: vi.fn(), add: vi.fn(), remove: vi.fn() },
+    boogiemix: { soundProfilesStatus: vi.fn() },
     crossfade: {
       config: vi.fn(),
       overrides: vi.fn(),
@@ -165,6 +167,35 @@ describe('ContextMenuRoot', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     expect(callbacks.onDelete).toHaveBeenCalled();
     expect(screen.queryByText('Mix')).not.toBeInTheDocument();
+  });
+
+  it('offers Sounds Like This and Sound Radio for library tracks once sound profiles exist', async () => {
+    resetSoundProfilesAvailability();
+    apiMock.boogiemix.soundProfilesStatus.mockResolvedValue({ profiled: 12, total: 40 });
+    render(<ContextMenuRoot />);
+    const seen: SoundsLikeRequest[] = [];
+    const listener = (e: Event) => seen.push((e as CustomEvent<SoundsLikeRequest>).detail);
+    window.addEventListener(SOUNDS_LIKE_EVENT, listener);
+    await open({ kind: 'track', trackId: '7', title: 'Song' });
+    fireEvent.click(await screen.findByRole('button', { name: /Sounds Like This/ }));
+    await open({ kind: 'track', trackId: '7', title: 'Song' });
+    fireEvent.click(await screen.findByRole('button', { name: /Sound Radio/ }));
+    window.removeEventListener(SOUNDS_LIKE_EVENT, listener);
+    expect(seen).toEqual([{ trackId: '7', mode: 'list' }, { trackId: '7', mode: 'radio' }]);
+    // A BoogieMix render is not a library track.
+    await open({ kind: 'track', trackId: 'boogiemix:3', title: 'Mix' });
+    expect(screen.queryByRole('button', { name: /Sound Radio/ })).toBeNull();
+    resetSoundProfilesAvailability();
+  });
+
+  it('leaves both entries out while no track has a sound profile', async () => {
+    resetSoundProfilesAvailability();
+    apiMock.boogiemix.soundProfilesStatus.mockResolvedValue({ profiled: 0, total: 40 });
+    render(<ContextMenuRoot />);
+    await open({ kind: 'track', trackId: '7', title: 'Song' });
+    await waitFor(() => expect(apiMock.boogiemix.soundProfilesStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Sounds Like This/ })).toBeNull();
+    resetSoundProfilesAvailability();
   });
 
   it('fires the Info entry as a global event and closes the menu', async () => {

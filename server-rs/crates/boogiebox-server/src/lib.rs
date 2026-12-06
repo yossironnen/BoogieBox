@@ -498,6 +498,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
     s.plays.reset();
     s.activity.reset();
     s.native.reset();
+    sound_profiles::reset_index();
     s.worker_cancel.cancel();
     let cancel = tokio_util::sync::CancellationToken::new();
     s.worker_cancel = cancel.clone();

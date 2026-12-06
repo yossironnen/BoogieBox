@@ -57,6 +57,25 @@ class ClipRules(unittest.TestCase):
             self.assertEqual(worker.decode_track('ffmpeg', {'path': 'x', 'duration': 99.0}), (None, 'decode_failed'))
 
 
+    def test_a_clip_whose_input_seek_fails_is_decoded_from_the_start(self):
+        audio = tone(10.0).tobytes()
+        calls = []
+
+        def fake_run(cmd, **_):
+            calls.append(cmd)
+            seek_in_input = cmd.index('-ss') < cmd.index('-i')
+            return mock.Mock(stdout=b'' if seek_in_input else audio)
+
+        with mock.patch.object(worker.subprocess, 'run', side_effect=fake_run):
+            samples = worker.decode_clip('ffmpeg', 'a.flac', 60.0)
+        self.assertEqual(samples.size, worker.CLIP_SAMPLES)
+        self.assertEqual(len(calls), 2)
+        self.assertGreater(calls[1].index('-ss'), calls[1].index('-i'))
+        with mock.patch.object(worker.subprocess, 'run', side_effect=fake_run) as run:
+            worker.decode_clip('ffmpeg', 'a.flac', 0.0)
+        self.assertEqual(run.call_count, 1)
+
+
 class Requests(unittest.TestCase):
     def test_parse_item_accepts_requests_and_rejects_the_rest(self):
         item = worker.parse_item('{"id": "a", "path": "p", "duration": 12}')

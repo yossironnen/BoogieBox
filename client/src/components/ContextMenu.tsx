@@ -10,6 +10,7 @@ import type { EntityId } from '../entityId';
 import { useFavourites, type FavouriteKind } from '../favourites';
 import { HeartIcon } from './FavouriteIcons';
 import { isLibraryTrackId } from '../radioStations';
+import { canSoundsLike, openSoundsLike, soundProfilesAvailable, startSoundRadio } from '../soundsLike/soundsLike';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -439,6 +440,8 @@ export function ContextMenuRoot() {
   const [callbacks, setCallbacks] = useState<ContextCallbacks | null>(null);
   const [showPlaylists, setShowPlaylists] = useState(false);
   const [showCrossfade, setShowCrossfade] = useState(false);
+  /** Whether the server has sound profiles (the "Sounds Like This" and Sound Radio entries need them). */
+  const [soundsAvailable, setSoundsAvailable] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const visibleRef = useRef(false);
   const activeTriggerRef = useRef<HTMLElement | null>(null);
@@ -530,6 +533,15 @@ export function ContextMenuRoot() {
     return () => window.removeEventListener('resize', onResize);
   }, [visible, positionMenu]);
 
+  // A track menu asks (cached) whether sound profiles exist.
+  const targetIsTrack = target?.kind === 'track';
+  useEffect(() => {
+    if (!visible || !targetIsTrack) return undefined;
+    let alive = true;
+    void soundProfilesAvailable().then((available) => { if (alive) setSoundsAvailable(available); });
+    return () => { alive = false; };
+  }, [visible, targetIsTrack]);
+
   // Dismiss on outside click or Escape
   useEffect(() => {
     if (!visible) return;
@@ -548,6 +560,7 @@ export function ContextMenuRoot() {
   if (!visible || !target || !callbacks) return null;
 
   const kind = target.kind;
+  const offerSoundsLike = target.kind === 'track' && canSoundsLike(target.trackId, soundsAvailable);
   const hasPlayQueue = kind === 'track' || kind === 'album';
   const hasPlaylist = kind === 'track' || kind === 'album';
   const hasCrossfade = kind === 'album';
@@ -620,6 +633,18 @@ export function ContextMenuRoot() {
         <button style={CM.item} onClick={() => { openTrackInfo(target.trackId); close(); }}>
           <InfoSVG /> Info
         </button>
+      )}
+
+      {/* ── Sound profiles (Deep Analysis 2.0) ── */}
+      {offerSoundsLike && target.kind === 'track' && (
+        <>
+          <button style={CM.item} onClick={() => { openSoundsLike(target.trackId); close(); }}>
+            <SoundWaveSVG /> Sounds Like This
+          </button>
+          <button style={CM.item} onClick={() => { startSoundRadio(target.trackId); close(); }}>
+            <SoundRadioSVG /> Sound Radio
+          </button>
+        </>
       )}
 
       {/* ── Favourite (heart) ── */}
@@ -743,6 +768,8 @@ const EditSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none
 const TrashSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>;
 const ScanSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><path d="M20 7v5h-5"/><path d="M18.2 17.2A8 8 0 1 1 20 12"/></svg>;
 const CancelSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none"/></svg>;
+const SoundWaveSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ flexShrink: 0 }}><path d="M3 12h1M7 8v8M11 4v16M15 7v10M19 10v4"/></svg>;
+const SoundRadioSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>;
 const DeepAnalysisSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><path d="M2 12h3l2-6 3 12 3-14 3 14 2-6h4"/></svg>;
 
 function ContextActionSVG({ icon }: { icon: ContextActionIcon }) {

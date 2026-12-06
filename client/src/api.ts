@@ -571,6 +571,18 @@ export const api = {
     get<SimilarArtistsResponse>(`/artists/${artistId}/similar`, { limit }),
   resolveArtistReleaseTypes: (artistId: ApiEntityId) =>
     post<{ ok: boolean; updated: number }>(`/artists/${artistId}/release-types/resolve`),
+  /** Tracks that sound like this one (Deep Analysis 2.0); rejects with `no_profile` when it has no sound profile. */
+  soundsLike: (trackId: ApiEntityId, limit?: number, libraryIds?: ApiEntityId[]) =>
+    get<import('./types').SoundsLikeResult>(`/tracks/${trackId}/sounds-like`, {
+      limit,
+      library_ids: encodeLibraryIdsParam(libraryIds),
+    }),
+  /** Sound Radio: the track first, then tracks that sound like it; rejects with `no_profile` without a profile. */
+  soundRadio: (trackId: ApiEntityId, limit?: number, libraryIds?: ApiEntityId[]) =>
+    get<import('./types').SoundRadioResult>(`/tracks/${trackId}/sound-radio`, {
+      limit,
+      library_ids: encodeLibraryIdsParam(libraryIds),
+    }),
   artistRadio: (artistId: ApiEntityId, options: Partial<ArtistRadioOptions> & { limit?: number } = {}) =>
     get<ArtistRadioResponse>(`/artists/${artistId}/radio`, {
       limit: options.limit ?? 100,

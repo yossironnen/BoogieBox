@@ -41,6 +41,8 @@ import { nativeClient, useWebPlayerHeartbeat } from './activity/useWebPlayerHear
 import { activeCount } from './activity/activityTypes';
 import { ContextMenuRoot, KebabButton, TRACK_INFO_EVENT, type ContextMenuAction } from './components/ContextMenu';
 import TrackInfoModal from './components/TrackInfoModal';
+import SoundsLikePanel from './soundsLike/SoundsLikePanel';
+import { SOUNDS_LIKE_EVENT, type SoundsLikeRequest } from './soundsLike/soundsLike';
 import StarRating from './components/StarRating';
 import { APP_VERSION } from './version';
 import { parseServerDate } from './utils';
@@ -1152,6 +1154,7 @@ export default function App() {
   const [openMixesRequest, setOpenMixesRequest] =
     useState<{ playlistName: string; token: number } | null>(null);
   const [infoTrackId, setInfoTrackId] = useState<ClientEntityId | null>(null);
+  const [soundsLikeRequest, setSoundsLikeRequest] = useState<SoundsLikeRequest | null>(null);
   const [playbackSnapshot, setPlaybackSnapshot] = useState<PlaybackSnapshot | null>(null);
   const lastRecordedPlayKeyRef = useRef<string>('');
   const scrobbleTrackerRef = useRef(createScrobbleTracker());
@@ -1306,6 +1309,15 @@ export default function App() {
     };
     window.addEventListener(TRACK_INFO_EVENT, onTrackInfo);
     return () => window.removeEventListener(TRACK_INFO_EVENT, onTrackInfo);
+  }, []);
+
+  // "Sounds Like This" / Sound Radio: any track surface fires the event; this panel answers it on both shells.
+  useEffect(() => {
+    const onSoundsLike = (e: Event) => {
+      setSoundsLikeRequest({ ...(e as CustomEvent<SoundsLikeRequest>).detail });
+    };
+    window.addEventListener(SOUNDS_LIKE_EVENT, onSoundsLike);
+    return () => window.removeEventListener(SOUNDS_LIKE_EVENT, onSoundsLike);
   }, []);
 
   // Vinyl mode preferences (hardcore/needle-drop/analog FX) are per-user: localStorage for instant
@@ -1712,6 +1724,14 @@ export default function App() {
         onVinylNeedleDropIntensityChange={setVinylNeedleDropIntensity}
       />
       </React.Suspense>
+      {soundsLikeRequest && (
+        <SoundsLikePanel
+          request={soundsLikeRequest}
+          variant="sheet"
+          onPlay={(tracks, start, source) => playTrack(start, tracks, source)}
+          onClose={() => setSoundsLikeRequest(null)}
+        />
+      )}
       </PlayOnContext.Provider>
     );
   }
@@ -2133,6 +2153,14 @@ export default function App() {
           onClose={() => setInfoTrackId(null)}
           onSaved={() => setHomeRefreshKey((prev) => prev + 1)}
           onOpenArtist={(id, name) => { void openArtistById(id, name); }}
+        />
+      )}
+      {soundsLikeRequest && (
+        <SoundsLikePanel
+          request={soundsLikeRequest}
+          variant="modal"
+          onPlay={(tracks, start, source) => playTrack(start, tracks, source)}
+          onClose={() => setSoundsLikeRequest(null)}
         />
       )}
     </div>

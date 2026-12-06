@@ -111,6 +111,8 @@ pub fn music_router(state: SharedState) -> Router {
         .route("/api/tracks/{id}", get(get_track_handler))
         .route("/api/tracks/{id}/metadata", put(track_metadata_handler))
         .route("/api/tracks/{id}/credits", get(track_credits_handler))
+        .route("/api/tracks/{id}/sounds-like", get(sounds_like_handler))
+        .route("/api/tracks/{id}/sound-radio", get(sound_radio_handler))
         // Library radio ("Play library radio"). `/api/auto-dj/tracks` is the pre-0.9.57 path, kept one release.
         .route("/api/library-radio/tracks", get(library_radio_handler))
         .route("/api/auto-dj/tracks", get(library_radio_handler))
@@ -271,6 +273,163 @@ struct ArtistRadioResponse {
     coverage: Coverage,
     degraded: Option<String>,
     tracks: Vec<RadioTrackOut>,
+}
+
+#[derive(Deserialize)]
+struct SoundsLikeQuery {
+    limit: Option<String>,
+    library_ids: Option<String>,
+    library_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SoundsLikeTrackOut {
+    #[serde(flatten)]
+    track: boogiebox_db::music::TrackRow,
+    /// Cosine similarity of the two sound profiles (−1..1, rounded to 3 places).
+    similarity: f32,
+}
+
+#[derive(Serialize)]
+struct SoundsLikeResponse {
+    seed: boogiebox_db::music::TrackRow,
+    tracks: Vec<SoundsLikeTrackOut>,
+}
+
+#[derive(Serialize)]
+struct SoundRadioResponse {
+    seed: boogiebox_db::music::TrackRow,
+    /// The seed first, then the radio.
+    tracks: Vec<boogiebox_db::music::TrackRow>,
+}
+
+/// Default and largest list lengths for "Sounds Like This" and Sound Radio.
+const SOUNDS_LIKE_LIMITS: (i64, i64) = (50, 200);
+const SOUND_RADIO_LIMITS: (i64, i64) = (60, 200);
+/// Tracks per artist: the list shows more artists, the radio allows a little more of each.
+const SOUNDS_LIKE_PER_ARTIST: usize = 2;
+const SOUND_RADIO_PER_ARTIST: usize = 3;
+
+/// Runs a "sounds like" pick for a track: `Err` is the response (404 unknown track, 409 `no_profile`).
+async fn track_sounds_like(
+    state: &SharedState,
+    user_id: &str,
+    id: &str,
+    q: &SoundsLikeQuery,
+    options: crate::sound_profiles::PickOptions,
+) -> Result<crate::sound_profiles::SoundsLike, Box<axum::response::Response>> {
+    let db = get_db(state).ok_or_else(|| Box::new(setup_required()))?;
+    let libraries: Vec<String> =
+        parse_library_ids(q.library_ids.as_deref(), q.library_id.as_deref())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    let libraries = (!libraries.is_empty()).then(|| libraries.into_iter().collect());
+    let picked = crate::sound_profiles::sounds_like(
+        &db,
+        user_id,
+        crate::sound_profiles::SoundSeed::Track(id.to_string()),
+        libraries,
+        options,
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("[sound-profiles] sounds like failed: {e}");
+        Box::new(internal_error())
+    })?;
+    match picked {
+        Some(found) if found.seed.is_some() => Ok(found),
+        _ => {
+            let track_id = id.to_string();
+            let exists = tokio::task::spawn_blocking(move || {
+                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+                boogiebox_db::sound_profiles::profile_owner(&conn, &track_id)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .is_some();
+            Err(Box::new(if exists {
+                conflict("no_profile")
+            } else {
+                not_found("Track not found")
+            }))
+        }
+    }
+}
+
+/// `GET /api/tracks/{id}/sounds-like`: tracks whose sound profile is closest to this track's.
+async fn sounds_like_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<SoundsLikeQuery>,
+) -> axum::response::Response {
+    let limit = parse_limit(
+        q.limit.as_deref(),
+        SOUNDS_LIKE_LIMITS.0,
+        SOUNDS_LIKE_LIMITS.1,
+    ) as usize;
+    let options = crate::sound_profiles::PickOptions {
+        limit,
+        per_artist: SOUNDS_LIKE_PER_ARTIST,
+    };
+    let found = match track_sounds_like(&state, &user.id, &id, &q, options).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    let Some(seed) = found.seed else {
+        return internal_error();
+    };
+    let body = SoundsLikeResponse {
+        seed,
+        tracks: found
+            .tracks
+            .into_iter()
+            .map(|(c, score)| SoundsLikeTrackOut {
+                track: c.track,
+                similarity: (score * 1000.0).round() / 1000.0,
+            })
+            .collect(),
+    };
+    (StatusCode::OK, Json(body)).into_response()
+}
+
+/// `GET /api/tracks/{id}/sound-radio`: a queue that starts with the track and goes on with tracks that sound like
+/// it, shuffled a little inside similarity bands.
+async fn sound_radio_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<SoundsLikeQuery>,
+) -> axum::response::Response {
+    let limit = parse_limit(
+        q.limit.as_deref(),
+        SOUND_RADIO_LIMITS.0,
+        SOUND_RADIO_LIMITS.1,
+    ) as usize;
+    let options = crate::sound_profiles::PickOptions {
+        limit: limit * 2,
+        per_artist: SOUND_RADIO_PER_ARTIST,
+    };
+    let found = match track_sounds_like(&state, &user.id, &id, &q, options).await {
+        Ok(found) => found,
+        Err(response) => return *response,
+    };
+    let Some(seed) = found.seed else {
+        return internal_error();
+    };
+    let mut rng = rand::rng();
+    let mut next = move || rand::RngExt::random::<f64>(&mut rng);
+    let ordered = crate::sound_profiles::radio_order(
+        found.tracks,
+        |(c, _)| c.artist_id.clone().unwrap_or_default(),
+        &mut next,
+    );
+    let mut tracks = vec![seed.clone()];
+    tracks.extend(ordered.into_iter().take(limit).map(|(c, _)| c.track));
+    (StatusCode::OK, Json(SoundRadioResponse { seed, tracks })).into_response()
 }
 
 // -- Helpers -------------------------------------------------------------------
@@ -2495,6 +2654,201 @@ mod browse_route_tests {
         .await;
         assert_eq!(locked_status, StatusCode::OK);
         assert_eq!(json_body(&locked_body)["metadata_locked"].as_i64(), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod sounds_like_route_tests {
+    use super::*;
+    use crate::{sound_profiles::test_profile, AppState};
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use boogiebox_db::initialize_schema;
+    use rusqlite::Connection;
+    use serde_json::Value;
+    use std::sync::{Arc, Mutex, RwLock};
+    use tower::ServiceExt;
+
+    /// Tilts (half-precision bits) along the second axis: a larger one is further from the seed.
+    const TILT: [(&str, u16); 8] = [
+        ("s2", 0x2E66),   // 0.1: the seed's own album
+        ("dup", 0x3266),  // 0.2: the seed's song on a compilation
+        ("b1", 0x34CD),   // 0.3
+        ("b2", 0x3800),   // 0.5
+        ("b3", 0x399A),   // 0.7: a third track by B
+        ("c1", 0x3C00),   // 1.0: another library
+        ("z1", 0x4000),   // 2.0
+        ("seed", 0x0000), // the seed itself
+    ];
+
+    fn app() -> axum::Router {
+        let conn = Connection::open_in_memory().expect("memory db");
+        initialize_schema(&conn).expect("schema");
+        conn.execute_batch(
+            "INSERT INTO users(id, username) VALUES('user-1', 'user');
+             INSERT INTO sessions(token, user_id, expires_at)
+               VALUES('session-1', 'user-1', datetime('now', '+1 day'));
+             INSERT INTO libraries(id, path, name) VALUES('lib', '/m', 'Music'), ('lib2', '/n', 'More');
+             INSERT INTO artists(id, name) VALUES ('a', 'Ay'), ('b', 'Bee'), ('c', 'Cee'), ('z', 'Zed');
+             INSERT INTO albums(id, title, album_artist, artist_id) VALUES
+               ('a-album', 'A', 'Ay', 'a'), ('comp', 'Comp', 'Various', NULL), ('b-album', 'B', 'Bee', 'b'),
+               ('c-album', 'C', 'Cee', 'c'), ('z-album', 'Z', 'Zed', 'z');",
+        )
+        .expect("fixtures");
+        for (id, library, artist, album, title, copy_of) in [
+            (
+                "seed",
+                "lib",
+                "a",
+                "a-album",
+                "Seed Song (Original Mix)",
+                None,
+            ),
+            ("s2", "lib", "a", "a-album", "Second", None),
+            ("dup", "lib", "a", "comp", "Seed Song (Extended Mix)", None),
+            ("b1", "lib", "b", "b-album", "One", None),
+            ("b2", "lib", "b", "b-album", "Two", None),
+            ("b3", "lib", "b", "b-album", "Three", None),
+            ("c1", "lib2", "c", "c-album", "Uno", None),
+            ("z1", "lib", "z", "z-album", "Far", None),
+            (
+                "seed-copy",
+                "lib",
+                "a",
+                "a-album",
+                "Seed Song (Original Mix)",
+                Some("seed"),
+            ),
+            ("bare", "lib", "z", "z-album", "No Profile", None),
+        ] {
+            conn.execute(
+                "INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, copy_of)
+                 VALUES(?1, ?2, ?3, ?4, ?5, '/m/' || ?1 || '.flac', ?6)",
+                rusqlite::params![id, library, artist, album, title, copy_of],
+            )
+            .expect("track");
+        }
+        let profiles: Vec<(String, Vec<u8>)> = TILT
+            .iter()
+            .map(|(id, tilt)| (id.to_string(), test_profile(*tilt)))
+            .collect();
+        boogiebox_db::sound_profiles::record_profiles(
+            &conn,
+            crate::sound_profiles::MODEL_ID,
+            crate::sound_profiles::MODEL_VERSION,
+            &profiles,
+        )
+        .expect("profiles");
+        music_router(Arc::new(RwLock::new(AppState {
+            setup_required: false,
+            db: Some(Arc::new(Mutex::new(conn))),
+            ..AppState::default()
+        })))
+    }
+
+    async fn get(app: &axum::Router, uri: &str) -> (StatusCode, Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header("cookie", "bb_session=session-1")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    fn ids(list: &Value) -> Vec<&str> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn sounds_like_lists_the_nearest_tracks_with_the_picking_rules() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let app = app();
+        let (status, body) = get(&app, "/api/tracks/seed/sounds-like").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["seed"]["id"], "seed");
+        // Own album, the same song elsewhere and B's third track are left out; best match first.
+        assert_eq!(ids(&body["tracks"]), ["b1", "b2", "c1", "z1"]);
+        let first = body["tracks"][0]["similarity"].as_f64().unwrap();
+        let last = body["tracks"][3]["similarity"].as_f64().unwrap();
+        assert!(first > last && first < 1.0, "{first} {last}");
+        assert_eq!(body["tracks"][0]["artist"], "Bee");
+
+        // A copy uses its preferred track's profile; the library filter and the limit apply.
+        let (_, copy) = get(
+            &app,
+            "/api/tracks/seed-copy/sounds-like?library_ids=lib&limit=2",
+        )
+        .await;
+        assert_eq!(copy["seed"]["id"], "seed-copy");
+        assert_eq!(ids(&copy["tracks"]), ["b1", "b2"]);
+        let (_, other_lib) = get(&app, "/api/tracks/seed/sounds-like?library_ids=lib2").await;
+        assert_eq!(ids(&other_lib["tracks"]), ["c1"]);
+
+        assert_eq!(
+            get(&app, "/api/tracks/bare/sounds-like").await,
+            (
+                StatusCode::CONFLICT,
+                serde_json::json!({ "error": "no_profile" })
+            )
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/nope/sounds-like").await.0,
+            StatusCode::NOT_FOUND
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
+    async fn sound_radio_starts_with_the_seed_and_allows_three_per_artist() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let app = app();
+        let (status, body) = get(&app, "/api/tracks/seed/sound-radio?limit=10").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut tracks = ids(&body["tracks"]);
+        assert_eq!(tracks[0], "seed");
+        tracks.sort_unstable();
+        assert_eq!(tracks, ["b1", "b2", "b3", "c1", "seed", "z1"]);
+        let (_, short) = get(&app, "/api/tracks/seed/sound-radio?limit=2").await;
+        assert_eq!(short["tracks"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            get(&app, "/api/tracks/bare/sound-radio").await.0,
+            StatusCode::CONFLICT
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
+    async fn sounds_like_routes_require_authentication() {
+        let app = app();
+        for uri in [
+            "/api/tracks/seed/sounds-like",
+            "/api/tracks/seed/sound-radio",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        }
     }
 }
 

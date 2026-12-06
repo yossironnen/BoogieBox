@@ -39,6 +39,7 @@ import {
 import { usePlayOnContext, type PlayerRemoteView, type PlayOnApi, type PlayOnNotice } from '../remote/usePlayOn';
 import { OutputIcon, RefreshIcon } from '../remote/OutputIcon';
 import { isLibraryTrackId, isLiveTrack } from '../radioStations';
+import { canSoundsLike, openSoundsLike, useSoundProfilesAvailable } from '../soundsLike/soundsLike';
 import { RadioIcon } from './FavouriteIcons';
 import { OutputPickerList, pickerRenderers } from '../remote/OutputPicker';
 import { nextIndexAfter, useNativePlayer, type NativeSound } from '../native/useNativePlayer';
@@ -2544,6 +2545,7 @@ export default function Player({
   const currentTrackMeta = getTrackMetaDisplay(currentTrack);
   const [artistChooser, setArtistChooser] = useState<ArtistLink[] | null>(null);
   useEffect(() => { setArtistChooser(null); }, [currentTrack?.id]);
+  const soundProfilesAvailable = useSoundProfilesAvailable();
   // The artist line opens the credited artist; with several, it offers a choice instead of a combined name.
   const openCurrentArtist = useCallback(async () => {
     const name = currentTrackMeta.artist;
@@ -4111,7 +4113,22 @@ export default function Player({
 
         {/* Track info */}
         <div style={P.trackInfo}>
-          <div style={P.trackTitle}>{currentTrackTitle}</div>
+          <div style={P.trackTitleRow}>
+            <div style={P.trackTitle}>{currentTrackTitle}</div>
+            {currentTrack && canSoundsLike(currentTrack.id, soundProfilesAvailable) && (
+              <button
+                type="button"
+                style={P.soundsLikeButton}
+                onClick={() => openSoundsLike(currentTrack.id)}
+                title="Sounds Like This"
+                aria-label="Sounds Like This"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 12h1M7 8v8M11 4v16M15 7v10M19 10v4" />
+                </svg>
+              </button>
+            )}
+          </div>
           {!offBrowser && getTranscodeWarning(currentTrack, ffmpegAvailable)
             ? <div style={{ fontSize: 12, color: '#f59e0b', marginTop: 2 }}>⚠ {getTranscodeWarning(currentTrack, ffmpegAvailable)}</div>
             : (
@@ -4681,6 +4698,12 @@ const P: Record<string, React.CSSProperties> = {
     overflow: 'hidden',
   },
   trackTitle:   { fontSize: 16, fontWeight: 700, color: PLAYER_THEME_TOKENS.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  trackTitleRow: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 },
+  soundsLikeButton: {
+    flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22,
+    padding: 0, border: 'none', borderRadius: 6, background: 'transparent', color: PLAYER_THEME_TOKENS.textMuted,
+    cursor: 'pointer',
+  },
   trackSub:     { display: 'flex', alignItems: 'center', fontSize: 13, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   trackSubText: { color: PLAYER_THEME_TOKENS.textMuted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   trackArtistLink: {

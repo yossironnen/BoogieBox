@@ -52,6 +52,12 @@ fn copy_title_key(text: &str) -> String {
     )
 }
 
+/// Text as copies compare it (lower case, punctuation as spaces, accents folded); "sounds like" compares song
+/// titles and artist names the same way.
+pub fn folded(text: &str) -> String {
+    copy_title_key(text)
+}
+
 /// What makes two same-titled albums different releases (decision E1): the MusicBrainz release id, else the
 /// version tag, else nothing.
 pub fn edition_key(release_id: Option<&str>, version: Option<&str>) -> String {

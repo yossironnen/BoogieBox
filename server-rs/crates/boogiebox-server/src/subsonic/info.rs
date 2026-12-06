@@ -15,6 +15,7 @@ use super::{
     response::{Node, SubsonicError},
 };
 use crate::artist_radio::{build_radio, Focus, RadioOptions, DEFAULT_VARIETY};
+use crate::sound_profiles::{PickOptions, SoundSeed};
 
 /// Longest a lyrics provider lookup may take for an app request.
 const LYRICS_BUDGET: Duration = Duration::from_secs(5);
@@ -213,24 +214,48 @@ pub async fn album_info(ctx: &Ctx) -> Result<Node, SubsonicError> {
 
 // ── Similar and top songs ──────────────────────────────────────────────────────
 
-/// `getSimilarSongs` / `getSimilarSongs2` ("Instant Mix"): an Artist Radio queue seeded by the song's, album's
-/// or artist's artist.
+/// Tracks an artist seed's sound profile is averaged over.
+const ARTIST_SEED_TRACKS: usize = 200;
+/// Instant Mix keeps a little more variety per artist than "Sounds Like This".
+const SOUND_MIX_PER_ARTIST: usize = 3;
+
+/// `getSimilarSongs` / `getSimilarSongs2` ("Instant Mix"): tracks that sound like the song (or the album's or
+/// artist's tracks, averaged) when it has Deep Analysis 2.0 sound profiles; otherwise an Artist Radio queue seeded
+/// by the song's, album's or artist's artist.
 pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicError> {
     let id = required_id(&ctx.params, "id")?;
     let count = ctx.params.clamped("count", 50, 1, MAX_SIMILAR)?;
-    let seed = ctx
+    let (seed, sound_seed) = ctx
         .db(move |conn| {
             let kind = sdb::resolve_item_kind(conn, &id)
                 .map_err(db_err)?
                 .ok_or_else(|| SubsonicError::not_found("Item"))?;
             Ok(match kind {
-                ItemKind::Track => sdb::get_song(conn, &id)
-                    .map_err(db_err)?
-                    .and_then(|s| s.artist_id),
-                ItemKind::Album => sdb::get_album(conn, &id)
-                    .map_err(db_err)?
-                    .and_then(|a| a.artist_id),
-                ItemKind::Artist => Some(id),
+                ItemKind::Track => (
+                    sdb::get_song(conn, &id)
+                        .map_err(db_err)?
+                        .and_then(|s| s.artist_id),
+                    SoundSeed::Track(id),
+                ),
+                ItemKind::Album => (
+                    sdb::get_album(conn, &id)
+                        .map_err(db_err)?
+                        .and_then(|a| a.artist_id),
+                    SoundSeed::Tracks(
+                        boogiebox_db::sound_profiles::album_track_ids(conn, &id).map_err(db_err)?,
+                    ),
+                ),
+                ItemKind::Artist => (
+                    Some(id.clone()),
+                    SoundSeed::Tracks(
+                        boogiebox_db::sound_profiles::artist_track_ids(
+                            conn,
+                            &id,
+                            ARTIST_SEED_TRACKS,
+                        )
+                        .map_err(db_err)?,
+                    ),
+                ),
             })
         })
         .await?;
@@ -239,6 +264,9 @@ pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicErro
     } else {
         "similarSongs2"
     };
+    if let Some(ids) = sound_mix(ctx, sound_seed, count as usize).await {
+        return songs_payload(ctx, container, ids).await;
+    }
     let Some(seed) = seed else {
         return Ok(Node::new("payload").object(Node::new(container)));
     };
@@ -271,6 +299,50 @@ pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicErro
                 .collect()
         })
         .unwrap_or_default();
+    songs_payload(ctx, container, ids).await
+}
+
+/// Track ids that sound like the seed, in Sound Radio order; `None` when the seed has no sound profile (or the
+/// pick fails), so the caller falls back to Artist Radio.
+async fn sound_mix(ctx: &Ctx, seed: SoundSeed, count: usize) -> Option<Vec<String>> {
+    if matches!(&seed, SoundSeed::Tracks(ids) if ids.is_empty()) {
+        return None;
+    }
+    let options = PickOptions {
+        limit: count,
+        per_artist: SOUND_MIX_PER_ARTIST,
+    };
+    let found = match crate::sound_profiles::sounds_like(&ctx.db, &ctx.user.id, seed, None, options)
+        .await
+    {
+        Ok(Some(found)) if !found.tracks.is_empty() => found,
+        Ok(_) => return None,
+        Err(err) => {
+            tracing::warn!(error = %err, "Subsonic similar songs: sound profiles failed");
+            return None;
+        }
+    };
+    let mut rng = rand::rng();
+    let mut next = move || rand::RngExt::random::<f64>(&mut rng);
+    let ordered = crate::sound_profiles::radio_order(
+        found.tracks,
+        |(c, _)| c.artist_id.clone().unwrap_or_default(),
+        &mut next,
+    );
+    Some(
+        ordered
+            .into_iter()
+            .map(|(c, _)| c.track.id.to_string())
+            .collect(),
+    )
+}
+
+/// The `similarSongs`/`similarSongs2` payload for these track ids, in order.
+async fn songs_payload(
+    ctx: &Ctx,
+    container: &'static str,
+    ids: Vec<String>,
+) -> Result<Node, SubsonicError> {
     let user = ctx.user_id();
     let (songs, ann) = ctx
         .db(move |conn| {

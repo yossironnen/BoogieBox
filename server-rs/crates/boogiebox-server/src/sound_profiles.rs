@@ -9,7 +9,7 @@ use crate::{lane_failures::LaneFailures, DbPool};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -773,7 +773,7 @@ async fn profile_batch(
     }
     let stored = profiles.len();
     for (id, bytes) in &profiles {
-        index_upsert(id, bytes);
+        index_upsert(db, id, bytes);
     }
     let write = blocking(db, move |conn| {
         boogiebox_db::sound_profiles::record_profiles(conn, MODEL_ID, MODEL_VERSION, &profiles)
@@ -946,16 +946,27 @@ pub fn unit_vector(profile: &[u8]) -> Option<Vec<f32>> {
 struct LoadedIndex {
     index: SoundIndex,
     last_used: Instant,
+    /// The database it was loaded from (`Arc` address): another database means another index.
+    source: usize,
+}
+
+fn db_key(db: &DbPool) -> usize {
+    std::sync::Arc::as_ptr(db) as usize
 }
 
 static INDEX: Mutex<Option<LoadedIndex>> = Mutex::new(None);
 static INDEX_LOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Keeps a loaded index current (the lane calls it for every profile it stores).
-fn index_upsert(id: &str, profile: &[u8]) {
-    if let Some(loaded) = lock(&INDEX).as_mut() {
+fn index_upsert(db: &DbPool, id: &str, profile: &[u8]) {
+    if let Some(loaded) = lock(&INDEX).as_mut().filter(|l| l.source == db_key(db)) {
         loaded.index.upsert(id, profile);
     }
+}
+
+/// Forgets the index (another database became active).
+pub fn reset_index() {
+    *lock(&INDEX) = None;
 }
 
 fn drop_idle_index() {
@@ -971,15 +982,16 @@ fn drop_idle_index() {
 
 /// Runs `f` on the index, loading it first if needed (page by page, the DB lock released between pages).
 pub async fn with_index<T>(db: &DbPool, f: impl FnOnce(&SoundIndex) -> T) -> Result<T, String> {
+    let source = db_key(db);
     {
         let mut slot = lock(&INDEX);
-        if let Some(loaded) = slot.as_mut() {
+        if let Some(loaded) = slot.as_mut().filter(|l| l.source == source) {
             loaded.last_used = Instant::now();
             return Ok(f(&loaded.index));
         }
     }
     let _loading = INDEX_LOAD.lock().await;
-    if lock(&INDEX).is_none() {
+    if !lock(&INDEX).as_ref().is_some_and(|l| l.source == source) {
         let mut index = SoundIndex::default();
         let mut after = String::new();
         loop {
@@ -1010,37 +1022,283 @@ pub async fn with_index<T>(db: &DbPool, f: impl FnOnce(&SoundIndex) -> T) -> Res
         *lock(&INDEX) = Some(LoadedIndex {
             index,
             last_used: Instant::now(),
+            source,
         });
     }
     let mut slot = lock(&INDEX);
-    let loaded = slot.as_mut().ok_or("index not loaded")?;
+    let loaded = slot
+        .as_mut()
+        .filter(|l| l.source == source)
+        .ok_or("index not loaded")?;
     loaded.last_used = Instant::now();
     Ok(f(&loaded.index))
 }
 
-/// The tracks that sound most like `track_id` (its preferred copy's profile), best first, among those `accept`
-/// lets through; the seed itself is left out. `None` when the track has no profile.
-pub async fn similar_tracks(
+// ── Sounds like ────────────────────────────────────────────────────────────────
+//
+// "Sounds Like This", Sound Radio and Subsonic Instant Mix pick from the index's nearest tracks: the seed's own
+// album(s) and song left out, one version of each song (compilations repeat tracks), at most a few per artist,
+// only the libraries asked for.
+
+/// Where a list starts.
+#[derive(Debug, Clone)]
+pub enum SoundSeed {
+    /// A track (a copy uses its preferred copy's profile).
+    Track(String),
+    /// Several tracks (an album's or an artist's): their profiles averaged.
+    Tracks(Vec<String>),
+}
+
+/// How many tracks, and how many per artist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickOptions {
+    pub limit: usize,
+    pub per_artist: usize,
+}
+
+/// A picked list, best match first; `seed` is the seed track's row for a single-track seed.
+pub struct SoundsLike {
+    pub seed: Option<boogiebox_db::music::TrackRow>,
+    pub tracks: Vec<(boogiebox_db::sound_profiles::SoundCandidate, f32)>,
+}
+
+/// A song's title without version suffixes, folded: "Phose (Original Mix)", "Phose [Remastered]" and
+/// "Phose - Radio Edit" are all "phose".
+pub fn title_key(title: &str) -> String {
+    let cut = title
+        .find(['(', '['])
+        .into_iter()
+        .chain(title.find(" - "))
+        .min()
+        .unwrap_or(title.len());
+    boogiebox_db::editions::folded(&title[..cut])
+}
+
+/// The artist a per-artist cap counts: the credited name, folded ("André Moret" = "Andre Moret"), else the id.
+fn artist_key(c: &boogiebox_db::sound_profiles::SoundCandidate) -> String {
+    c.track
+        .artist
+        .as_deref()
+        .map(boogiebox_db::editions::folded)
+        .filter(|a| !a.is_empty())
+        .or_else(|| c.artist_id.clone())
+        .unwrap_or_default()
+}
+
+/// Two entries are one song when the artist and title match, or when the title matches and the lengths are within
+/// this many seconds (the same recording credited two ways).
+const SAME_SONG_SECONDS: f64 = 2.0;
+
+/// The songs a pick has taken (or the seed stands for).
+#[derive(Debug, Clone, Default)]
+pub struct SongSet {
+    by_artist: HashSet<(String, String)>,
+    lengths: HashMap<String, Vec<f64>>,
+}
+
+impl SongSet {
+    /// Adds the candidate's song; `false` when the set already holds it.
+    pub fn insert(&mut self, c: &boogiebox_db::sound_profiles::SoundCandidate) -> bool {
+        let Some(title) = c
+            .track
+            .title
+            .as_deref()
+            .map(title_key)
+            .filter(|t| !t.is_empty())
+        else {
+            return true;
+        };
+        let length = c.track.duration.unwrap_or(0.0);
+        let same_length = length > 0.0
+            && self.lengths.get(&title).is_some_and(|known| {
+                known
+                    .iter()
+                    .any(|l| (l - length).abs() <= SAME_SONG_SECONDS)
+            });
+        if same_length || !self.by_artist.insert((artist_key(c), title.clone())) {
+            return false;
+        }
+        if length > 0.0 {
+            self.lengths.entry(title).or_default().push(length);
+        }
+        true
+    }
+}
+
+/// What a pick leaves out because of the seed.
+#[derive(Debug, Clone, Default)]
+pub struct SeedExclusions {
+    pub albums: HashSet<String>,
+    pub songs: SongSet,
+}
+
+/// Picks from candidates in similarity order (see the section comment).
+pub fn pick(
+    candidates: Vec<(boogiebox_db::sound_profiles::SoundCandidate, f32)>,
+    exclude: SeedExclusions,
+    libraries: Option<&HashSet<String>>,
+    options: PickOptions,
+) -> Vec<(boogiebox_db::sound_profiles::SoundCandidate, f32)> {
+    let SeedExclusions { albums, mut songs } = exclude;
+    let mut per_artist: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (candidate, score) in candidates {
+        if out.len() >= options.limit {
+            break;
+        }
+        if candidate
+            .track
+            .album_id
+            .as_ref()
+            .is_some_and(|a| albums.contains(&a.to_string()))
+        {
+            continue;
+        }
+        if let Some(allowed) = libraries {
+            if !candidate
+                .library_id
+                .as_ref()
+                .is_some_and(|l| allowed.contains(l))
+            {
+                continue;
+            }
+        }
+        let count = per_artist.entry(artist_key(&candidate)).or_default();
+        if *count >= options.per_artist || !songs.insert(&candidate) {
+            continue;
+        }
+        *count += 1;
+        out.push((candidate, score));
+    }
+    out
+}
+
+/// Unit-length mean of the given tracks' vectors; `None` when none of them has a profile.
+fn mean_vector(index: &SoundIndex, ids: &[String]) -> Option<Vec<f32>> {
+    let mut sum = vec![0f32; PROFILE_DIMS];
+    let mut any = false;
+    for v in ids.iter().filter_map(|id| index.vector(id)) {
+        any = true;
+        sum.iter_mut().zip(v).for_each(|(s, x)| *s += x);
+    }
+    let norm = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
+    (any && norm > 0.0).then(|| sum.into_iter().map(|x| x / norm).collect())
+}
+
+/// Tracks that sound like `seed`. `Ok(None)` when the seed has no profile (or, for a single track, doesn't exist).
+pub async fn sounds_like(
     db: &DbPool,
-    track_id: &str,
-    limit: usize,
-    mut accept: impl FnMut(&str) -> bool,
-) -> Result<Option<Vec<(String, f32)>>, String> {
-    let id = track_id.to_string();
-    let Some(owner) = blocking(db, move |conn| {
-        boogiebox_db::sound_profiles::profile_owner(conn, &id)
+    user_id: &str,
+    seed: SoundSeed,
+    libraries: Option<HashSet<String>>,
+    options: PickOptions,
+) -> Result<Option<SoundsLike>, String> {
+    // The seed's profile owners and what to leave out because of it.
+    let user = user_id.to_string();
+    let seed_for_db = seed.clone();
+    let (owners, seed_row, exclude) = blocking(db, move |conn| match seed_for_db {
+        SoundSeed::Track(id) => {
+            let Some(owner) = boogiebox_db::sound_profiles::profile_owner(conn, &id)? else {
+                return Ok((Vec::new(), None, SeedExclusions::default()));
+            };
+            let mut ids = vec![id.clone()];
+            if owner != id {
+                ids.push(owner.clone());
+            }
+            let rows = boogiebox_db::sound_profiles::sound_candidates(conn, &user, &ids)?;
+            let mut exclude = SeedExclusions::default();
+            for row in &rows {
+                if let Some(album) = &row.track.album_id {
+                    exclude.albums.insert(album.to_string());
+                }
+                exclude.songs.insert(row);
+            }
+            let seed_row = rows
+                .into_iter()
+                .find(|r| r.track.id.to_string() == id)
+                .map(|r| r.track);
+            Ok((vec![owner], seed_row, exclude))
+        }
+        SoundSeed::Tracks(ids) => Ok((ids, None, SeedExclusions::default())),
     })
-    .await?
-    else {
+    .await?;
+    if owners.is_empty() {
         return Ok(None);
-    };
-    with_index(db, |index| {
-        let seed = index.vector(&owner)?.to_vec();
-        Some(index.nearest(&seed, limit, |candidate| {
-            candidate != owner && accept(candidate)
-        }))
-    })
-    .await
+    }
+    let single = matches!(seed, SoundSeed::Track(_));
+    let first_round = (options.limit * 10).max(400);
+    let mut wanted = first_round;
+    loop {
+        let seed_owners: HashSet<String> = owners.iter().cloned().collect();
+        let owners_for_index = owners.clone();
+        let found = with_index(db, move |index| {
+            let vector = if single {
+                index.vector(&owners_for_index[0]).map(<[f32]>::to_vec)
+            } else {
+                mean_vector(index, &owners_for_index)
+            }?;
+            let nearest = index.nearest(&vector, wanted, |id| !seed_owners.contains(id));
+            Some((nearest, index.len()))
+        })
+        .await?;
+        let Some((nearest, indexed)) = found else {
+            return Ok(None);
+        };
+        let ids: Vec<String> = nearest.iter().map(|(id, _)| id.clone()).collect();
+        let scores: HashMap<String, f32> = nearest.into_iter().collect();
+        let user = user_id.to_string();
+        let candidates = blocking(db, move |conn| {
+            boogiebox_db::sound_profiles::sound_candidates(conn, &user, &ids)
+        })
+        .await?;
+        let scored = candidates
+            .into_iter()
+            .map(|c| {
+                let score = scores.get(&c.track.id.to_string()).copied().unwrap_or(0.0);
+                (c, score)
+            })
+            .collect();
+        let picked = pick(scored, exclude.clone(), libraries.as_ref(), options);
+        // A narrow library filter or a heavy artist can leave the first round short: look further once.
+        if picked.len() >= options.limit || wanted >= indexed || wanted > first_round {
+            return Ok(Some(SoundsLike {
+                seed: seed_row,
+                tracks: picked,
+            }));
+        }
+        wanted = (first_round * 10).max(4000);
+    }
+}
+
+/// Sound Radio order: similarity bands of `BAND` shuffled inside, never the same artist twice in a row when it
+/// can be helped. `next` returns numbers in [0, 1).
+pub fn radio_order<T>(
+    picked: Vec<T>,
+    artist_of: impl Fn(&T) -> String,
+    next: &mut impl FnMut() -> f64,
+) -> Vec<T> {
+    const BAND: usize = 8;
+    let mut pool: Vec<T> = Vec::with_capacity(picked.len());
+    let mut items = picked.into_iter().peekable();
+    while items.peek().is_some() {
+        let mut band: Vec<T> = items.by_ref().take(BAND).collect();
+        for i in (1..band.len()).rev() {
+            let j = ((next() * (i + 1) as f64) as usize).min(i);
+            band.swap(i, j);
+        }
+        pool.extend(band);
+    }
+    let mut out: Vec<T> = Vec::with_capacity(pool.len());
+    while !pool.is_empty() {
+        let last = out.last().map(&artist_of);
+        let at = pool
+            .iter()
+            .take(BAND)
+            .position(|t| Some(artist_of(t)) != last)
+            .unwrap_or(0);
+        out.push(pool.remove(at));
+    }
+    out
 }
 
 // ── Status ─────────────────────────────────────────────────────────────────────
@@ -1081,6 +1339,20 @@ pub async fn status(db: &DbPool) -> Result<LaneStatus, String> {
         })
     })
     .await
+}
+
+/// Serialises tests that use the lane's or the index's process-wide state.
+#[cfg(test)]
+pub(crate) static LANE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A profile pointing along the first axis, tilted by `second` (half-precision bits) along the second: a larger
+/// tilt is further from `test_profile(0)`.
+#[cfg(test)]
+pub(crate) fn test_profile(second: u16) -> Vec<u8> {
+    let mut out = vec![0u8; PROFILE_BYTES];
+    out[..2].copy_from_slice(&0x3C00u16.to_le_bytes());
+    out[2..4].copy_from_slice(&second.to_le_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -1434,8 +1706,6 @@ mod tests {
 
     // ── Lane and index ──
 
-    static LANE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// 256 float16 numbers from half-precision bit patterns, the rest zero.
     fn half_profile(bits: &[u16]) -> Vec<u8> {
         let mut out = Vec::with_capacity(PROFILE_BYTES);
@@ -1601,28 +1871,15 @@ mod tests {
         .unwrap();
         assert_eq!((counts.profiled, counts.total), (2, 4));
 
-        // The index loads what the lane stored, and a copy finds its preferred track's neighbours.
-        db.lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO tracks VALUES ('t1b', 'x', 180, '2026-02-01', 't1')",
-                [],
-            )
-            .unwrap();
-        let near = similar_tracks(&db, "t1b", 5, |_| true)
-            .await
-            .unwrap()
-            .unwrap();
+        // The index loads what the lane stored.
+        let near = with_index(&db, |index| {
+            let seed = index.vector("t1").unwrap().to_vec();
+            index.nearest(&seed, 5, |id| id != "t1")
+        })
+        .await
+        .unwrap();
         assert_eq!(near.len(), 1);
         assert_eq!(near[0].0, "t3");
-        assert!(similar_tracks(&db, "t2", 5, |_| true)
-            .await
-            .unwrap()
-            .is_none());
-        assert!(similar_tracks(&db, "nope", 5, |_| true)
-            .await
-            .unwrap()
-            .is_none());
         *lock(&INDEX) = None;
         FAILURES.clear();
         let _ = std::fs::remove_dir_all(dir);
@@ -1718,6 +1975,178 @@ mod tests {
         assert_eq!(json["hold"], "disabled");
         assert!(json.get("modelReady").is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // ── Sounds like ──
+
+    #[test]
+    fn title_keys_drop_version_suffixes() {
+        assert_eq!(title_key("Phose (Original Mix)"), "phose");
+        assert_eq!(title_key("Phose [Remastered 2011]"), "phose");
+        assert_eq!(title_key("Phose - Radio Edit"), "phose");
+        assert_eq!(title_key("  Night   Drive  "), "night drive");
+        assert_eq!(title_key("Hip-Hop Is Dead"), "hip hop is dead");
+        assert_eq!(title_key("Café del Mar"), "cafe del mar");
+        assert_eq!(title_key("(Intro)"), "");
+    }
+
+    fn candidate(
+        id: &str,
+        artist: &str,
+        album: &str,
+        title: &str,
+        library: &str,
+    ) -> (boogiebox_db::sound_profiles::SoundCandidate, f32) {
+        use boogiebox_db::music::EntityId;
+        let track = boogiebox_db::music::TrackRow {
+            id: EntityId::Str(id.to_owned()),
+            file_name: None,
+            file_size: None,
+            format: None,
+            duration: Some(200.0),
+            bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bits_per_sample: None,
+            title: Some(title.to_owned()),
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: None,
+            composer: None,
+            comment: None,
+            bpm: None,
+            bpm_detected: None,
+            bpm_source: None,
+            bpm_confidence: None,
+            scanned_at: None,
+            last_played_at: None,
+            play_count: None,
+            album_id: Some(EntityId::Str(album.to_owned())),
+            artist: Some(artist.to_owned()),
+            album: None,
+            library_name: None,
+            rating: None,
+            has_deep_analysis: false,
+            file_path: None,
+            artists: None,
+            copies: None,
+        };
+        (
+            boogiebox_db::sound_profiles::SoundCandidate {
+                track,
+                artist_id: Some(artist.to_string()),
+                library_id: Some(library.to_string()),
+            },
+            0.9,
+        )
+    }
+
+    fn picked_ids(picked: &[(boogiebox_db::sound_profiles::SoundCandidate, f32)]) -> Vec<String> {
+        picked.iter().map(|(c, _)| c.track.id.to_string()).collect()
+    }
+
+    #[test]
+    fn pick_leaves_out_the_seed_album_repeated_songs_and_extra_artist_tracks() {
+        let mut exclude = SeedExclusions {
+            albums: HashSet::from(["seed-album".to_string()]),
+            songs: SongSet::default(),
+        };
+        exclude
+            .songs
+            .insert(&candidate("seed", "a", "seed-album", "Seed Song (Original Mix)", "lib").0);
+        let candidates = vec![
+            candidate("same-album", "z", "seed-album", "Other", "lib"),
+            candidate(
+                "seed-elsewhere",
+                "a",
+                "comp",
+                "Seed Song (Extended Mix)",
+                "lib",
+            ),
+            candidate("b1", "b", "b-album", "One", "lib"),
+            candidate("b1-again", "b", "comp2", "One (Radio Edit)", "lib"),
+            candidate("b2", "b", "b-album", "Two", "lib"),
+            candidate("b3", "b", "b-album", "Three", "lib"),
+            candidate("c1", "c", "c-album", "Uno", "lib2"),
+            candidate("d1", "d", "d-album", "Eins", "lib"),
+        ];
+        let options = PickOptions {
+            limit: 10,
+            per_artist: 2,
+        };
+        let all = pick(candidates.clone(), exclude.clone(), None, options);
+        assert_eq!(picked_ids(&all), ["b1", "b2", "c1", "d1"]);
+        let libraries = HashSet::from(["lib".to_string()]);
+        let in_lib = pick(
+            candidates.clone(),
+            exclude.clone(),
+            Some(&libraries),
+            options,
+        );
+        assert_eq!(picked_ids(&in_lib), ["b1", "b2", "d1"]);
+        let short = pick(
+            candidates,
+            exclude,
+            None,
+            PickOptions {
+                limit: 1,
+                per_artist: 2,
+            },
+        );
+        assert_eq!(picked_ids(&short), ["b1"]);
+    }
+
+    #[test]
+    fn one_song_credited_two_ways_and_accented_artist_names_count_once() {
+        let with_length = |id: &str, artist: &str, title: &str, length: f64| {
+            let (mut c, score) = candidate(id, artist, &format!("{id}-album"), title, "lib");
+            c.track.duration = Some(length);
+            c.artist_id = Some(id.to_string());
+            (c, score)
+        };
+        let candidates = vec![
+            with_length("p1", "Ilias & Bondar", "Phangan (Day Mix)", 300.0),
+            with_length("p2", "Ilias & Plecta", "Phangan (Day Mix)", 301.5),
+            with_length("p3", "Other Act", "Phangan", 340.0),
+            with_length("m1", "André Moret", "Beyond Us", 400.0),
+            with_length("m2", "Andre Moret", "Odyssey", 410.0),
+        ];
+        let picked = pick(
+            candidates,
+            SeedExclusions::default(),
+            None,
+            PickOptions {
+                limit: 10,
+                per_artist: 1,
+            },
+        );
+        assert_eq!(picked_ids(&picked), ["p1", "p3", "m1"]);
+    }
+
+    #[test]
+    fn radio_order_shuffles_inside_bands_and_spreads_artists() {
+        let picked: Vec<(usize, &str)> = (0..20)
+            .map(|i| (i, if i % 4 == 0 { "x" } else { "y" }))
+            .collect();
+        let mut state = 7u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let ordered = radio_order(picked, |(_, a)| a.to_string(), &mut next);
+        assert_eq!(ordered.len(), 20);
+        let mut seen: Vec<usize> = ordered.iter().map(|(i, _)| *i).collect();
+        // The best matches stay near the front: nothing from the last band moves into the first eight.
+        assert!(seen[..8].iter().all(|i| *i < 16));
+        seen.sort_unstable();
+        assert_eq!(seen, (0..20).collect::<Vec<_>>());
+        // Only five "x" among twenty: they never play back to back.
+        assert!(ordered
+            .windows(2)
+            .all(|w| !(w[0].1 == "x" && w[1].1 == "x")));
     }
 
     /// The real worker, started the way the server starts it (phase 0 §0: test this first on Windows).

@@ -66,10 +66,26 @@ def clip_starts(duration):
     return [max(0.0, duration * p - CLIP_S / 2) for p in CLIP_POSITIONS]
 
 
+def clip_command(ffmpeg, path, start, seek_in_input=True):
+    """FFmpeg for one clip. Seeking in the input is quick; seeking in the output decodes from the start and
+    throws the audio before `start` away, for files whose seeking fails (some FLACs without a usable seek table)."""
+    seek = ['-ss', f'{start:.2f}', '-t', f'{CLIP_S:.0f}']
+    head, tail = (seek, []) if seek_in_input else ([], seek)
+    return [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', *head, '-i', path, *tail,
+            '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE), '-f', 'f32le', '-']
+
+
 def decode_clip(ffmpeg, path, start):
     """One clip as float32 mono samples at 32 kHz; empty when FFmpeg fails."""
-    cmd = [ffmpeg, '-nostdin', '-v', 'error', '-threads', '1', '-ss', f'{start:.2f}', '-t', f'{CLIP_S:.0f}',
-           '-i', path, '-vn', '-ac', '1', '-ar', str(SAMPLE_RATE), '-f', 'f32le', '-']
+    samples = run_clip(clip_command(ffmpeg, path, start))
+    if samples.size < MIN_CLIP_SAMPLES and start > 0:
+        retry = run_clip(clip_command(ffmpeg, path, start, seek_in_input=False))
+        if retry.size > samples.size:
+            return retry
+    return samples
+
+
+def run_clip(cmd):
     try:
         done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               timeout=DECODE_TIMEOUT_S, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

@@ -12,6 +12,7 @@ import MobileBottomSheet from './MobileBottomSheet';
 import { useFavourites } from '../../favourites';
 import { isLibraryTrackId } from '../../radioStations';
 import { ArtistChooser } from '../../credits/ArtistChooser';
+import { canSoundsLike, openSoundsLike, startSoundRadio, useSoundProfilesAvailable } from '../../soundsLike/soundsLike';
 
 type TrackLike = Track | PlaylistTrack;
 
@@ -240,6 +241,7 @@ export function MobileTrackActionsSheet({
   // Synthetic items (BoogieMix renders, radio stations) can't be favourites.
   const canFavourite = isLibraryTrackId(trackId);
   const isFavourite = canFavourite && favourites.has('track', trackId);
+  const offerSoundsLike = canSoundsLike(trackId, useSoundProfilesAvailable());
   return (
     <MobileSheet open={open} onClose={onClose} title="Track Actions">
       <MobileTrackSummary track={track} />
@@ -269,6 +271,28 @@ export function MobileTrackActionsSheet({
             <span style={styles.actionTitle}>{isFavourite ? 'Remove From Favourites' : 'Add To Favourites'}</span>
             <span style={styles.actionMeta}>{isFavourite ? 'Take it out of Favourites' : 'Find it again under Favourites'}</span>
           </button>
+        ) : null}
+        {offerSoundsLike ? (
+          <>
+            <button
+              type="button"
+              aria-label="Sounds Like This"
+              style={styles.actionButton}
+              onClick={() => { openSoundsLike(trackId); onClose(); }}
+            >
+              <span style={styles.actionTitle}>Sounds Like This</span>
+              <span style={styles.actionMeta}>Tracks with a similar sound</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Sound Radio"
+              style={styles.actionButton}
+              onClick={() => { startSoundRadio(trackId); onClose(); }}
+            >
+              <span style={styles.actionTitle}>Sound Radio</span>
+              <span style={styles.actionMeta}>Play this track, then similar ones</span>
+            </button>
+          </>
         ) : null}
         {onGoToArtist && track?.artists?.length ? (
           <button type="button" aria-label="Go To Artist" style={styles.actionButton} onClick={onGoToArtist}>

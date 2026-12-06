@@ -876,6 +876,21 @@ export interface BoogieMixSetupSnapshot {
   soundModelRequiredBytes: number;
 }
 
+/** A "Sounds Like This" entry: the track and how close its sound profile is (cosine, −1..1). */
+export type SoundsLikeTrack = Track & { similarity: number };
+
+/** `GET /tracks/{id}/sounds-like`. */
+export interface SoundsLikeResult {
+  seed: Track;
+  tracks: SoundsLikeTrack[];
+}
+
+/** `GET /tracks/{id}/sound-radio`: `tracks` starts with the seed. */
+export interface SoundRadioResult {
+  seed: Track;
+  tracks: Track[];
+}
+
 /** `GET /boogiemix/sound-profiles/status`: Deep Analysis 2.0 sound profiles. */
 export interface SoundProfilesStatus {
   modelReady: boolean;

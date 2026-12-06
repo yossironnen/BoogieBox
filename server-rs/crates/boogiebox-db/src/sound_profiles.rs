@@ -5,8 +5,9 @@
 //! A profile is redone when the model or its version changes, or when the track's length changes (a different
 //! recording under the same path). Re-tagging changes the file but not the sound, so the file size isn't used.
 
-use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
+use crate::music::{map_track, TrackRow, TRACK_COLS};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 
 /// 256 float16 numbers.
 pub const PROFILE_BYTES: usize = 512;
@@ -175,6 +176,81 @@ pub fn profile_owner(conn: &Connection, track_id: &str) -> rusqlite::Result<Opti
         |row| row.get(0),
     )
     .optional()
+}
+
+/// A track that may go into a "sounds like" list: its row for the response and what the picking needs.
+#[derive(Debug, Clone)]
+pub struct SoundCandidate {
+    pub track: TrackRow,
+    pub artist_id: Option<String>,
+    pub library_id: Option<String>,
+}
+
+const IN_CHUNK: usize = 400;
+
+/// Rows for `ids` in that order (unknown ids left out), with the user's track rating and artist links.
+pub fn sound_candidates(
+    conn: &Connection,
+    user_id: &str,
+    ids: &[String],
+) -> rusqlite::Result<Vec<SoundCandidate>> {
+    let mut by_id: HashMap<String, SoundCandidate> = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(IN_CHUNK) {
+        let slots = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT {TRACK_COLS},
+                    (SELECT r.rating FROM track_ratings r WHERE r.track_id = t.id AND r.user_id = ?1),
+                    t.artist_id, t.library_id
+             FROM tracks t
+             LEFT JOIN artists ar ON ar.id = t.artist_id
+             LEFT JOIN albums al ON al.id = t.album_id
+             LEFT JOIN libraries l ON l.id = t.library_id
+             WHERE t.id IN ({slots})"
+        );
+        let values = std::iter::once(user_id).chain(chunk.iter().map(String::as_str));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |row| {
+            Ok(SoundCandidate {
+                track: map_track(row)?,
+                artist_id: row.get(28)?,
+                library_id: row.get(29)?,
+            })
+        })?;
+        for row in rows {
+            let row = row?;
+            by_id.insert(row.track.id.to_string(), row);
+        }
+    }
+    let mut out: Vec<SoundCandidate> = ids.iter().filter_map(|id| by_id.remove(id)).collect();
+    let mut tracks: Vec<TrackRow> = out.iter().map(|c| c.track.clone()).collect();
+    crate::credits::view::attach_artist_links(conn, &mut tracks)?;
+    for (candidate, track) in out.iter_mut().zip(tracks) {
+        candidate.track = track;
+    }
+    Ok(out)
+}
+
+/// Preferred tracks (no copies) of an album, for a seed made of several tracks.
+pub fn album_track_ids(conn: &Connection, album_id: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM tracks WHERE album_id = ?1 AND copy_of IS NULL ORDER BY disc_number, track_number",
+    )?;
+    let rows = stmt.query_map([album_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+/// Up to `limit` preferred tracks by an artist (most played first), for a seed made of several tracks.
+pub fn artist_track_ids(
+    conn: &Connection,
+    artist_id: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM tracks WHERE artist_id = ?1 AND copy_of IS NULL
+         ORDER BY play_count DESC, id LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![artist_id, limit as i64], |row| row.get(0))?;
+    rows.collect()
 }
 
 /// Whether a library scan is running (the lane waits for it).

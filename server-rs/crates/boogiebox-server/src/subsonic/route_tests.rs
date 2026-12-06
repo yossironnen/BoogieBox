@@ -1631,3 +1631,57 @@ async fn multi_artist_songs_list_every_artist_album_artist_and_contributor() {
     assert!(listed.contains(&"Co-Owner".to_owned()));
     assert!(!listed.contains(&"Featured Singer".to_owned()));
 }
+
+#[tokio::test]
+async fn instant_mix_uses_sound_profiles_when_the_seed_has_one() {
+    let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+    crate::sound_profiles::reset_index();
+    let fx = Fixture::new("subsonic-sound-mix").await;
+    {
+        let conn = fx.pool.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO albums(id, title, artist_id) VALUES ('al2', 'Other Album', 'ar2');
+             INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, duration)
+               VALUES ('t4', 'lib1', 'ar2', 'al2', 'Near', '/x/t4.mp3', 10),
+                      ('t5', 'lib1', 'ar2', 'al2', 'Nearer', '/x/t5.mp3', 10);",
+        )
+        .unwrap();
+        let profiles: Vec<(String, Vec<u8>)> = [
+            ("t1", 0u16),
+            ("t2", 0x2E66),
+            ("t3", 0x3266),
+            ("t4", 0x3800),
+            ("t5", 0x34CD),
+        ]
+        .iter()
+        .map(|(id, tilt)| (id.to_string(), crate::sound_profiles::test_profile(*tilt)))
+        .collect();
+        boogiebox_db::sound_profiles::record_profiles(
+            &conn,
+            crate::sound_profiles::MODEL_ID,
+            crate::sound_profiles::MODEL_VERSION,
+            &profiles,
+        )
+        .unwrap();
+    }
+    let ids = |value: &Json, container: &str| -> Vec<String> {
+        let mut ids: Vec<String> = value[container]["song"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort();
+        ids
+    };
+    // A song: its own album is left out. An album or an artist: their own tracks are left out.
+    let song = fx.rest("getSimilarSongs2", "id=t1&count=5").await;
+    assert_eq!(ids(&song, "similarSongs2"), ["t4", "t5"]);
+    let album = fx.rest("getSimilarSongs", "id=al1&count=5").await;
+    assert_eq!(ids(&album, "similarSongs"), ["t4", "t5"]);
+    let artist = fx.rest("getSimilarSongs2", "id=ar1&count=5").await;
+    assert_eq!(ids(&artist, "similarSongs2"), ["t2", "t4", "t5"]);
+    crate::sound_profiles::reset_index();
+}

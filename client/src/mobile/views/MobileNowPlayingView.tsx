@@ -31,6 +31,7 @@ import { usePlayOnContext } from '../../remote/usePlayOn';
 import { ArtistChooser } from '../../credits/ArtistChooser';
 import { creditedPerformers } from '../../credits/creditWording';
 import type { ArtistLink } from '../../types';
+import { canSoundsLike, openSoundsLike, useSoundProfilesAvailable } from '../../soundsLike/soundsLike';
 
 function fmt(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -156,6 +157,7 @@ export default function MobileNowPlayingView({
   const [queueSwipeOffsets, setQueueSwipeOffsets] = useState<Record<string, number>>({});
   const suppressQueueClickRef = useRef(false);
   const [artistChoices, setArtistChoices] = useState<ArtistLink[] | null>(null);
+  const soundProfilesAvailable = useSoundProfilesAvailable();
   useEffect(() => { setArtistChoices(null); }, [track?.id]);
   const openTrackArtist = useCallback(async () => {
     if (!track || !onOpenArtist || !isLibraryTrackId(track.id) || track.stream_url_override) return;
@@ -403,6 +405,19 @@ export default function MobileNowPlayingView({
               aria-label={playingOnRenderer && playOn.deviceName ? `Playing on ${playOn.deviceName}` : 'Play on…'}
             >
               <OutputIcon size={18} />
+            </button>
+          ) : null}
+          {canSoundsLike(track.id, soundProfilesAvailable) && !track.stream_url_override ? (
+            <button
+              type="button"
+              style={{ ...styles.toolButton, ...styles.toolButtonWithIcon }}
+              onClick={() => openSoundsLike(track.id)}
+              title="Sounds Like This"
+              aria-label="Sounds Like This"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12h1M7 8v8M11 4v16M15 7v10M19 10v4" />
+              </svg>
             </button>
           ) : null}
           <button

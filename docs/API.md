@@ -116,6 +116,8 @@ title get their year in brackets ("Greatest Hits (2010)").
 | `GET` | `/api/artists/{id}/similar` | Similar artists owned locally (Deezer, ListenBrainz). |
 | `GET` | `/api/artists/{id}/credits` | The artist's Credits: `{ counts, performed_tracks, tracks }` — tracks they are credited on other than as the track's own artist (up to 500, each with `roles` and `artists`), track counts per role, and how many tracks they perform on in all. `library_ids` filters. |
 | `GET` | `/api/artists/{id}/tracks` | The artist page's Play: every track the artist performs on (own albums first, then those they are a main or featured artist on); `scope=main` only their own. Up to 2000. |
+| `GET` | `/api/tracks/{id}/sounds-like` | Signed in. "Sounds Like This" (Deep Analysis 2.0): tracks whose sound profile is closest to this track's (a copy uses its preferred copy's profile). Query: `limit` (1-200, default 50), `library_ids` (comma-separated). Leaves out the seed's own album, the same song elsewhere (same title without version suffixes and the same artist, or the same title and a length within 2 s), and more than 2 tracks per artist (names compared without accents). Returns `{ seed, tracks }`, each track row with `similarity` (cosine, -1..1). `409 no_profile` when the track has no sound profile; `404` for an unknown track. |
+| `GET` | `/api/tracks/{id}/sound-radio` | Signed in. Sound Radio: `{ seed, tracks }` where `tracks` starts with the seed, then up to `limit` (1-200, default 60) tracks picked as for `sounds-like` with up to 3 per artist, shuffled inside bands of 8 by similarity and spread so one artist rarely plays twice in a row. `library_ids` as above. `409 no_profile` / `404` as above. |
 | `GET` | `/api/artists/{id}/radio` | Build an Artist Radio queue. Query: `limit` (10-300, default 100), `focus` (`similar`\|`mood`), `moods` (comma-separated: `chill,melancholic,uplifting,energetic,dark,dreamy,romantic,aggressive`), `variety` (0-1). Returns `artist`, `tags`, `moods`, `mix`, `coverage`, `degraded` (non-error notice when data is thin) and `tracks`, each with a `radio_reason` (`seed`\|`similar`\|`mood`\|`style`). Never 404s for a known artist. |
 | `GET` | `/api/artists/{id}/radio/options` | What the radio options popover offers: seed `tags`, `autoMoods`, per-mood availability and library-wide tagging progress. |
 | `GET` | `/api/tracks/{id}` | Fetch track detail. |
@@ -377,8 +379,10 @@ username; error 0 when signed in another way), `getUser` (`jukeboxRole` is true 
 playlist), `updatePlaylist` (`name`, `comment`, `songIndexToRemove…` then `songIdToAdd…`; `public` ignored; entry edits of a smart playlist, here or via `createPlaylist`, answer error 50),
 `deletePlaylist`, `getLyrics` (cache only), `getLyricsBySongId` (cache, then LRCLIB/lyrics.ovh within 5 s;
 synced lines in ms), `getArtistInfo`/`getArtistInfo2` (local bio, else the cached About text; similar
-artists in the library), `getAlbumInfo`/`getAlbumInfo2` (local notes, else the cached About text), `getSimilarSongs`/`getSimilarSongs2` (an Artist Radio
-queue seeded by the song's, album's or artist's artist; provider lookups capped at 2 s), `getTopSongs` (by stored
+artists in the library), `getAlbumInfo`/`getAlbumInfo2` (local notes, else the cached About text), `getSimilarSongs`/`getSimilarSongs2` (Instant Mix:
+tracks that sound like the song, or the album's or artist's tracks averaged, when it has Deep Analysis 2.0 sound
+profiles, in Sound Radio order with at most 3 per artist and the seed's own tracks left out; otherwise an Artist
+Radio queue seeded by the song's, album's or artist's artist; provider lookups capped at 2 s), `getTopSongs` (by stored
 popularity counts first, then local plays), `getNowPlaying` (what apps, the BoogieBox web player and Play On
 speakers reported in the last 10 minutes, all users; `playerName` is the app, "BoogieBox" or the speaker),
 `scrobble` (`submission=true` counts a play at `time`, ignoring repeats within 30 s, and queues it for the user's
