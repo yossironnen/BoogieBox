@@ -14,6 +14,7 @@ import type {
 import { MobileCheckRow } from '../components/MobilePlaybackTools';
 import MobileBackupSection from '../components/MobileBackupSection';
 import { missingKeptMessage } from '../../components/LibrarySettingsTab';
+import { BEAT_GRID_WARNING_TITLE, BeatGridWarningIcon, beatGridWarningText } from '../../components/BoogieMixSetupCard';
 
 type AdminSnapshot = {
   libraries: Library[];
@@ -353,6 +354,15 @@ export default function MobileAdminSettingsPanel({ focus = null }: { focus?: 'pl
                     {deepStatus?.runtime?.enabled ? 'Ready' : 'Limited'}
                   </span>
                 </div>
+                {deepStatus?.runtime?.enabled && deepStatus.beatGrid ? (
+                  <div role="status" data-testid="beat-grid-warning" style={styles.warning}>
+                    <div style={styles.warningTitle}>
+                      <BeatGridWarningIcon size={14} />
+                      <span>{BEAT_GRID_WARNING_TITLE}</span>
+                    </div>
+                    <div style={styles.warningDetail}>{beatGridWarningText(deepStatus.beatGrid)}</div>
+                  </div>
+                ) : null}
                 {deepStatus ? (
                   <>
                     <div style={styles.deepQueue}>
@@ -713,6 +723,8 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 650,
     lineHeight: 1.4,
   },
+  warningTitle: { display: 'flex', alignItems: 'center', gap: 6 },
+  warningDetail: { marginTop: 4, color: 'var(--text-muted)', fontWeight: 500 },
   secondaryButton: {
     width: '100%',
     minHeight: 44,

@@ -422,8 +422,11 @@ fn maybe_queue_background_batch(
     if status.pending > 0 || status.running > 0 {
         return Ok(None);
     }
-    let queued =
-        queue_background_deep_analysis_batch(&conn, mode, 10).map_err(|e| e.to_string())?;
+    let max_duration_secs = max_duration_secs_from_setting(
+        get_setting(&conn, "boogiemixDeepAnalysisMaxDurationMins").as_deref(),
+    );
+    let queued = queue_background_deep_analysis_batch(&conn, mode, 10, max_duration_secs)
+        .map_err(|e| e.to_string())?;
     if queued > 0 {
         tracing::info!("[boogiemix:deep] queued {queued} background deep-analysis jobs");
     }
@@ -720,7 +723,135 @@ async fn process_job(
     complete_result.map_err(|e| e.to_string())?;
     tracing::info!("[boogiemix:deep] job {} completed: track={} confidence={:.3} energy={:.3} processing_ms={}",
         job.id, job.track_id, confidence, energy, processing_ms);
+    note_beat_grid(
+        output["beat_grid_status"].as_str(),
+        output["beat_grid_detail"].as_str().unwrap_or(""),
+        &describe_job_track(&job),
+    );
     Ok(())
+}
+
+// ── Beat-grid warnings ───────────────────────────────────────────────────────────
+//
+// An analysis without a beat grid still succeeds (mixes fall back to BPM tags and the BPM lane), so a broken beat
+// tracker went unnoticed: one server stored 40,618 analyses without a grid because FFmpeg wasn't on the service's
+// PATH. The worker now says why a grid is missing; real problems become warnings in the server log (the admin Logs
+// page), at most once an hour for each kind, with how many tracks it hit meanwhile.
+
+const BEAT_GRID_WARN_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// Counts occurrences of one problem and says when to warn again.
+#[derive(Debug, Default)]
+struct WarnGate {
+    last: Option<Instant>,
+    since: u64,
+}
+
+impl WarnGate {
+    /// Counts one occurrence; `Some(count since the last warning)` when a warning is due: the first time, then
+    /// once per `every`.
+    fn hit(&mut self, now: Instant, every: Duration) -> Option<u64> {
+        self.since += 1;
+        if self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) < every)
+        {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.since))
+    }
+}
+
+static BEAT_GRID_GATES: std::sync::LazyLock<Mutex<HashMap<&'static str, WarnGate>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The kind of problem and what it means, for a worker's `beat_grid_status`; `None` when nothing is wrong: a grid,
+/// a track without a beat, beat tracking switched off, or a worker too old to say.
+fn beat_grid_problem(status: &str) -> Option<(&'static str, &'static str)> {
+    match status {
+        "ffmpeg_missing" => Some((
+            "ffmpeg_missing",
+            "the deep-analysis worker can't run FFmpeg, which madmom needs to read audio",
+        )),
+        "madmom_missing" => Some((
+            "madmom_missing",
+            "madmom isn't installed in the deep-analysis Python environment (run Deep Analysis setup again)",
+        )),
+        "timeout" => Some(("timeout", "beat tracking timed out")),
+        "failed" => Some(("failed", "beat tracking failed")),
+        _ => None,
+    }
+}
+
+/// Failed or timed-out beat tracking shows in Settings once this many tracks in a row hit it, so one bad file
+/// doesn't. A missing FFmpeg or madmom hits every track, so it shows at once.
+const BEAT_GRID_SHOW_AFTER: u64 = 3;
+
+/// The problem the latest tracks hit, and how many in a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeatGridStreak {
+    kind: &'static str,
+    tracks: u64,
+}
+
+static BEAT_GRID_STREAK: Mutex<Option<BeatGridStreak>> = Mutex::new(None);
+
+/// What Settings shows while beat tracking isn't working (`GET /api/boogiemix/deep-analysis/status`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BeatGridWarning {
+    pub problem: &'static str,
+    pub tracks: u64,
+}
+
+/// The streak after one more track: a problem extends or starts one; a grid, a track without a beat or beat
+/// tracking switched off ends it; a worker too old to say leaves it.
+fn next_streak(current: Option<BeatGridStreak>, status: Option<&str>) -> Option<BeatGridStreak> {
+    let Some(status) = status else {
+        return current;
+    };
+    let (kind, _) = beat_grid_problem(status)?;
+    let tracks = current
+        .filter(|streak| streak.kind == kind)
+        .map_or(1, |streak| streak.tracks + 1);
+    Some(BeatGridStreak { kind, tracks })
+}
+
+fn streak_warning(streak: Option<BeatGridStreak>) -> Option<BeatGridWarning> {
+    let streak = streak?;
+    let every_track = matches!(streak.kind, "ffmpeg_missing" | "madmom_missing");
+    (every_track || streak.tracks >= BEAT_GRID_SHOW_AFTER).then_some(BeatGridWarning {
+        problem: streak.kind,
+        tracks: streak.tracks,
+    })
+}
+
+/// The beat tracking problem to show in Settings, if there is one now.
+pub fn beat_grid_warning() -> Option<BeatGridWarning> {
+    streak_warning(*BEAT_GRID_STREAK.lock().unwrap_or_else(|p| p.into_inner()))
+}
+
+fn note_beat_grid(status: Option<&str>, detail: &str, track: &str) {
+    {
+        let mut streak = BEAT_GRID_STREAK.lock().unwrap_or_else(|p| p.into_inner());
+        *streak = next_streak(*streak, status);
+    }
+    let Some((kind, problem)) = status.and_then(beat_grid_problem) else {
+        return;
+    };
+    tracing::debug!("[boogiemix:deep] no beat grid for {track}: {kind}: {detail}");
+    let due = BEAT_GRID_GATES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(kind)
+        .or_default()
+        .hit(Instant::now(), BEAT_GRID_WARN_EVERY);
+    if let Some(count) = due {
+        tracing::warn!(
+            "[boogiemix:deep] no beat grid: {problem}. Mixes fall back to BPM tags and the BPM lane. \
+             {count} track(s) since the last warning; latest {track}: {detail}"
+        );
+    }
 }
 
 /// `"Artist - Title" (path)` for log lines, so an admin can find the file.
@@ -811,6 +942,11 @@ async fn run_python_worker_with_debug(
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("MKL_NUM_THREADS", "1")
         .env("BLAS_NUM_THREADS", "1");
+    // madmom (the beat grid) and the worker's own ffmpeg/ffprobe calls run them by name, and the Windows service
+    // has no FFmpeg on PATH: without this every beat grid came back empty.
+    if let Some(path) = crate::ffmpeg::path_with_ffmpeg() {
+        cmd.env("PATH", path);
+    }
 
     let mut child = cmd.spawn().map_err(|e| {
         tracing::error!("[boogiemix:deep] job {} — spawn failed: {e}", job_id);
@@ -1325,6 +1461,69 @@ fn normalize_background_mode(raw: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beat_grid_warnings_come_once_an_hour_with_a_count() {
+        let mut gate = WarnGate::default();
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        assert_eq!(gate.hit(start, hour), Some(1));
+        assert_eq!(gate.hit(start + Duration::from_secs(60), hour), None);
+        assert_eq!(gate.hit(start + Duration::from_secs(120), hour), None);
+        assert_eq!(gate.hit(start + hour, hour), Some(3));
+        assert_eq!(gate.hit(start + hour, hour), None);
+    }
+
+    #[test]
+    fn only_real_beat_grid_problems_are_warned_about() {
+        for status in ["ffmpeg_missing", "madmom_missing", "timeout", "failed"] {
+            assert_eq!(
+                beat_grid_problem(status).map(|(kind, _)| kind),
+                Some(status)
+            );
+        }
+        for status in ["ok", "no_beats", "off", ""] {
+            assert_eq!(beat_grid_problem(status), None);
+        }
+    }
+
+    #[test]
+    fn settings_shows_a_missing_tool_at_once_and_failures_after_three_in_a_row() {
+        let after = |statuses: &[Option<&str>]| {
+            statuses
+                .iter()
+                .fold(None, |streak, status| next_streak(streak, *status))
+        };
+        let warning = |problem, tracks| Some(BeatGridWarning { problem, tracks });
+
+        assert_eq!(
+            streak_warning(after(&[Some("ffmpeg_missing")])),
+            warning("ffmpeg_missing", 1)
+        );
+        assert_eq!(
+            streak_warning(after(&[
+                Some("madmom_missing"),
+                None,
+                Some("madmom_missing")
+            ])),
+            warning("madmom_missing", 2)
+        );
+        assert_eq!(
+            streak_warning(after(&[Some("failed"), Some("failed")])),
+            None
+        );
+        assert_eq!(
+            streak_warning(after(&[Some("failed"); 3])),
+            warning("failed", 3)
+        );
+        assert_eq!(
+            streak_warning(after(&[Some("timeout"), Some("failed"), Some("failed")])),
+            None
+        );
+        for done in ["ok", "no_beats", "off"] {
+            assert_eq!(after(&[Some("ffmpeg_missing"), Some(done)]), None, "{done}");
+        }
+    }
 
     #[test]
     fn json_field_preserves_object_payloads() {

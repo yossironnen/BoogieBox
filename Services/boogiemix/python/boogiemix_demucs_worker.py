@@ -810,6 +810,37 @@ def extract_neural_embedding(file_path, duration_sec):
         return None
 
 
+def ffmpeg_reachable():
+    """madmom reads every format but WAV by running `ffmpeg` from PATH."""
+    return shutil.which("ffmpeg") is not None
+
+
+def beat_grid_outcome(code, out, err):
+    """(grid, status, detail) from one beatgrid_runner run; `code` None means it timed out.
+
+    The runner prints `null` and exits 0 both when a track has no beat (ambient: nothing
+    wrong) and when madmom failed, so its messages tell the two apart.
+    """
+    lines = [line.strip() for line in (err or "").splitlines() if line.strip()]
+    detail = next((line for line in reversed(lines) if line.startswith("[beatgrid]")), lines[-1] if lines else "")
+    detail = detail[-300:]
+    if code is None:
+        return None, "timeout", detail
+    if code != 0:
+        return None, "failed", detail or f"exit code {code}"
+    try:
+        grid = json.loads(out) if (out or "").strip() else None
+    except Exception as exc:
+        return None, "failed", f"output unparseable: {exc}"
+    if grid:
+        return grid, "ok", ""
+    if "installing ffmpeg" in (err or "").lower():
+        return None, "ffmpeg_missing", detail
+    if "beat grid detection failed" in (err or "") or "compat shims failed" in (err or ""):
+        return None, "failed", detail
+    return None, "no_beats", ""
+
+
 def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
     """Neural beat and downbeat tracking, run in an isolated subprocess.
 
@@ -820,8 +851,9 @@ def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
     together here. This mirrors how Demucs is already isolated via
     `demucs_runner.py`.
 
-    Returns the beat-grid dict, or None when madmom is unavailable, the run
-    fails, or the subprocess dies.
+    Returns (grid, status, detail): the beat-grid dict or None, and why there is
+    none, for the server to warn about. Status: ok, no_beats (a track without a
+    beat), off, madmom_missing, ffmpeg_missing, failed, timeout.
 
     The runner is retried on a hard crash. madmom still dies with 0xC0000005
     now and then even in its own process — measured about 1 run in 4 under load
@@ -830,16 +862,21 @@ def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
     down with it; retrying keeps it from quietly costing the track its beat
     grid, which is the one thing bar-accurate transitions depend on.
     """
-    if not use_madmom or not MADMOM_AVAILABLE:
-        return None
+    if not use_madmom:
+        return None, "off", ""
+    if not MADMOM_AVAILABLE:
+        return None, "madmom_missing", "madmom is not installed in this Python environment"
+    if not ffmpeg_reachable():
+        return None, "ffmpeg_missing", "ffmpeg is not on PATH; madmom reads audio through it"
     if duration_sec > BEAT_GRID_MAX_SEC:
         clip_dir = tempfile.mkdtemp(prefix="beatgrid-")
         try:
             clip = os.path.join(clip_dir, "head.wav")
             ok, err = extract_segment_clip(file_path, 0, BEAT_GRID_MAX_SEC, clip)
             if not ok:
-                print(f"[boogiemix] beat grid clip failed: {(err or '').strip()[-300:]}", file=sys.stderr)
-                return None
+                detail = (err or '').strip()[-300:]
+                print(f"[boogiemix] beat grid clip failed: {detail}", file=sys.stderr)
+                return None, "failed", f"clip failed: {detail}"
             print(
                 f"[boogiemix] beat grid on the first {BEAT_GRID_MAX_SEC // 60} min "
                 f"of a {duration_sec / 60:.0f}-min track",
@@ -849,27 +886,23 @@ def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
         finally:
             shutil.rmtree(clip_dir, ignore_errors=True)
     runner = Path(__file__).resolve().parent / "beatgrid_runner.py"
+    outcome = (None, "failed", "")
     for attempt in range(1, BEAT_GRID_ATTEMPTS + 1):
         code, out, err = run_cmd([sys.executable, str(runner), file_path], timeout=BEAT_GRID_TIMEOUT_SEC)
         for line in (err or "").strip().splitlines()[-5:]:
             if "UserWarning" in line or "pkg_resources" in line:
                 continue
             print(f"[boogiemix] {line}", file=sys.stderr)
-        if code is None:
-            # Timed out: a re-run would take just as long.
-            return None
-        if code == 0:
-            try:
-                return json.loads(out) if out.strip() else None
-            except Exception as exc:
-                print(f"[boogiemix] beat grid output unparseable: {exc}", file=sys.stderr)
-                return None
+        outcome = beat_grid_outcome(code, out, err)
+        if code is None or code == 0:
+            # Done, or timed out: a re-run would take just as long.
+            return outcome
         print(
             f"[boogiemix] beat grid runner exited {code} "
             f"(attempt {attempt}/{BEAT_GRID_ATTEMPTS})",
             file=sys.stderr,
         )
-    return None
+    return outcome
 
 
 def detect_key_neural(file_path, duration_sec):
@@ -1588,7 +1621,8 @@ def main():
     print("[worker] detect_key_neural...", file=sys.stderr, flush=True)
     key_neural = detect_key_neural(local_audio_path, duration)
     print("[worker] detect_beat_grid...", file=sys.stderr, flush=True)
-    beat_grid = detect_beat_grid(local_audio_path, use_madmom=use_madmom, duration_sec=duration)
+    beat_grid, beat_grid_status, beat_grid_detail = detect_beat_grid(
+        local_audio_path, use_madmom=use_madmom, duration_sec=duration)
     print("[worker] extract_neural_embedding...", file=sys.stderr, flush=True)
     neural_embedding = extract_neural_embedding(local_audio_path, duration)
     print("[worker] features done", file=sys.stderr, flush=True)
@@ -1621,6 +1655,8 @@ def main():
         "bpm_refined": analysis.get("bpm_refined"),
         "key_neural": key_neural,
         "beat_grid": beat_grid,
+        "beat_grid_status": beat_grid_status,
+        "beat_grid_detail": beat_grid_detail,
         "neural_embedding": neural_embedding,
         "cue_points": analysis.get("cue_points"),
         "madmom_available": MADMOM_AVAILABLE,

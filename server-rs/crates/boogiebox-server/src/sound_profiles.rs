@@ -967,6 +967,7 @@ fn index_upsert(db: &DbPool, id: &str, profile: &[u8]) {
 /// Forgets the index (another database became active).
 pub fn reset_index() {
     *lock(&INDEX) = None;
+    *lock(&SCALE) = None;
 }
 
 fn drop_idle_index() {
@@ -1032,6 +1033,204 @@ pub async fn with_index<T>(db: &DbPool, f: impl FnOnce(&SoundIndex) -> T) -> Res
         .ok_or("index not loaded")?;
     loaded.last_used = Instant::now();
     Ok(f(&loaded.index))
+}
+
+// ── BoogieMix ─────────────────────────────────────────────────────────────────────
+//
+// The mix planner orders tracks partly by how alike they sound. A raw cosine means little on its own (how close
+// two profiles usually are depends on the library), so it becomes a percentile of the library's own spread: 0.9
+// means more alike than 90 % of random pairs of tracks in this library.
+
+/// Profiles sampled for the library's spread (every pair among them is measured).
+const SCALE_SAMPLE: usize = 800;
+const SCALE_POINTS: usize = 101;
+
+/// The library's spread of similarity: the cosine at each percentile of random pairs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimilarityScale {
+    quantiles: Vec<f32>,
+}
+
+impl SimilarityScale {
+    /// From every pair among `vectors` (unit length); `None` under two vectors.
+    pub fn from_vectors(vectors: &[Vec<f32>]) -> Option<Self> {
+        let mut cosines = Vec::with_capacity(vectors.len() * vectors.len().saturating_sub(1) / 2);
+        for (i, a) in vectors.iter().enumerate() {
+            for b in &vectors[i + 1..] {
+                cosines.push(dot(a, b));
+            }
+        }
+        if cosines.is_empty() {
+            return None;
+        }
+        cosines.sort_unstable_by(f32::total_cmp);
+        let last = cosines.len() - 1;
+        let quantiles = (0..SCALE_POINTS)
+            .map(|k| cosines[k * last / (SCALE_POINTS - 1)])
+            .collect();
+        Some(Self { quantiles })
+    }
+
+    /// The share of the library's pairs less alike than `cosine`, 0..=1.
+    pub fn percentile(&self, cosine: f32) -> f64 {
+        let q = &self.quantiles;
+        let top = q.len() - 1;
+        if cosine.is_nan() || cosine <= q[0] {
+            return 0.0;
+        }
+        if cosine >= q[top] {
+            return 1.0;
+        }
+        let above = q.partition_point(|&x| x <= cosine);
+        let below = above - 1;
+        let span = q[above] - q[below];
+        let within = if span > 0.0 {
+            f64::from((cosine - q[below]) / span)
+        } else {
+            0.0
+        };
+        (below as f64 + within) / top as f64
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// How alike the tracks of one mix sound, by their position in the mix: library percentiles, `None` for a pair
+/// where either track has no profile. Empty when nothing is known, so the planner orders as it did before.
+#[derive(Debug, Clone, Default)]
+pub struct SoundAffinity {
+    n: usize,
+    cells: Vec<Option<f32>>,
+}
+
+impl SoundAffinity {
+    /// `vectors[i]` is track i's unit profile, if it has one.
+    pub fn new(vectors: &[Option<Vec<f32>>], scale: &SimilarityScale) -> Self {
+        let n = vectors.len();
+        let mut cells = vec![None; n * n];
+        for (i, a) in vectors.iter().enumerate() {
+            for (j, b) in vectors.iter().enumerate().skip(i + 1) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    let p = scale.percentile(dot(a, b)) as f32;
+                    cells[i * n + j] = Some(p);
+                    cells[j * n + i] = Some(p);
+                }
+            }
+        }
+        Self { n, cells }
+    }
+
+    /// Tracks `a` and `b`: 0 (less alike than any random pair) to 1 (more alike than any).
+    pub fn between(&self, a: usize, b: usize) -> Option<f64> {
+        if a >= self.n || b >= self.n || a == b {
+            return None;
+        }
+        self.cells[a * self.n + b].map(f64::from)
+    }
+
+    /// How many tracks have a profile.
+    pub fn profiled(&self) -> usize {
+        (0..self.n)
+            .filter(|&i| (0..self.n).any(|j| self.cells[i * self.n + j].is_some()))
+            .count()
+    }
+}
+
+impl SoundIndex {
+    /// Up to `count` profiles spread evenly over the index (same picks for the same index).
+    pub(crate) fn spread_sample(&self, count: usize) -> Vec<Vec<f32>> {
+        let len = self.len();
+        let count = count.min(len);
+        (0..count)
+            .map(|k| {
+                let at = k * len / count;
+                self.vectors[at * PROFILE_DIMS..(at + 1) * PROFILE_DIMS].to_vec()
+            })
+            .collect()
+    }
+}
+
+struct CachedScale {
+    source: usize,
+    len: usize,
+    scale: std::sync::Arc<SimilarityScale>,
+}
+
+static SCALE: Mutex<Option<CachedScale>> = Mutex::new(None);
+
+/// The library's scale, measured again once the index has grown or shrunk by more than 2 %.
+fn cached_scale(source: usize, len: usize) -> Option<std::sync::Arc<SimilarityScale>> {
+    lock(&SCALE)
+        .as_ref()
+        .filter(|c| c.source == source && c.len.abs_diff(len) * 50 <= len)
+        .map(|c| c.scale.clone())
+}
+
+/// Sound similarity between the tracks of a mix (copies use their preferred copy's profile). Never fails: without
+/// profiles, or on an error, the result is empty and the planner orders as before.
+pub async fn mix_affinity(db: &DbPool, track_ids: &[String]) -> SoundAffinity {
+    match load_mix_affinity(db, track_ids).await {
+        Ok(affinity) => affinity,
+        Err(err) => {
+            tracing::warn!("[sound-profiles] mix similarity unavailable: {err}");
+            SoundAffinity::default()
+        }
+    }
+}
+
+async fn load_mix_affinity(db: &DbPool, track_ids: &[String]) -> Result<SoundAffinity, String> {
+    let ids = track_ids.to_vec();
+    let owners = blocking(db, move |conn| {
+        ids.iter()
+            .map(|id| boogiebox_db::sound_profiles::profile_owner(conn, id))
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .await?;
+    if owners.iter().all(Option::is_none) {
+        return Ok(SoundAffinity::default());
+    }
+    let source = db_key(db);
+    let (vectors, sample, len) = with_index(db, move |index| {
+        let vectors: Vec<Option<Vec<f32>>> = owners
+            .iter()
+            .map(|owner| {
+                owner
+                    .as_deref()
+                    .and_then(|id| index.vector(id))
+                    .map(<[f32]>::to_vec)
+            })
+            .collect();
+        let sample = cached_scale(source, index.len())
+            .is_none()
+            .then(|| index.spread_sample(SCALE_SAMPLE));
+        (vectors, sample, index.len())
+    })
+    .await?;
+    if vectors.iter().filter(|v| v.is_some()).count() < 2 {
+        return Ok(SoundAffinity::default());
+    }
+    let scale = match sample {
+        Some(sample) => {
+            let Some(scale) =
+                tokio::task::spawn_blocking(move || SimilarityScale::from_vectors(&sample))
+                    .await
+                    .map_err(|e| e.to_string())?
+            else {
+                return Ok(SoundAffinity::default());
+            };
+            let scale = std::sync::Arc::new(scale);
+            *lock(&SCALE) = Some(CachedScale {
+                source,
+                len,
+                scale: scale.clone(),
+            });
+            scale
+        }
+        None => cached_scale(source, len).ok_or("library scale went away")?,
+    };
+    Ok(SoundAffinity::new(&vectors, &scale))
 }
 
 // ── Sounds like ────────────────────────────────────────────────────────────────
@@ -2216,5 +2415,101 @@ mod tests {
             got.last().unwrap().1,
             ProfileOutcome::Failed("decode_failed".into())
         );
+    }
+
+    // ── BoogieMix ──
+
+    fn plane(degrees: f32) -> Vec<f32> {
+        let r = degrees.to_radians();
+        vec![r.cos(), r.sin()]
+    }
+
+    #[test]
+    fn the_scale_ranks_a_cosine_among_the_librarys_pairs() {
+        assert!(SimilarityScale::from_vectors(&[plane(0.0)]).is_none());
+        let scale =
+            SimilarityScale::from_vectors(&[plane(0.0), plane(60.0), plane(90.0), plane(180.0)])
+                .unwrap();
+        assert_eq!(scale.percentile(-1.0), 0.0);
+        assert_eq!(scale.percentile(0.9), 1.0);
+        assert_eq!(scale.percentile(f32::NAN), 0.0);
+        let low = scale.percentile(-0.7);
+        let mid = scale.percentile(0.25);
+        let high = scale.percentile(0.7);
+        assert!(
+            0.0 < low && low < mid && mid < high && high < 1.0,
+            "{low} {mid} {high}"
+        );
+    }
+
+    #[test]
+    fn affinity_is_symmetric_and_empty_without_profiles() {
+        let scale =
+            SimilarityScale::from_vectors(&[plane(0.0), plane(60.0), plane(90.0), plane(180.0)])
+                .unwrap();
+        let affinity = SoundAffinity::new(
+            &[
+                Some(plane(0.0)),
+                None,
+                Some(plane(10.0)),
+                Some(plane(170.0)),
+            ],
+            &scale,
+        );
+        assert_eq!(affinity.between(0, 2), affinity.between(2, 0));
+        assert!(affinity.between(0, 2).unwrap() > affinity.between(0, 3).unwrap());
+        assert_eq!(affinity.between(0, 1), None);
+        assert_eq!(affinity.between(0, 0), None);
+        assert_eq!(affinity.between(0, 9), None);
+        assert_eq!(affinity.profiled(), 3);
+        let empty = SoundAffinity::default();
+        assert_eq!((empty.between(0, 1), empty.profiled()), (None, 0));
+    }
+
+    #[tokio::test]
+    async fn mix_affinity_uses_preferred_copies_and_the_library_scale() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        reset_index();
+        let dir = lane_dir("affinity");
+        let db = lane_db(
+            &dir,
+            &[
+                ("a", true),
+                ("b", true),
+                ("c", true),
+                ("d", true),
+                ("e", true),
+            ],
+        );
+        {
+            let conn = db.lock().unwrap();
+            conn.execute("UPDATE tracks SET copy_of = 'a' WHERE id = 'd'", [])
+                .unwrap();
+            let half = 0x3800;
+            boogiebox_db::sound_profiles::record_profiles(
+                &conn,
+                MODEL_ID,
+                MODEL_VERSION,
+                &[
+                    ("a".into(), half_profile(&[ONE])),
+                    ("b".into(), half_profile(&[ONE, half])),
+                    ("c".into(), half_profile(&[MINUS_ONE])),
+                    ("e".into(), half_profile(&[0, ONE])),
+                ],
+            )
+            .unwrap();
+        }
+        let ids: Vec<String> = ["d", "b", "c", "unknown"].map(String::from).to_vec();
+        let affinity = mix_affinity(&db, &ids).await;
+        // "d" is a copy of "a": a and b are the most alike pair in this library, a and c the least.
+        assert_eq!(affinity.between(0, 1), Some(1.0));
+        assert_eq!(affinity.between(0, 2), Some(0.0));
+        assert_eq!(affinity.between(0, 3), None);
+        assert_eq!(affinity.profiled(), 3);
+        // Nothing profiled: empty, so the planner orders as before.
+        let none = mix_affinity(&db, &["unknown".to_string()]).await;
+        assert_eq!(none.profiled(), 0);
+        reset_index();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

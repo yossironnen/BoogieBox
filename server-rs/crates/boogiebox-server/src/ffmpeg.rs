@@ -44,6 +44,24 @@ fn tool_available(path: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// `PATH` with the folder of BoogieBox's own FFmpeg first, for Python helpers that run `ffmpeg`/`ffprobe` by name
+/// (madmom reads audio files through `ffmpeg`, and the Windows service has no FFmpeg on `PATH`). `None` when FFmpeg
+/// was only found by name, so it is on `PATH` already or nowhere.
+pub fn path_with_ffmpeg() -> Option<std::ffi::OsString> {
+    prepend_to_path(resolve_ffmpeg().parent()?, env::var_os("PATH"))
+}
+
+fn prepend_to_path(dir: &Path, path: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    let rest: Vec<PathBuf> = path
+        .as_deref()
+        .map(|p| env::split_paths(p).filter(|entry| entry != dir).collect())
+        .unwrap_or_default();
+    env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest)).ok()
+}
+
 fn resolve_tool(name: &str) -> PathBuf {
     let exe = if cfg!(windows) {
         format!("{name}.exe")
@@ -706,6 +724,20 @@ pub fn parse_ebur128_summary(stderr: &str) -> Option<boogiebox_db::loudness::Mea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ffmpeg_folder_goes_first_on_path() {
+        let dir = std::env::temp_dir().join("bb-ffmpeg");
+        let other = std::env::temp_dir().join("bb-other");
+        let existing = env::join_paths([other.clone(), dir.clone()]).unwrap();
+        let path = prepend_to_path(&dir, Some(existing)).unwrap();
+        let entries: Vec<PathBuf> = env::split_paths(&path).collect();
+        assert_eq!(entries, vec![dir.clone(), other]);
+        let alone = prepend_to_path(&dir, None).unwrap();
+        assert_eq!(env::split_paths(&alone).collect::<Vec<_>>(), vec![dir]);
+        // FFmpeg found only by name: leave PATH alone.
+        assert_eq!(prepend_to_path(Path::new(""), Some("x".into())), None);
+    }
 
     #[test]
     fn pcm_args_select_codec_and_seek() {

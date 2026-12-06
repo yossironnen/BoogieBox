@@ -106,6 +106,9 @@ struct DeepAnalysisStatusResponse {
     queue: DeepAnalysisQueueStatus,
     cache: DeepAnalysisCacheStatus,
     controls: DeepAnalysisControls,
+    /// Why recent tracks got no beat grid, while that lasts.
+    #[serde(rename = "beatGrid")]
+    beat_grid: Option<crate::deep_analysis::BeatGridWarning>,
 }
 
 #[derive(Debug, Serialize)]
@@ -992,6 +995,7 @@ async fn deep_analysis_status_handler(
             queue,
             cache,
             controls,
+            beat_grid: crate::deep_analysis::beat_grid_warning(),
         }),
     )
         .into_response()
@@ -2698,7 +2702,9 @@ mod route_tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(json_body(&body)["runtime"].is_object());
+        let body = json_body(&body);
+        assert!(body["runtime"].is_object());
+        assert!(body.get("beatGrid").is_some_and(|v| v.is_null()));
     }
 
     #[tokio::test]

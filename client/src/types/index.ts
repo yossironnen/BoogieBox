@@ -847,6 +847,14 @@ export interface BoogieMixDeepAnalysisStatus {
     backgroundMode: 'off' | 'playlists_only' | 'favorites_and_playlists' | 'all_music';
     pauseBackground: boolean;
   };
+  /** Why recent tracks got no beat grid, while that lasts. */
+  beatGrid?: BeatGridWarning | null;
+}
+
+/** Beat tracking problem the latest analyses hit, and how many tracks in a row. */
+export interface BeatGridWarning {
+  problem: 'ffmpeg_missing' | 'madmom_missing' | 'failed' | 'timeout' | (string & {});
+  tracks: number;
 }
 
 /** Where an in-app deep-analysis setup run stands (`GET /api/boogiemix/deep-analysis/setup`). */

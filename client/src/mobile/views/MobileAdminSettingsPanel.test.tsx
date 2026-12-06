@@ -78,6 +78,19 @@ describe('MobileAdminSettingsPanel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('12 tracks kept: a library folder was unavailable during the last scan.');
   });
 
+  it('warns while beat tracking isn\'t working', async () => {
+    vi.mocked(api.boogiemix.deepAnalysisStatus).mockResolvedValue({
+      ...deepStatus,
+      beatGrid: { problem: 'timeout', tracks: 4 },
+    } as any);
+    render(<MobileAdminSettingsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open admin tools' }));
+
+    const warning = await screen.findByTestId('beat-grid-warning');
+    expect(warning).toHaveTextContent("Beat tracking isn't working");
+    expect(warning).toHaveTextContent('It timed out on the last 4 tracks. Mixes use track BPM instead. Details are in Logs.');
+  });
+
   it('queues scans and analysis, changes the background mode, and pauses work', async () => {
     render(<MobileAdminSettingsPanel />);
     fireEvent.click(screen.getByRole('button', { name: 'Open admin tools' }));

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot } from '../types';
 import BoogieMixSetupCard, {
-  setupReason, setupStatusText, setupStepLabel, setupView, soundModelStatusText, soundModelView, soundProfilesText,
+  beatGridWarningText, setupReason, setupStatusText, setupStepLabel, setupView, soundModelStatusText, soundModelView,
+  soundProfilesText,
 } from './BoogieMixSetupCard';
 
 const GB = 1024 * 1024 * 1024;
@@ -96,6 +97,22 @@ describe('setup helpers', () => {
     expect(setupStatusText('cancelled', s, null)).toBe('Setup cancelled');
     expect(setupStatusText('not_installed', s, null)).toBe('Not installed');
   });
+
+  it('says why beat tracking isn\'t working', () => {
+    expect(beatGridWarningText({ problem: 'ffmpeg_missing', tracks: 1_212 })).toBe(
+      "The analysis worker can't find FFmpeg. 1,212 tracks analysed without beat grids. Mixes use track BPM instead. Details are in Logs.",
+    );
+    expect(beatGridWarningText({ problem: 'madmom_missing', tracks: 1 })).toBe(
+      "madmom isn't installed. 1 track analysed without a beat grid. Mixes use track BPM instead. Details are in Logs.",
+    );
+    expect(beatGridWarningText({ problem: 'failed', tracks: 5 })).toBe(
+      'It failed on the last 5 tracks. Mixes use track BPM instead. Details are in Logs.',
+    );
+    expect(beatGridWarningText({ problem: 'timeout', tracks: 5 })).toBe(
+      'It timed out on the last 5 tracks. Mixes use track BPM instead. Details are in Logs.',
+    );
+    expect(beatGridWarningText({ problem: 'mystery', tracks: 5 })).toBe('Mixes use track BPM instead. Details are in Logs.');
+  });
 });
 
 describe('BoogieMixSetupCard', () => {
@@ -117,6 +134,22 @@ describe('BoogieMixSetupCard', () => {
     await waitFor(() => expect(install).toHaveBeenCalled());
     expect(await screen.findByText('Installing · step 1 of 8: Finding or installing Python 3.12')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+  });
+
+  it('warns under the status row while beat tracking isn\'t working, only once deep analysis is ready', async () => {
+    vi.spyOn(api.boogiemix, 'deepAnalysisSetup').mockResolvedValue(snap({ installed: true, soundModel: 'ready' }));
+    vi.spyOn(api.boogiemix, 'soundProfilesStatus').mockResolvedValue({ profiled: 0, total: 0 } as never);
+    const beatGrid = { problem: 'ffmpeg_missing', tracks: 212 };
+    const { rerender } = render(<BoogieMixSetupCard runtime={runtime(true)} beatGrid={beatGrid} onChanged={vi.fn()} />);
+
+    const warning = await screen.findByTestId('beat-grid-warning');
+    expect(warning).toHaveTextContent("Beat tracking isn't working");
+    expect(warning).toHaveTextContent("The analysis worker can't find FFmpeg. 212 tracks analysed without beat grids.");
+
+    rerender(<BoogieMixSetupCard runtime={runtime(true)} beatGrid={null} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId('beat-grid-warning')).not.toBeInTheDocument();
+    rerender(<BoogieMixSetupCard runtime={runtime(false)} beatGrid={beatGrid} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId('beat-grid-warning')).not.toBeInTheDocument();
   });
 
   it('shows the reason when the server refuses to start', async () => {

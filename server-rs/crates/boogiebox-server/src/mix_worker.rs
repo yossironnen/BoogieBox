@@ -6,6 +6,7 @@ use crate::{
     ffmpeg::{resolve_ffmpeg, resolve_ffprobe},
     mix_priority_gate::PriorityAnalysisGuard,
     post_scan::PostScanState,
+    sound_profiles::SoundAffinity,
     waveform_map, DbPool,
 };
 use boogiebox_db::{
@@ -405,25 +406,16 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         }
     }
 
-    // ── Adopt the neural tempo for planning, not just for rendering ──────────
-    // `build_analysis` can only see the ID3 tag and the local flux detector.
-    // On the reference playlist that detector clustered at 118/120 BPM for
-    // tracks actually running anywhere from 120 to 133, and read two tracks at
-    // half time. The planner ordered and scored tracks on those numbers, which
-    // is how a run of neighbours ended up 7-9% apart in tempo; the beat grid is
-    // the accurate source and it is already loaded by this point.
-    for analysis in &mut analyses {
-        let tid = analysis.track_id.to_string();
-        let Some(bpm) = beat_grid_bpm(deep_features.get(&tid)) else {
-            continue;
-        };
-        if !(60.0..=220.0).contains(&bpm) {
-            continue;
-        }
-        analysis.bpm_estimate = Some(bpm);
-        analysis.beat_grid_sec = Some(60.0 / bpm);
-        analysis.confidence = analysis.confidence.max(0.85);
-    }
+    adopt_beat_grid_bpm(&mut analyses, &deep_features);
+
+    // ── Sound profiles (Deep Analysis 2.0): how alike the tracks sound ───────
+    let track_ids: Vec<String> = tracks.iter().map(|t| t.track_id.to_string()).collect();
+    let sound = crate::sound_profiles::mix_affinity(&state.db, &track_ids).await;
+    tracing::info!(
+        "[mix_worker] sound profiles for {}/{} tracks",
+        sound.profiled(),
+        tracks.len()
+    );
 
     // ── Merge vocal cue points into analyses (Phase 2) ───────────────────────
     // When deep features contain high-confidence vocal cue points, override the
@@ -478,6 +470,7 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         &tracks,
         &analyses,
         &deep_features,
+        &sound,
         crossfade,
         &mix_style,
         &order_mode,
@@ -997,6 +990,32 @@ async fn analyze_silence(ffmpeg: &Path, file_path: &str) -> SilenceInfo {
     SilenceInfo {
         intro_end_sec,
         outro_start_sec,
+    }
+}
+
+/// Adopts the neural tempo for planning, not just for rendering.
+///
+/// `build_analysis` can only see the ID3 tag and the local flux detector.
+/// On the reference playlist that detector clustered at 118/120 BPM for
+/// tracks actually running anywhere from 120 to 133, and read two tracks at
+/// half time. The planner ordered and scored tracks on those numbers, which
+/// is how a run of neighbours ended up 7-9% apart in tempo; the beat grid is
+/// the accurate source.
+fn adopt_beat_grid_bpm(
+    analyses: &mut [TrackMixAnalysis],
+    deep_features: &HashMap<String, DeepTrackFeatures>,
+) {
+    for analysis in analyses {
+        let tid = analysis.track_id.to_string();
+        let Some(bpm) = beat_grid_bpm(deep_features.get(&tid)) else {
+            continue;
+        };
+        if !(60.0..=220.0).contains(&bpm) {
+            continue;
+        }
+        analysis.bpm_estimate = Some(bpm);
+        analysis.beat_grid_sec = Some(60.0 / bpm);
+        analysis.confidence = analysis.confidence.max(0.85);
     }
 }
 
@@ -2387,15 +2406,75 @@ fn cosine_similarity(a: &[f64], b: &[f64]) -> f64 {
     (dot / (norm_a * norm_b)).clamp(-1.0, 1.0)
 }
 
+/// What each part of the next-track choice costs in `reorder_for_curve`: distance from the energy curve, tempo
+/// gap, key clash and sound difference (Deep Analysis 2.0 profiles, as library percentiles).
+///
+/// The sound weight comes from `order_harness_on_a_real_library` on the production copy (3 sets of 30 playlists,
+/// wip/deep-analysis-2-plan.md §0.4): 0.10 makes neighbours sound more alike in every set with tempo and key no
+/// worse; from 0.20 up fewer neighbours are close enough in tempo to blend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrderWeights {
+    energy: f64,
+    bpm: f64,
+    key: f64,
+    sound: f64,
+}
+
+const ORDER_WEIGHTS: OrderWeights = OrderWeights {
+    energy: 0.34,
+    bpm: 0.42,
+    key: 0.14,
+    sound: 0.10,
+};
+
+/// Weight of the old 16-number embedding bonus, still used for a pair without sound profiles.
+const LEGACY_EMBEDDING_WEIGHT: f64 = 0.10;
+
 fn reorder_for_curve(
     tracks: &[MixTrackInput],
     analyses: &[TrackMixAnalysis],
     deep_features: &HashMap<String, DeepTrackFeatures>,
+    sound: &SoundAffinity,
     preset: &StylePreset,
+) -> (Vec<usize>, usize) {
+    reorder_with_weights(
+        tracks,
+        analyses,
+        deep_features,
+        sound,
+        preset,
+        ORDER_WEIGHTS,
+    )
+}
+
+fn reorder_with_weights(
+    tracks: &[MixTrackInput],
+    analyses: &[TrackMixAnalysis],
+    deep_features: &HashMap<String, DeepTrackFeatures>,
+    sound: &SoundAffinity,
+    preset: &StylePreset,
+    weights: OrderWeights,
 ) -> (Vec<usize>, usize) {
     let n = tracks.len();
     let deep_for = |i: usize| deep_features.get(&tracks[i].track_id.to_string());
     let energy_of = |i: usize| effective_energy(&analyses[i], deep_for(i));
+    // What going from `prev` to `next` costs in sound. With profiles: the weight times how unlike they are. Without:
+    // the midpoint less the old 16-number embedding bonus, so a mix with no profiles orders exactly as before.
+    let sound_cost = |prev: usize, next: usize| -> f64 {
+        if let Some(alike) = sound.between(prev, next) {
+            return weights.sound * (1.0 - alike);
+        }
+        let embedding = |i: usize| deep_for(i).and_then(|d| d.neural_embedding.as_ref());
+        let legacy = embedding(prev).zip(embedding(next)).map_or(0.0, |(p, q)| {
+            let sim = cosine_similarity(&p.embedding_16d, &q.embedding_16d);
+            if sim > 0.7 {
+                (sim - 0.7) * 0.5
+            } else {
+                0.0
+            }
+        });
+        weights.sound * 0.5 - legacy * LEGACY_EMBEDDING_WEIGHT
+    };
 
     let anthem_source = (0..n)
         .max_by(|&a, &b| energy_of(a).partial_cmp(&energy_of(b)).unwrap())
@@ -2449,36 +2528,16 @@ fn reorder_for_curve(
                 let bpm_b = bpm_gap(b).unwrap_or(0.5);
                 let harm_a = prev_a.map_or(0.0, |p| 1.0 - harmonic_compat(p, &analyses[a]));
                 let harm_b = prev_a.map_or(0.0, |p| 1.0 - harmonic_compat(p, &analyses[b]));
-                // Phase 4d: cosine similarity boost for embedding-similar adjacent tracks
-                let prev_emb = prev_idx.and_then(|pi| {
-                    deep_for(pi)
-                        .and_then(|d| d.neural_embedding.as_ref())
-                        .map(|ne| ne.embedding_16d.as_slice())
-                });
-                let cosine_bonus_a = prev_emb.map_or(0.0, |prev_e| {
-                    let sim = deep_for(a)
-                        .and_then(|d| d.neural_embedding.as_ref())
-                        .map_or(0.0, |ne| cosine_similarity(prev_e, &ne.embedding_16d));
-                    if sim > 0.7 {
-                        (sim - 0.7) * 0.5
-                    } else {
-                        0.0
-                    }
-                });
-                let cosine_bonus_b = prev_emb.map_or(0.0, |prev_e| {
-                    let sim = deep_for(b)
-                        .and_then(|d| d.neural_embedding.as_ref())
-                        .map_or(0.0, |ne| cosine_similarity(prev_e, &ne.embedding_16d));
-                    if sim > 0.7 {
-                        (sim - 0.7) * 0.5
-                    } else {
-                        0.0
-                    }
-                });
-                let score_a =
-                    energy_a * 0.34 + bpm_a * 0.42 + harm_a * 0.14 - cosine_bonus_a * 0.10;
-                let score_b =
-                    energy_b * 0.34 + bpm_b * 0.42 + harm_b * 0.14 - cosine_bonus_b * 0.10;
+                let sound_a = prev_idx.map_or(0.0, |p| sound_cost(p, a));
+                let sound_b = prev_idx.map_or(0.0, |p| sound_cost(p, b));
+                let score_a = energy_a * weights.energy
+                    + bpm_a * weights.bpm
+                    + harm_a * weights.key
+                    + sound_a;
+                let score_b = energy_b * weights.energy
+                    + bpm_b * weights.bpm
+                    + harm_b * weights.key
+                    + sound_b;
                 score_a.partial_cmp(&score_b).unwrap()
             })
             .map(|(idx, _)| idx);
@@ -2503,6 +2562,7 @@ fn deterministic_plan(
     tracks: &[MixTrackInput],
     analyses: &[TrackMixAnalysis],
     deep_features: &HashMap<String, DeepTrackFeatures>,
+    sound: &SoundAffinity,
     default_crossfade: f64,
     style: &str,
     force_input_order: bool,
@@ -2513,7 +2573,7 @@ fn deterministic_plan(
     let n = tracks.len();
 
     let (ordered_indices, anthem_pos) = if !force_input_order && preset.allow_resequence && n > 3 {
-        reorder_for_curve(tracks, analyses, deep_features, &preset)
+        reorder_for_curve(tracks, analyses, deep_features, sound, &preset)
     } else {
         let anthem = n.saturating_sub(1);
         ((0..n).collect(), anthem)
@@ -2601,6 +2661,7 @@ async fn create_plan(
     tracks: &[MixTrackInput],
     analyses: &[TrackMixAnalysis],
     deep_features: &HashMap<String, DeepTrackFeatures>,
+    sound: &SoundAffinity,
     default_crossfade: f64,
     style: &str,
     order_mode: &str,
@@ -2674,6 +2735,7 @@ async fn create_plan(
         tracks,
         analyses,
         deep_features,
+        sound,
         default_crossfade,
         style,
         order_mode == "playlist",
@@ -5988,6 +6050,7 @@ mod tests {
             &tracks,
             &analyses,
             &deep_features,
+            &SoundAffinity::default(),
             12.0,
             "club_blend",
             false,
@@ -6019,6 +6082,7 @@ mod tests {
             &tracks,
             &analyses,
             &deep_features,
+            &SoundAffinity::default(),
             12.0,
             "safe_mix",
             false,
@@ -6046,6 +6110,7 @@ mod tests {
             &tracks,
             &analyses,
             &deep_features,
+            &SoundAffinity::default(),
             8.0,
             "club_blend",
             true,
@@ -6262,7 +6327,13 @@ mod tests {
         analyses[3].loudness_lufs = Some(-4.0);
         let deep_features: HashMap<String, DeepTrackFeatures> = HashMap::new();
         let preset = style_preset("long_build");
-        let (order, anthem_pos) = reorder_for_curve(&tracks, &analyses, &deep_features, &preset);
+        let (order, anthem_pos) = reorder_for_curve(
+            &tracks,
+            &analyses,
+            &deep_features,
+            &SoundAffinity::default(),
+            &preset,
+        );
         assert_eq!(order.len(), 5);
         assert_eq!(order[anthem_pos], 3);
     }
@@ -6738,12 +6809,355 @@ mod tests {
         }
         let deep_features: HashMap<String, DeepTrackFeatures> = HashMap::new();
         let preset = style_preset("club_blend");
-        let (ordered, anthem_pos) = reorder_for_curve(&tracks, &analyses, &deep_features, &preset);
+        let (ordered, anthem_pos) = reorder_for_curve(
+            &tracks,
+            &analyses,
+            &deep_features,
+            &SoundAffinity::default(),
+            &preset,
+        );
         assert_eq!(ordered.len(), 5);
         // Every original index appears exactly once.
         let mut sorted = ordered.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, vec![0, 1, 2, 3, 4]);
         assert!(anthem_pos < 5);
+    }
+
+    // ── Sound profiles in the ordering (Deep Analysis 2.0) ──
+
+    fn plane(degrees: f64) -> Vec<f32> {
+        let r = degrees.to_radians();
+        vec![r.cos() as f32, r.sin() as f32]
+    }
+
+    #[test]
+    fn reorder_follows_a_track_with_the_one_that_sounds_most_like_it() {
+        // Same tempo, key and energy everywhere: only the sound can tell the tracks apart.
+        let tracks: Vec<MixTrackInput> = (0..5).map(|i| input_track(&i.to_string())).collect();
+        let analyses: Vec<TrackMixAnalysis> =
+            (0..5).map(|i| analysis(&i.to_string(), 120.0)).collect();
+        let deep_features: HashMap<String, DeepTrackFeatures> = HashMap::new();
+        let preset = style_preset("club_blend");
+        let vectors = [
+            plane(0.0),
+            plane(90.0),
+            plane(8.0),
+            plane(80.0),
+            plane(180.0),
+        ];
+        let scale = crate::sound_profiles::SimilarityScale::from_vectors(&vectors).unwrap();
+        let sound = SoundAffinity::new(&vectors.map(Some), &scale);
+
+        let (order, _) = reorder_for_curve(&tracks, &analyses, &deep_features, &sound, &preset);
+        assert_eq!(&order[..3], &[0, 2, 3], "{order:?}");
+        // Without profiles the order is today's: first in the list wins a tie.
+        let (order, _) = reorder_for_curve(
+            &tracks,
+            &analyses,
+            &deep_features,
+            &SoundAffinity::default(),
+            &preset,
+        );
+        assert_eq!(&order[..2], &[0, 1], "{order:?}");
+    }
+
+    /// Offline check of the ordering on a real library (Deep Analysis 2.0 plan §4.5): 30 playlists of 20 deep-
+    /// analysed tracks (20 from one genre, 10 from anywhere), ordered with today's scoring and with sound profiles at
+    /// several weights. Read-only; FFprobe reads each file's key tag as a real mix does.
+    ///
+    /// `BOOGIEMIX_HARNESS_DB=<path to boogiebox.db> cargo test -p boogiebox-server order_harness -- --ignored
+    /// --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn order_harness_on_a_real_library() {
+        use crate::sound_profiles::{SimilarityScale, SoundIndex};
+        let Ok(path) = std::env::var("BOOGIEMIX_HARNESS_DB") else {
+            eprintln!("set BOOGIEMIX_HARNESS_DB");
+            return;
+        };
+        let conn = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+
+        // The library's profiles and spread.
+        let mut index = SoundIndex::default();
+        let mut after = String::new();
+        loop {
+            let page = boogiebox_db::sound_profiles::profiles_page(
+                &conn,
+                crate::sound_profiles::MODEL_ID,
+                crate::sound_profiles::MODEL_VERSION,
+                &after,
+                5000,
+            )
+            .unwrap();
+            let Some((last, _)) = page.last() else { break };
+            after = last.clone();
+            for (id, profile) in &page {
+                index.upsert(id, profile);
+            }
+        }
+        let scale = SimilarityScale::from_vectors(&index.spread_sample(800)).unwrap();
+
+        // Tracks a mix can be planned well for: deep-analysed, profiled, of a normal length.
+        struct Row {
+            input: MixTrackInput,
+            genre: String,
+            lufs: Option<f64>,
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.id, t.file_path, t.title, t.artist_credit, t.duration, t.bpm, t.bpm_detected,
+                        t.file_size, LOWER(COALESCE(t.genre, '')), l.integrated_lufs
+                 FROM tracks t
+                 JOIN track_deep_analysis d ON d.track_id = t.id
+                 JOIN track_sound_profiles p ON p.track_id = t.id
+                 LEFT JOIN track_loudness l ON l.track_id = t.id
+                 WHERE t.copy_of IS NULL AND t.duration BETWEEN 150 AND 720
+                 ORDER BY t.id",
+            )
+            .unwrap();
+        let pool: Vec<Row> = stmt
+            .query_map([], |r| {
+                Ok(Row {
+                    input: MixTrackInput {
+                        track_id: EntityId::Str(r.get(0)?),
+                        file_path: r.get(1)?,
+                        title: r.get(2)?,
+                        artist: r.get(3)?,
+                        duration: r.get(4)?,
+                        bpm: r.get(5)?,
+                        bpm_detected: r.get(6)?,
+                        file_size: r.get(7)?,
+                        scanned_at: None,
+                        position: 0,
+                    },
+                    genre: r.get(8)?,
+                    lufs: r.get(9)?,
+                })
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut by_genre: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, row) in pool.iter().enumerate() {
+            if !row.genre.is_empty() {
+                by_genre.entry(row.genre.as_str()).or_default().push(i);
+            }
+        }
+        let mut genres: Vec<(&str, Vec<usize>)> = by_genre
+            .into_iter()
+            .filter(|(_, v)| v.len() >= 100)
+            .collect();
+        genres.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+
+        // BOOGIEMIX_HARNESS_SEED picks another set of playlists (to check a tuning on tracks it wasn't made on).
+        let mut seed: u64 = std::env::var("BOOGIEMIX_HARNESS_SEED")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0x5EED_B00C);
+        let mut next = move |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % bound
+        };
+        let mut pick = |from: &[usize], count: usize| {
+            let mut left = from.to_vec();
+            (0..count.min(left.len()))
+                .map(|_| left.swap_remove(next(left.len())))
+                .collect::<Vec<usize>>()
+        };
+        let all: Vec<usize> = (0..pool.len()).collect();
+        let mut playlists: Vec<(&str, Vec<usize>)> = Vec::new();
+        for k in 0..20 {
+            let (genre, members) = &genres[k % genres.len()];
+            playlists.push((*genre, pick(members, 20)));
+        }
+        for _ in 0..10 {
+            playlists.push(("(mixed)", pick(&all, 20)));
+        }
+
+        // Key tags and tempos as a real mix gets them: FFprobe for the key; the BPM lane's detector where the file
+        // has no BPM tag (a mix waits for it on its own tracks). Cached between runs: detection reads whole files.
+        let cache_path = std::env::temp_dir().join("boogiemix-order-harness.json");
+        let mut probed: HashMap<String, (Option<String>, Option<f64>)> = std::fs::read(&cache_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let wanted: std::collections::BTreeSet<usize> = playlists
+            .iter()
+            .flat_map(|(_, members)| members.iter().copied())
+            .filter(|&i| !probed.contains_key(&pool[i].input.track_id.to_string()))
+            .collect();
+        let ffprobe = resolve_ffprobe();
+        let ffmpeg = resolve_ffmpeg();
+        let limit = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let mut jobs = tokio::task::JoinSet::new();
+        for i in wanted {
+            let input = &pool[i].input;
+            let (id, path) = (input.track_id.to_string(), input.file_path.clone());
+            let tagged = input.bpm.is_some_and(|b| (60.0..=220.0).contains(&b));
+            let (ffprobe, ffmpeg, limit) = (ffprobe.clone(), ffmpeg.clone(), limit.clone());
+            jobs.spawn(async move {
+                let _slot = limit.acquire_owned().await.unwrap();
+                let key = ffprobe_track(&ffprobe, &path)
+                    .await
+                    .and_then(|i| i.key_estimate);
+                let bpm = if tagged {
+                    None
+                } else {
+                    crate::ffmpeg::detect_bpm(&ffmpeg, Path::new(&path))
+                        .await
+                        .ok()
+                        .flatten()
+                };
+                (id, key, bpm)
+            });
+        }
+        while let Some(done) = jobs.join_next().await {
+            let (id, key, bpm) = done.unwrap();
+            probed.insert(id, (key, bpm));
+        }
+        std::fs::write(&cache_path, serde_json::to_vec(&probed).unwrap()).unwrap();
+
+        let preset = style_preset("club_blend");
+        let variants: [(&str, f64); 7] = [
+            ("today", -1.0),
+            ("sound 0.10", 0.10),
+            ("sound 0.15", 0.15),
+            ("sound 0.20", 0.20),
+            ("sound 0.30", 0.30),
+            ("sound 0.45", 0.45),
+            ("sound 0.70", 0.70),
+        ];
+        // [group][variant] sums: sound cosine, sound percentile, BPM gap, blendable, key, energy error; pairs; slots.
+        let mut sums = vec![vec![[0f64; 8]; variants.len() + 1]; 2];
+        let (mut keys_found, mut tempos_known) = (0, 0);
+        for (genre, members) in &playlists {
+            let group = usize::from(*genre == "(mixed)");
+            let tracks: Vec<MixTrackInput> = members
+                .iter()
+                .map(|&i| {
+                    let mut input = pool[i].input.clone();
+                    input.bpm_detected = probed[&input.track_id.to_string()].1;
+                    input
+                })
+                .collect();
+            let mut deep_features = HashMap::new();
+            let mut analyses = Vec::new();
+            for (&i, track) in members.iter().zip(&tracks) {
+                if let Some(feat) = load_deep_track_features(&conn, &track.track_id).unwrap() {
+                    deep_features.insert(track.track_id.to_string(), feat);
+                }
+                let key_estimate = probed[&track.track_id.to_string()].0.clone();
+                keys_found += usize::from(key_estimate.is_some());
+                let info = FfprobeInfo {
+                    duration_sec: track.duration.unwrap_or(0.0),
+                    key_estimate,
+                };
+                analyses.push(build_analysis(track, Some(info), pool[i].lufs, None, None));
+            }
+            adopt_beat_grid_bpm(&mut analyses, &deep_features);
+            tempos_known += analyses.iter().filter(|a| a.bpm_estimate.is_some()).count();
+            let vectors: Vec<Option<Vec<f32>>> = tracks
+                .iter()
+                .map(|t| index.vector(&t.track_id.to_string()).map(<[f32]>::to_vec))
+                .collect();
+            let affinity = SoundAffinity::new(&vectors, &scale);
+            let deep = |i: usize| deep_features.get(&tracks[i].track_id.to_string());
+            let n = tracks.len();
+
+            let orders = std::iter::once((0..n).collect::<Vec<usize>>()).chain(
+                variants.iter().map(|&(_, weight)| {
+                    let (sound, weights) = if weight < 0.0 {
+                        (
+                            SoundAffinity::default(),
+                            OrderWeights {
+                                sound: 0.0,
+                                ..ORDER_WEIGHTS
+                            },
+                        )
+                    } else {
+                        (
+                            affinity.clone(),
+                            OrderWeights {
+                                sound: weight,
+                                ..ORDER_WEIGHTS
+                            },
+                        )
+                    };
+                    reorder_with_weights(
+                        &tracks,
+                        &analyses,
+                        &deep_features,
+                        &sound,
+                        &preset,
+                        weights,
+                    )
+                    .0
+                }),
+            );
+            for (v, order) in orders.enumerate() {
+                let s = &mut sums[group][v];
+                for (slot, &i) in order.iter().enumerate() {
+                    let target = (phase_target_energy(phase_at(slot, n))
+                        + (preset.curve_aggressiveness - 0.5) * 0.2)
+                        .clamp(0.0, 1.0);
+                    s[5] += (effective_energy(&analyses[i], deep(i)) - target).abs();
+                    s[7] += 1.0;
+                }
+                for pair in order.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    if let (Some(va), Some(vb)) = (&vectors[a], &vectors[b]) {
+                        let cos: f32 = va.iter().zip(vb).map(|(x, y)| x * y).sum();
+                        s[0] += f64::from(cos);
+                        s[1] += scale.percentile(cos);
+                    }
+                    if let (Some(pa), Some(pb)) =
+                        (analyses[a].bpm_estimate, analyses[b].bpm_estimate)
+                    {
+                        let gap = (fold_bpm_octave(pa, pb) - pa).abs() / pa.max(1.0);
+                        s[2] += gap;
+                        s[3] += f64::from(u8::from(gap <= 2.0 * TEMPO_MATCH_LIMIT));
+                    }
+                    s[4] += harmonic_compat_deep(&analyses[a], &analyses[b], deep(a), deep(b));
+                    s[6] += 1.0;
+                }
+            }
+        }
+
+        println!(
+            "\n{} playlists from {} tracks ({} genres with 100+); key tags on {keys_found} files, tempo known \
+             for {tempos_known}",
+            playlists.len(),
+            pool.len(),
+            genres.len()
+        );
+        for (group, name) in [(0, "one-genre playlists (20)"), (1, "mixed playlists (10)")] {
+            println!("\n{name}");
+            println!(
+                "{:<12} {:>9} {:>9} {:>9} {:>10} {:>7} {:>11}",
+                "order", "sound cos", "sound pct", "BPM gap", "blendable", "key", "energy err"
+            );
+            for (v, label) in std::iter::once("as listed")
+                .chain(variants.iter().map(|(l, _)| *l))
+                .enumerate()
+            {
+                let s = sums[group][v];
+                println!(
+                    "{label:<12} {:>9.3} {:>9.3} {:>8.1}% {:>9.1}% {:>7.3} {:>11.3}",
+                    s[0] / s[6],
+                    s[1] / s[6],
+                    s[2] / s[6] * 100.0,
+                    s[3] / s[6] * 100.0,
+                    s[4] / s[6],
+                    s[5] / s[7]
+                );
+            }
+        }
     }
 }

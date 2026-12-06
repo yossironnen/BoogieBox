@@ -2428,10 +2428,14 @@ pub fn queue_library_deep_analysis(
 }
 
 /// Documents the Queue Background Deep Analysis Batch public API surface.
+///
+/// `max_duration_secs` is the deep-analysis length limit: longer tracks would only be skipped again, and when they
+/// are the newest the batch `LIMIT` keeps picking them and the sweep never reaches anything else.
 pub fn queue_background_deep_analysis_batch(
     conn: &Connection,
     mode: &str,
     batch_size: usize,
+    max_duration_secs: Option<f64>,
 ) -> Result<usize, JobError> {
     if mode == "off" || batch_size == 0 {
         return Ok(0);
@@ -2439,7 +2443,14 @@ pub fn queue_background_deep_analysis_batch(
     let Some(scope) = background_mode_scope(mode) else {
         return Ok(0);
     };
-    let tracks = load_scoped_deep_analysis_tracks(conn, scope, Some(batch_size), false, false)?;
+    let tracks = load_scoped_deep_analysis_tracks(
+        conn,
+        scope,
+        Some(batch_size),
+        false,
+        false,
+        max_duration_secs,
+    )?;
     queue_missing_deep_analysis_for_tracks_with_priority(
         conn,
         &tracks,
@@ -2459,7 +2470,7 @@ pub fn queue_background_deep_analysis_batch(
 /// routine background analysis — a run this large needs to be pausable
 /// through the control the user already knows.
 pub fn queue_all_deep_analysis(conn: &Connection, force: bool) -> Result<usize, JobError> {
-    let tracks = load_scoped_deep_analysis_tracks(conn, ALL_MUSIC_SCOPE, None, force, true)?;
+    let tracks = load_scoped_deep_analysis_tracks(conn, ALL_MUSIC_SCOPE, None, force, true, None)?;
     queue_missing_deep_analysis_for_tracks_with_priority(
         conn,
         &tracks,
@@ -2542,6 +2553,7 @@ fn load_scoped_deep_analysis_tracks(
     limit: Option<usize>,
     force: bool,
     retry_given_up: bool,
+    max_duration_secs: Option<f64>,
 ) -> Result<Vec<MixTrackInput>, JobError> {
     let staleness = if force {
         "?1 IS NOT NULL"
@@ -2560,12 +2572,17 @@ fn load_scoped_deep_analysis_tracks(
     let mut sql = base_deep_track_select(&format!(
         "WHERE {scope}
            AND {DEEP_ELIGIBLE_SQL}
+           AND (?2 IS NULL OR t.duration IS NULL OR t.duration <= ?2)
            AND NOT EXISTS(SELECT 1 FROM deep_analysis_jobs j WHERE j.track_id=t.id AND j.status IN ('pending','running'))
            {given_up}
            AND ({staleness})"
     ));
     append_limit(&mut sql, limit);
-    query_deep_track_inputs(conn, &sql, params![DEEP_ANALYSIS_VERSION])
+    query_deep_track_inputs(
+        conn,
+        &sql,
+        params![DEEP_ANALYSIS_VERSION, max_duration_secs],
+    )
 }
 
 /// SQL mirror of `should_skip_deep_analysis(track, None)`. Without it the
@@ -3052,7 +3069,8 @@ mod tests {
     fn background_queue_uses_playlist_scope_and_low_priority() {
         let conn = setup_deep_db();
 
-        let queued = queue_background_deep_analysis_batch(&conn, "playlists_only", 10).unwrap();
+        let queued =
+            queue_background_deep_analysis_batch(&conn, "playlists_only", 10, None).unwrap();
 
         assert_eq!(queued, 1);
         let priority: i64 = conn
@@ -3075,7 +3093,7 @@ mod tests {
         )
         .unwrap();
 
-        let queued = queue_background_deep_analysis_batch(&conn, "all_music", 1).unwrap();
+        let queued = queue_background_deep_analysis_batch(&conn, "all_music", 1, None).unwrap();
 
         assert_eq!(queued, 1);
         let queued_ids: Vec<String> = conn
@@ -3089,6 +3107,38 @@ mod tests {
             queued_ids.iter().all(|id| id.starts_with('t')),
             "{queued_ids:?}"
         );
+    }
+
+    #[test]
+    fn background_queue_limit_passes_over_tracks_past_the_length_limit() {
+        let conn = setup_deep_db();
+        conn.execute_batch(
+            "INSERT INTO tracks(id, file_path, duration, scanned_at) VALUES
+               ('long1', 'D:\\Music\\set1.flac', 4000, '2026-12-01 00:00:00'),
+               ('long2', 'D:\\Music\\set2.flac', 5000, '2026-12-01 00:00:00');",
+        )
+        .unwrap();
+
+        // The two long sets are the newest; the limit must not let them hold the batch.
+        let queued =
+            queue_background_deep_analysis_batch(&conn, "all_music", 1, Some(1800.0)).unwrap();
+
+        assert_eq!(queued, 1);
+        let queued_ids: Vec<String> = conn
+            .prepare("SELECT track_id FROM deep_analysis_jobs")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            queued_ids.iter().all(|id| id.starts_with('t')),
+            "{queued_ids:?}"
+        );
+        // Without a limit (or a higher one) they are eligible again.
+        let long_queued =
+            queue_background_deep_analysis_batch(&conn, "all_music", 10, Some(6000.0)).unwrap();
+        assert!(long_queued >= 2);
     }
 
     fn job_id_for(conn: &Connection, track_id: &str) -> EntityId {
@@ -3114,7 +3164,7 @@ mod tests {
     #[test]
     fn background_sweep_gives_up_on_a_track_after_max_failures() {
         let conn = setup_deep_db();
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
         let t1 = job_id_for(&conn, "t1");
         for expected in 1..=DEEP_ANALYSIS_MAX_BACKGROUND_ATTEMPTS {
             assert_eq!(
@@ -3125,7 +3175,7 @@ mod tests {
         fail_deep_analysis_job(&conn, &job_id_for(&conn, "t2"), "boom").unwrap();
         fail_deep_analysis_job(&conn, &job_id_for(&conn, "t3"), "boom").unwrap();
 
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
 
         assert_eq!(job_status_and_attempts(&conn, "t1").0, "failed");
         assert_eq!(job_status_and_attempts(&conn, "t2"), ("pending".into(), 1));
@@ -3135,7 +3185,7 @@ mod tests {
     #[test]
     fn background_sweep_retries_a_given_up_track_once_its_file_changes() {
         let conn = setup_deep_db();
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
         let t1 = job_id_for(&conn, "t1");
         for _ in 0..DEEP_ANALYSIS_MAX_BACKGROUND_ATTEMPTS {
             fail_deep_analysis_job(&conn, &t1, "boom").unwrap();
@@ -3143,7 +3193,7 @@ mod tests {
         conn.execute("UPDATE tracks SET file_size=5678 WHERE id='t1'", [])
             .unwrap();
 
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
 
         assert_eq!(job_status_and_attempts(&conn, "t1"), ("pending".into(), 0));
     }
@@ -3151,7 +3201,7 @@ mod tests {
     #[test]
     fn analyse_all_still_retries_a_given_up_track() {
         let conn = setup_deep_db();
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
         let t1 = job_id_for(&conn, "t1");
         for _ in 0..DEEP_ANALYSIS_MAX_BACKGROUND_ATTEMPTS {
             fail_deep_analysis_job(&conn, &t1, "boom").unwrap();
@@ -3165,7 +3215,7 @@ mod tests {
     #[test]
     fn completing_a_job_clears_its_failure_count() {
         let conn = setup_deep_db();
-        queue_background_deep_analysis_batch(&conn, "all_music", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
         let t1 = job_id_for(&conn, "t1");
         fail_deep_analysis_job(&conn, &t1, "boom").unwrap();
 
@@ -3177,7 +3227,7 @@ mod tests {
     #[test]
     fn paused_claim_skips_background_jobs() {
         let conn = setup_deep_db();
-        queue_background_deep_analysis_batch(&conn, "playlists_only", 10).unwrap();
+        queue_background_deep_analysis_batch(&conn, "playlists_only", 10, None).unwrap();
 
         let claimed = claim_next_deep_analysis_job_with_background(&conn, false).unwrap();
 

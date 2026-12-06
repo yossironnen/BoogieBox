@@ -2200,6 +2200,7 @@ export default function SettingsPage({
           {isAdmin && (
             <BoogieMixSetupCard
               runtime={boogiemixDeepStatus?.runtime ?? null}
+              beatGrid={boogiemixDeepStatus?.beatGrid}
               onChanged={() => { void loadBoogieMixDeepStatus(); }}
             />
           )}

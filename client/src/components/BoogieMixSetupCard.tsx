@@ -9,7 +9,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { hybridControlStyles } from '../hybridPreview';
-import type { BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot, SoundProfilesStatus } from '../types';
+import type { BeatGridWarning, BoogieMixDeepAnalysisStatus, BoogieMixSetupSnapshot, SoundProfilesStatus } from '../types';
 import { formatBytes } from '../utils';
 import ConfirmModal from './ConfirmModal';
 
@@ -136,6 +136,29 @@ export function setupStatusText(view: SetupView, snap: BoogieMixSetupSnapshot, r
   }
 }
 
+export const BEAT_GRID_WARNING_TITLE = "Beat tracking isn't working";
+
+/** Why beat tracking isn't working, under {@link BEAT_GRID_WARNING_TITLE} (desktop Settings and mobile admin). */
+export function beatGridWarningText({ problem, tracks }: BeatGridWarning): string {
+  const count = tracks.toLocaleString();
+  const analysed = tracks === 1
+    ? '1 track analysed without a beat grid.'
+    : `${count} tracks analysed without beat grids.`;
+  const fallback = 'Mixes use track BPM instead. Details are in Logs.';
+  switch (problem) {
+    case 'ffmpeg_missing':
+      return `The analysis worker can't find FFmpeg. ${analysed} ${fallback}`;
+    case 'madmom_missing':
+      return `madmom isn't installed. ${analysed} ${fallback}`;
+    case 'failed':
+      return `It failed on the last ${count} tracks. ${fallback}`;
+    case 'timeout':
+      return `It timed out on the last ${count} tracks. ${fallback}`;
+    default:
+      return fallback;
+  }
+}
+
 const ICON_PROPS = {
   viewBox: '0 0 24 24',
   fill: 'none',
@@ -161,6 +184,16 @@ function EngineIcon({ size = 18 }: { size?: number }) {
     <svg {...ICON_PROPS} width={size} height={size}>
       <rect x="6" y="6" width="12" height="12" rx="2" />
       <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+    </svg>
+  );
+}
+
+/** Warning triangle for the beat tracking warning. */
+export function BeatGridWarningIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg {...ICON_PROPS} width={size} height={size}>
+      <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+      <path d="M12 9v4M12 17h.01" />
     </svg>
   );
 }
@@ -202,12 +235,14 @@ type Pending = 'cancel' | 'remove' | null;
 interface Props {
   /** Runtime from the deep-analysis status the page already loads. */
   runtime: Runtime;
+  /** Why recent tracks got no beat grid, from the same status. */
+  beatGrid?: BeatGridWarning | null;
   /** Called after setup finishes or the environment is removed, so the page reloads the runtime. */
   onChanged: () => void;
 }
 
 /** Deep analysis setup card. */
-export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
+export default function BoogieMixSetupCard({ runtime, beatGrid, onChanged }: Props) {
   const [snap, setSnap] = useState<BoogieMixSetupSnapshot | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [soundError, setSoundError] = useState<string | null>(null);
@@ -322,6 +357,17 @@ export default function BoogieMixSetupCard({ runtime, onChanged }: Props) {
       {canInstall && snap.freeBytes != null && (
         <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>
           Needs 6 GB free · {formatBytes(snap.freeBytes)} free now
+        </div>
+      )}
+      {ready && beatGrid && (
+        <div role="status" data-testid="beat-grid-warning" style={{ marginTop: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 600, color: 'var(--warning)' }}>
+            <span style={{ display: 'inline-flex' }}><BeatGridWarningIcon /></span>
+            <span>{BEAT_GRID_WARNING_TITLE}</span>
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4, marginLeft: 26, lineHeight: 1.6 }}>
+            {beatGridWarningText(beatGrid)}
+          </div>
         </div>
       )}
 
