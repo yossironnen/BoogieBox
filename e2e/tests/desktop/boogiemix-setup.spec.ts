@@ -1,15 +1,19 @@
 /**
- * Settings › Advanced › BoogieMix "Deep analysis setup" card. A real setup downloads 2–5 GB, so the setup and
- * status endpoints are answered in the browser (page.route): the card's states, buttons, progress and output.
+ * Settings › Advanced › BoogieMix "Deep Analysis 2.0" card. A real setup downloads 2–5 GB, so the setup and
+ * status endpoints are answered in the browser (page.route): the card's states, buttons, progress and output,
+ * the sound model row, the sound profile count and the beat tracking warning.
  */
 
 import type { Page, Route } from '@playwright/test'
+import { deepStatus, type DeepRuntime } from '../../support/boogiemix.ts'
 import { expect, openApp, openSettingsTab, test } from '../../support/test.ts'
 
 type Snapshot = {
   supported: boolean
   state: 'idle' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  kind: 'full' | 'sound_model' | null
   step: { index: number; total: number; key: string } | null
+  stepPercent: number | null
   startedAtMs: number | null
   finishedAtMs: number | null
   error: string | null
@@ -18,31 +22,47 @@ type Snapshot = {
   installed: boolean
   freeBytes: number | null
   requiredBytes: number
+  soundModel: 'ready' | 'missing'
+  soundModelRequiredBytes: number
 }
 
 const GB = 1024 ** 3
 
 const snapshot = (over: Partial<Snapshot> = {}): Snapshot => ({
-  supported: true, state: 'idle', step: null, startedAtMs: null, finishedAtMs: null, error: null, exitCode: null,
-  lines: [], installed: false, freeBytes: 40 * GB, requiredBytes: 6 * GB, ...over,
+  supported: true, state: 'idle', kind: null, step: null, stepPercent: null, startedAtMs: null, finishedAtMs: null,
+  error: null, exitCode: null, lines: [], installed: false, freeBytes: 40 * GB, requiredBytes: 6 * GB,
+  soundModel: 'missing', soundModelRequiredBytes: 400_000_000, ...over,
 })
 
 const RUNNING = snapshot({
-  state: 'running', step: { index: 4, total: 8, key: 'torch' }, startedAtMs: Date.now(),
-  lines: ['##BB-STEP 4/8 torch', 'Collecting torch'],
+  state: 'running', kind: 'full', step: { index: 4, total: 9, key: 'torch' }, stepPercent: 30, startedAtMs: Date.now(),
+  lines: ['##BB-STEP 4/9 torch', 'Collecting torch'],
+})
+
+const INSTALLED = snapshot({ state: 'succeeded', kind: 'full', installed: true })
+
+const SOUND_MODEL_RUNNING = snapshot({
+  ...INSTALLED, state: 'running', kind: 'sound_model', step: { index: 1, total: 1, key: 'sound_model' }, stepPercent: 40,
+  lines: ['Downloaded 131 of 327 MB'],
 })
 
 /**
  * Answers the setup endpoints from `state` (the card's actions move it on) and sets the deep-analysis runtime
  * the card reads from the status endpoint (`ready` = PyTorch and Demucs load).
  */
-async function mockSetup(page: Page, initial: Snapshot, runtime: { ready: boolean; gpu?: boolean }) {
+async function mockSetup(page: Page, initial: Snapshot, runtime: DeepRuntime) {
   let state = initial
   const answer = (route: Route, body: Snapshot) => route.fulfill({ json: body })
   await page.route('**/api/boogiemix/deep-analysis/setup', (route) => answer(route, state))
   await page.route('**/api/boogiemix/deep-analysis/setup/install', (route) => { state = RUNNING; return answer(route, state) })
+  await page.route('**/api/boogiemix/deep-analysis/setup/sound-model', (route) => {
+    state = SOUND_MODEL_RUNNING
+    return answer(route, state)
+  })
   await page.route('**/api/boogiemix/deep-analysis/setup/cancel', (route) => {
-    state = snapshot({ state: 'cancelled', lines: RUNNING.lines })
+    state = state.kind === 'sound_model'
+      ? snapshot({ ...INSTALLED, state: 'cancelled', kind: 'sound_model', lines: SOUND_MODEL_RUNNING.lines })
+      : snapshot({ state: 'cancelled', kind: 'full', lines: RUNNING.lines })
     return answer(route, state)
   })
   await page.route('**/api/boogiemix/deep-analysis/setup/remove', (route) => {
@@ -54,30 +74,14 @@ async function mockSetup(page: Page, initial: Snapshot, runtime: { ready: boolea
   await page.route('**/api/boogiemix/deep-analysis/status', (route) => route.fulfill({ json: deepStatus(runtime) }))
 }
 
-function deepStatus(runtime: { ready: boolean; gpu?: boolean }) {
-  const component = (available: boolean) => ({ available, version: null, detail: null })
-  return {
-    enabled: runtime.ready,
-    runtime: {
-      pythonAvailable: runtime.ready, ffmpegAvailable: true, demucsCallable: runtime.ready, torchAvailable: runtime.ready,
-      gpuAvailable: !!runtime.gpu, enabled: runtime.ready, details: [], missingCapabilities: [],
-      summary: runtime.ready ? 'Deep analysis is ready.' : 'Deep analysis is not available.',
-      python: component(runtime.ready), ffmpeg: component(true), demucs: component(runtime.ready),
-      torch: component(runtime.ready), gpu: component(!!runtime.gpu),
-    },
-    queue: { pending: 0, running: 0, failed: 0, skipped: 0, done: 0 },
-    cache: { analyzedTracks: 0, estimatedBytes: 0, oldestCreatedAt: null, newestCreatedAt: null },
-    controls: { backgroundMode: 'off', pauseBackground: false },
-  }
-}
-
 const card = (page: Page) => page.getByTestId('boogiemix-setup-card')
-const status = (page: Page) => card(page).getByRole('status')
+const status = (page: Page) => card(page).getByRole('status').first()
+const soundRow = (page: Page) => card(page).getByTestId('boogiemix-sound-model')
 
 async function openCard(page: Page) {
   await openSettingsTab(page, 'Advanced')
   await card(page).scrollIntoViewIfNeeded()
-  await expect(card(page).getByText('Deep analysis setup')).toBeVisible()
+  await expect(card(page).getByText('Deep Analysis 2.0', { exact: true })).toBeVisible()
 }
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -88,9 +92,11 @@ test('not installed: Install shows step progress and output; Cancel stops it', a
   await openCard(page)
   await expect(status(page)).toHaveText('Not installed')
   await expect(card(page).getByText(/Needs 6 GB free · .* free now/)).toBeVisible()
+  // The sound model row waits until deep analysis works.
+  await expect(soundRow(page)).toHaveCount(0)
 
   await card(page).getByRole('button', { name: 'Install' }).click()
-  await expect(status(page)).toHaveText('Installing · step 4 of 8: Installing PyTorch (the largest download)')
+  await expect(status(page)).toHaveText('Installing · step 4 of 9: Installing PyTorch (the largest download)')
   await expect(card(page).getByRole('progressbar', { name: 'Setup progress' })).toBeVisible()
   await card(page).getByRole('button', { name: 'Show setup output' }).click()
   await expect(card(page).getByTestId('boogiemix-setup-output')).toContainText('Collecting torch')
@@ -104,7 +110,7 @@ test('not installed: Install shows step progress and output; Cancel stops it', a
 })
 
 test('failed: the reason and Try again', async ({ page }) => {
-  await mockSetup(page, snapshot({ state: 'failed', error: 'exit_code', exitCode: 3, lines: ['pip failed'] }), { ready: false })
+  await mockSetup(page, snapshot({ state: 'failed', kind: 'full', error: 'exit_code', exitCode: 3, lines: ['pip failed'] }), { ready: false })
   await openCard(page)
   await expect(status(page)).toHaveText('Setup failed')
   await expect(card(page).getByText('Setup stopped with an error (code 3).', { exact: false })).toBeVisible()
@@ -112,7 +118,7 @@ test('failed: the reason and Try again', async ({ page }) => {
 })
 
 test('ready with a GPU: Remove asks first and goes back to not installed', async ({ page }) => {
-  await mockSetup(page, snapshot({ state: 'succeeded', installed: true }), { ready: true, gpu: true })
+  await mockSetup(page, INSTALLED, { ready: true, gpu: true })
   await openCard(page)
   await expect(status(page)).toHaveText('Ready · GPU (CUDA)')
   await expect(card(page).getByRole('button', { name: 'Install' })).toHaveCount(0)
@@ -122,6 +128,44 @@ test('ready with a GPU: Remove asks first and goes back to not installed', async
   await expect(confirm.getByText('Remove deep analysis?')).toBeVisible()
   await confirm.getByRole('button', { name: 'Remove', exact: true }).click()
   await expect(status(page)).toHaveText('Not installed')
+})
+
+test('sound model: Download shows its progress, Cancel stops it without asking', async ({ page }) => {
+  await mockSetup(page, INSTALLED, { ready: true })
+  await openCard(page)
+  await expect(soundRow(page).getByRole('status')).toHaveText('Sound model not downloaded')
+
+  await soundRow(page).getByRole('button', { name: 'Download' }).click()
+  await expect(soundRow(page).getByRole('status')).toHaveText('Download the sound model (327 MB)')
+  await expect(soundRow(page).getByRole('progressbar', { name: 'Sound model progress' })).toBeVisible()
+  // Deep analysis itself stays ready while only the model downloads.
+  await expect(status(page)).toHaveText('Ready · CPU only')
+
+  await soundRow(page).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  await expect(soundRow(page).getByRole('status')).toHaveText('Sound model not downloaded')
+  await expect(soundRow(page).getByRole('button', { name: 'Download' })).toBeVisible()
+})
+
+test('sound model ready: the sound profile count', async ({ page }) => {
+  await mockSetup(page, snapshot({ ...INSTALLED, soundModel: 'ready' }), { ready: true })
+  await page.route('**/api/boogiemix/sound-profiles/status', (route) => route.fulfill({
+    json: { modelReady: true, profiled: 1234, total: 5678, running: true, failed: 0, paused: false, hold: null },
+  }))
+  await openCard(page)
+  await expect(soundRow(page).getByRole('status')).toHaveText('Sound model ready')
+  await expect(soundRow(page).getByRole('button', { name: 'Download' })).toHaveCount(0)
+  await expect(card(page).getByTestId('sound-profiles-progress')).toHaveText('1,234 of 5,678 tracks have a sound profile')
+})
+
+test('beat tracking warning: the cause and how many tracks', async ({ page }) => {
+  await mockSetup(page, INSTALLED, { ready: true, beatGrid: { problem: 'ffmpeg_missing', tracks: 12 } })
+  await openCard(page)
+  const warning = card(page).getByTestId('beat-grid-warning')
+  await expect(warning).toContainText("Beat tracking isn't working")
+  await expect(warning).toContainText(
+    "The analysis worker can't find FFmpeg. 12 tracks analysed without beat grids. Mixes use track BPM instead.",
+  )
 })
 
 test('Linux: status only, with the install.sh hint', async ({ page }) => {

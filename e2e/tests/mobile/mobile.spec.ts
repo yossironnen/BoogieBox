@@ -2,6 +2,7 @@
  * Mobile shell (phone viewport): tabs, browse drill-down, search and playback with the mini player.
  */
 
+import { deepStatus, fixtureTrack, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
 import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
 import { captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
@@ -293,6 +294,73 @@ test('Track Actions › Go To Artist on a search result offers each credited art
   await expect(chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.artist) })).toBeVisible()
   await chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.featured) }).click()
   await expect(page.getByRole('heading', { name: EDITIONS.featured })).toBeVisible()
+})
+
+/** Plays Cardboard Comet and opens the Now tab. */
+async function playAndOpenNow(page: Page) {
+  await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
+  await page.getByLabel('Artists').getByRole('button', { name: /^The Velvet Owls/ }).click()
+  await page.getByLabel('Albums').getByRole('button', { name: /^Paper Moons/ }).click()
+  await page.getByLabel('Album tracks').getByRole('button', { name: /^Cardboard Comet/ }).click()
+  await expectAudioPlaying(page)
+  await tabs(page).getByRole('button', { name: 'Now', exact: true }).click()
+}
+
+test.describe('Sounds Like This and Sound Radio', () => {
+  const SIMILAR = ['Window Seat', 'Antenna Bloom']
+
+  test.beforeEach(async ({ page }) => {
+    // The app asks whether profiles exist once per load, so mock that first and load again.
+    await mockSoundProfilesExist(page)
+    await page.reload()
+    await expect(tabs(page)).toBeVisible()
+    const seed = await fixtureTrack(page, 'Cardboard Comet')
+    await mockSoundsLike(page, seed, await Promise.all(SIMILAR.map((title) => fixtureTrack(page, title))))
+  })
+  test.afterEach(async ({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
+  test('Track Actions offer both with their sublines; the sheet plays a pick', async ({ page }) => {
+    await tabs(page).getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('searchbox', { name: 'Search your music library' })
+      .or(page.getByRole('textbox', { name: 'Search your music library' }))
+      .fill('Cardboard')
+    await page.getByRole('button', { name: 'More actions for Cardboard Comet' }).first().click()
+    await expect(page.getByRole('button', { name: 'Sounds Like This' })).toContainText('Tracks with a similar sound')
+    await expect(page.getByRole('button', { name: 'Sound Radio' })).toContainText('Play this track, then similar ones')
+    await page.getByRole('button', { name: 'Sounds Like This' }).click()
+
+    const sheet = page.getByRole('dialog', { name: 'Sounds Like This' })
+    await expect(sheet).toContainText('Cardboard Comet · The Velvet Owls')
+    await sheet.getByRole('button', { name: `Play ${SIMILAR[0]}` }).click()
+    await expect(sheet).toBeHidden()
+    await expectAudioPlaying(page)
+    await expect(page.getByRole('button', { name: /^Open now playing for Mira Kestrel/ })).toBeVisible()
+  })
+
+  test('the Now Playing wave tool opens the sheet for the playing track', async ({ page }) => {
+    await playAndOpenNow(page)
+    await page.getByRole('main').getByRole('button', { name: 'Sounds Like This' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Sounds Like This' })
+    await expect(sheet.getByRole('button', { name: `Play ${SIMILAR[1]}` })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: 'Sound Radio' })).toBeVisible()
+  })
+})
+
+test('admin tools: BoogieMix analysis shows the beat tracking warning', async ({ page }) => {
+  await page.route('**/api/boogiemix/deep-analysis/status', (route) => route.fulfill({
+    json: deepStatus({ ready: true, beatGrid: { problem: 'madmom_missing', tracks: 1 } }),
+  }))
+  try {
+    await playAndOpenNow(page)
+    await page.getByRole('button', { name: 'Open settings' }).click()
+    await page.getByRole('button', { name: 'Open admin tools' }).click()
+    const warning = page.getByTestId('beat-grid-warning')
+    await warning.scrollIntoViewIfNeeded()
+    await expect(warning).toContainText("Beat tracking isn't working")
+    await expect(warning).toContainText("madmom isn't installed. 1 track analysed without a beat grid.")
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
 })
 
 test('Now Playing artist line offers each credited artist', async ({ page }) => {
