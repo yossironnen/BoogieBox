@@ -182,7 +182,7 @@ Never skip. Create file if missing.
 
 ## Project Memory (MANDATORY)
 
-Use the repo-tracked memory files in `docs/memory/` to preserve context across machines.
+Use the memory files in `docs/memory/` to preserve context across machines. They are gitignored (private notes, not for the public repo); each machine links the folder to one shared copy kept outside git.
 
 At the start of a task:
 - Read `docs/memory/CURRENT_STATE.md`
