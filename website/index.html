@@ -40,7 +40,7 @@
             <img src="assets/boogiebox.png" alt="">
             <span>Self-hosted music for Windows &amp; Linux</span>
           </div>
-          <a class="hero-news" href="#desktop"><strong>New</strong> Hi-Res playback in the Windows desktop app →</a>
+          <a class="hero-news" href="#boogiemix"><strong>New</strong> Deep Analysis 2.0: a smarter BoogieMix and Sounds Like This →</a>
           <h1 id="hero-title">BoogieBox</h1>
           <p>Self hosted music server with AI DJ Mix builder.</p>
           <div class="hero-actions">
@@ -79,20 +79,35 @@
           <p class="eyebrow">AI-powered mixing</p>
           <h2>Meet BoogieMix, an experimental AI DJ.</h2>
           <p>Go beyond shuffle. BoogieMix uses AI-assisted planning and local music analysis to choose track order, plan transitions, and render continuous listening sessions from the playlists you already love.</p>
+          <p>With <strong>Deep Analysis 2.0</strong>, BoogieBox learns what each track sounds like (the instruments, the voices, the production, the feel) and works out its musical key. BoogieMix uses both when it orders a playlist, so neighbouring tracks sound like they belong together and transitions stay in harmony.</p>
           <ul>
-            <li>AI-assisted mix and transition planning</li>
-            <li>Choose mix style (club, long build, and other)</li>
+            <li>Track order by sound, key, and energy, not just BPM</li>
+            <li>Key tags in your files in any DJ notation, or detected by BoogieBox</li>
+            <li>Beat-phase alignment using neural beat and downbeat grids</li>
             <li>Stem-aware crossfades created by drum, bass, and vocal activity</li>
-            <li>Harmonic key compatibility via Camelot detection</li>
             <li>Precise vocal cue points so transitions never cut mid-lyric</li>
-            <li>Beat-phase alignment using neural beat-grid analysis</li>
-            <li>Spectral energy profiling for smoother playlist flow</li>
+            <li>Choose mix style (club, long build, and other)</li>
+            <li>Set up deep analysis from Settings, with GPU support</li>
             <li>Play the mixes or download them</li>
           </ul>
         </div>
         <button class="image-button" type="button" data-lightbox="assets/screenshots/boogiemix.png" aria-label="Open BoogieMix screenshot">
           <img src="assets/screenshots/boogiemix.png" alt="BoogieMix playlist controls and mix generation interface">
         </button>
+        <div class="gallery gallery-bars spotlight-extras">
+          <figure>
+            <button class="image-button" type="button" data-lightbox="assets/screenshots/sounds_like_this.png" aria-label="Open Sounds Like This screenshot">
+              <img src="assets/screenshots/sounds_like_this.png" alt="Sounds Like This for Kate Bush's Running Up That Hill, listing tracks from Peter Gabriel, Portishead, Duran Duran and others, with a Sound Radio button">
+            </button>
+            <figcaption><strong>Sounds Like This</strong><span>Pick a track and get the 50 that sound closest to it, or start Sound Radio.</span></figcaption>
+          </figure>
+          <figure>
+            <button class="image-button" type="button" data-lightbox="assets/screenshots/deep_analysis_2.png" aria-label="Open Deep Analysis 2.0 settings screenshot">
+              <img src="assets/screenshots/deep_analysis_2.png" alt="The Deep Analysis 2.0 card in Settings: Ready on the GPU, sound model ready, 1,600 of 4,668 tracks have a sound profile">
+            </button>
+            <figcaption><strong>Deep Analysis 2.0</strong><span>Set it up in Settings and watch the sound profiles fill in.</span></figcaption>
+          </figure>
+        </div>
       </section>
 
       <section class="spotlight spotlight-alt" id="desktop">
@@ -259,7 +274,7 @@
             <li>Download music for offline listening, wherever you are</li>
             <li>CarPlay, lock-screen controls, AirPlay, and Bluetooth, the way phone apps do it</li>
             <li>Playlists, favourites, and ratings stay in sync with BoogieBox</li>
-            <li>Your BoogieMixes, lyrics, Instant Mix, and internet radio, right in the app</li>
+            <li>Your BoogieMixes, lyrics, Instant Mix by sound, and internet radio, right in the app</li>
             <li>Scrobble to your own Libre.fm or ListenBrainz account, or your own scrobble server, from any app or speaker</li>
           </ul>
         </div>
@@ -355,7 +370,7 @@
             <li>Now playing across the web player, speakers, Subsonic apps, DLNA, and radio</li>
             <li>Downloads, including apps syncing music for offline</li>
             <li>BoogieMix jobs, with a cancel button</li>
-            <li>Library scans and deep analysis progress</li>
+            <li>Library scans, deep analysis, and sound profile progress</li>
             <li>The last 24 hours at a glance</li>
           </ul>
         </div>
@@ -436,10 +451,10 @@
             <figcaption><strong>Start at home</strong><span>Playlists, top rated picks, and your genres on one dashboard.</span></figcaption>
           </figure>
           <figure>
-            <button class="image-button" type="button" data-lightbox="assets/screenshots/deep_analysis_settings.png" aria-label="Open deep analysis settings screenshot">
-              <img src="assets/screenshots/deep_analysis_settings.png" alt="BoogieMix deep analysis settings panel">
+            <button class="image-button" type="button" data-lightbox="assets/screenshots/artist_credits.png" aria-label="Open artist credits screenshot">
+              <img src="assets/screenshots/artist_credits.png" alt="An artist page for Dido showing the tracks she is featured on, Appears On albums, and Credits">
             </button>
-            <figcaption><strong>Deep analysis controls</strong><span>Runtime status, background queuing, and cache management for BoogieMix.</span></figcaption>
+            <figcaption><strong>Every artist on a track</strong><span>Featured artists and writers get credit, with their own artist pages.</span></figcaption>
           </figure>
           <figure>
             <button class="image-button" type="button" data-lightbox="assets/screenshots/album_browse.png" aria-label="Open album browser screenshot">
@@ -499,7 +514,7 @@
         </div>
         <div class="detail-list">
           <div><span>Playback</span><p>MP3, FLAC, M4A (AAC and ALAC), OGG, OPUS, WAV, AAC, WMA, and AIFF. Hi-Res and bit-perfect output to your DAC in the Windows desktop app.</p></div>
-          <div><span>Analysis</span><p>Waveforms, BPM detection, Sonic Fingerprint stem analysis, listening history, and optional BoogieMix deep analysis with Demucs.</p></div>
+          <div><span>Analysis</span><p>Waveforms, BPM and key detection, Sonic Fingerprint stem analysis, listening history, and optional Deep Analysis 2.0 with Demucs: beat grids, stems, and sound profiles for BoogieMix and Sounds Like This.</p></div>
           <div><span>Connected</span><p>Subsonic/OpenSubsonic apps, Play On to UPnP/DLNA speakers, a built-in DLNA server, Libre.fm, ListenBrainz, and own-server scrobbling, internet radio, lyrics, metadata enrichment, and mobile access.</p></div>
           <div><span>Library care</span><p>Automatic backups with one-click restore, M3U/M3U8 playlist import, volume levelling with ReplayGain, and scans that never wipe tracks from an offline drive.</p></div>
           <div><span>Built with</span><p>Rust, React, TypeScript, Tauri 2, SQLite, and FFmpeg.</p></div>
