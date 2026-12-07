@@ -1221,11 +1221,37 @@ fn camelot_compat(from: &str, to: &str) -> f64 {
     }
 }
 
-/// Derive a Camelot code from a raw key string like "Am", "F#", "Bm".
+/// A Camelot code for a key tag in any of the forms DJ software writes: Camelot ("8A"), Open Key ("1m" is 8A, "1d"
+/// is 8B) or a note name ("Am", "A minor", "F#", "Dbmaj", "E♭m"), with anything after " - " ignored ("8A - Energy
+/// 6"); `None` when it isn't a key.
 fn key_string_to_camelot(key: &str) -> Option<String> {
-    let k = key.trim();
-    let is_minor = k.ends_with('m');
-    let root = if is_minor { &k[..k.len() - 1] } else { k };
+    let k = key.split(" - ").next()?.trim();
+    let digits = k.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 {
+        let number: u8 = k[..digits].parse().ok().filter(|n| (1..=12).contains(n))?;
+        return match k[digits..].trim().to_ascii_lowercase().as_str() {
+            "a" => Some(format!("{number}A")),
+            "b" => Some(format!("{number}B")),
+            "m" => Some(format!("{}A", (number + 6) % 12 + 1)),
+            "d" => Some(format!("{}B", (number + 6) % 12 + 1)),
+            _ => None,
+        };
+    }
+    let mut chars = k.chars();
+    let letter = chars.next()?.to_ascii_uppercase();
+    let rest = chars.as_str();
+    let (accidental, mode) = match rest.chars().next() {
+        Some(c @ ('#' | '♯')) => ("#", &rest[c.len_utf8()..]),
+        Some(c @ ('b' | '♭')) => ("b", &rest[c.len_utf8()..]),
+        _ => ("", rest),
+    };
+    let is_minor = match mode.trim().to_ascii_lowercase().as_str() {
+        "" | "maj" | "major" => false,
+        "m" | "min" | "minor" => true,
+        _ => return None,
+    };
+    let root = format!("{letter}{accidental}");
+    let root = root.as_str();
     let code = if is_minor {
         match root {
             "A" => "8A",
@@ -1271,26 +1297,38 @@ fn harmonic_compat(a: &TrackMixAnalysis, b: &TrackMixAnalysis) -> f64 {
     }
 }
 
-/// Harmonic compatibility using Camelot Wheel when available in deep features,
-/// falling back to the legacy key-string heuristic.
+/// A Krumhansl-Schmuckler key counts from this confidence (its chroma's correlation with the key profile) up.
+/// Against the key tags on 296 files of a real library: 57 % compatible (same, relative or a fifth apart) from 0.85,
+/// 37 % from 0.7, where chance is 17 %. madmom's CNN key managed 64 % at any confidence (84 files).
+const KEY_ANALYSIS_MIN_CONFIDENCE: f64 = 0.85;
+
+/// The Camelot code mixing uses for a track: the file's key tag when it reads as a key (what DJ software or the
+/// owner wrote), else the deep analysis key: madmom's CNN key always, the older Krumhansl-Schmuckler key only from
+/// [`KEY_ANALYSIS_MIN_CONFIDENCE`] up.
+fn track_camelot(a: &TrackMixAnalysis, deep: Option<&DeepTrackFeatures>) -> Option<String> {
+    a.key_estimate
+        .as_deref()
+        .and_then(key_string_to_camelot)
+        .or_else(|| {
+            deep.and_then(|d| d.key_neural.as_ref())
+                .filter(|kn| {
+                    kn.method.as_deref() == Some("cnn")
+                        || kn.confidence >= KEY_ANALYSIS_MIN_CONFIDENCE
+                })
+                .and_then(|kn| kn.camelot.clone())
+        })
+}
+
+/// Harmonic compatibility on the Camelot wheel from each track's key ([`track_camelot`]), falling back to the
+/// legacy key-string heuristic.
 fn harmonic_compat_deep(
     a: &TrackMixAnalysis,
     b: &TrackMixAnalysis,
-    deep_a: Option<&boogiebox_db::boogiemix::DeepTrackFeatures>,
-    deep_b: Option<&boogiebox_db::boogiemix::DeepTrackFeatures>,
+    deep_a: Option<&DeepTrackFeatures>,
+    deep_b: Option<&DeepTrackFeatures>,
 ) -> f64 {
-    // Prefer neural key when confidence >= 0.7
-    let camelot_a = deep_a
-        .and_then(|d| d.key_neural.as_ref())
-        .filter(|kn| kn.confidence >= 0.7)
-        .and_then(|kn| kn.camelot.clone())
-        .or_else(|| a.key_estimate.as_deref().and_then(key_string_to_camelot));
-    let camelot_b = deep_b
-        .and_then(|d| d.key_neural.as_ref())
-        .filter(|kn| kn.confidence >= 0.7)
-        .and_then(|kn| kn.camelot.clone())
-        .or_else(|| b.key_estimate.as_deref().and_then(key_string_to_camelot));
-
+    let camelot_a = track_camelot(a, deep_a);
+    let camelot_b = track_camelot(b, deep_b);
     match (camelot_a.as_deref(), camelot_b.as_deref()) {
         (Some(ca), Some(cb)) => camelot_compat(ca, cb),
         _ => harmonic_compat(a, b),
@@ -2444,8 +2482,17 @@ fn reorder_for_curve(
         sound,
         preset,
         ORDER_WEIGHTS,
+        harmonic_compat_deep,
     )
 }
+
+/// How well two tracks' keys go together (0–1), from their analyses and deep features.
+type KeyCompat = fn(
+    &TrackMixAnalysis,
+    &TrackMixAnalysis,
+    Option<&DeepTrackFeatures>,
+    Option<&DeepTrackFeatures>,
+) -> f64;
 
 fn reorder_with_weights(
     tracks: &[MixTrackInput],
@@ -2454,6 +2501,7 @@ fn reorder_with_weights(
     sound: &SoundAffinity,
     preset: &StylePreset,
     weights: OrderWeights,
+    key_compat: KeyCompat,
 ) -> (Vec<usize>, usize) {
     let n = tracks.len();
     let deep_for = |i: usize| deep_features.get(&tracks[i].track_id.to_string());
@@ -2526,8 +2574,13 @@ fn reorder_with_weights(
                 };
                 let bpm_a = bpm_gap(a).unwrap_or(0.5);
                 let bpm_b = bpm_gap(b).unwrap_or(0.5);
-                let harm_a = prev_a.map_or(0.0, |p| 1.0 - harmonic_compat(p, &analyses[a]));
-                let harm_b = prev_a.map_or(0.0, |p| 1.0 - harmonic_compat(p, &analyses[b]));
+                let key_cost = |i: usize| {
+                    prev_idx.map_or(0.0, |p| {
+                        1.0 - key_compat(&analyses[p], &analyses[i], deep_for(p), deep_for(i))
+                    })
+                };
+                let harm_a = key_cost(a);
+                let harm_b = key_cost(b);
                 let sound_a = prev_idx.map_or(0.0, |p| sound_cost(p, a));
                 let sound_b = prev_idx.map_or(0.0, |p| sound_cost(p, b));
                 let score_a = energy_a * weights.energy
@@ -2687,7 +2740,7 @@ async fn create_plan(
     let openrouter_key = openrouter_key.trim().to_string();
 
     if !gemini_key.is_empty() || !openrouter_key.is_empty() {
-        let prompt = build_ai_prompt(tracks, analyses, default_crossfade, style);
+        let prompt = build_ai_prompt(tracks, analyses, deep_features, default_crossfade, style);
 
         if !gemini_key.is_empty() {
             if let Some(plan) = try_gemini(
@@ -2753,6 +2806,7 @@ async fn create_plan(
 fn build_ai_prompt(
     tracks: &[MixTrackInput],
     analyses: &[TrackMixAnalysis],
+    deep_features: &HashMap<String, DeepTrackFeatures>,
     default_crossfade: f64,
     style: &str,
 ) -> String {
@@ -2770,7 +2824,9 @@ fn build_ai_prompt(
                 "energy": (estimate_energy(a) * 1000.0).round() / 1000.0,
                 "introEnd": a.intro_end_sec,
                 "outroStart": a.outro_start_sec,
-                "key": a.key_estimate,
+                // The key the ordering uses, as a Camelot code; an unreadable tag as written.
+                "key": track_camelot(a, deep_features.get(&t.track_id.to_string()))
+                    .or_else(|| a.key_estimate.clone()),
             })
         })
         .collect();
@@ -6149,6 +6205,31 @@ mod tests {
         assert_eq!(key_string_to_camelot("Gbm"), Some("11A".into()));
         assert_eq!(key_string_to_camelot("Zz"), None);
         assert_eq!(key_string_to_camelot("Zzm"), None);
+        // The forms DJ software writes.
+        for (tag, code) in [
+            ("8A", "8A"),
+            ("12b", "12B"),
+            ("08A", "8A"),
+            ("8A - Energy 6", "8A"),
+            ("1m", "8A"),
+            ("1d", "8B"),
+            ("6m", "1A"),
+            ("12d", "7B"),
+            ("A minor", "8A"),
+            ("Amin", "8A"),
+            ("C major", "8B"),
+            ("Dbmaj", "3B"),
+            ("Bb", "6B"),
+            ("bbm", "3A"),
+            ("E♭m", "2A"),
+            ("F♯", "2B"),
+            (" Am ", "8A"),
+        ] {
+            assert_eq!(key_string_to_camelot(tag).as_deref(), Some(code), "{tag}");
+        }
+        for tag in ["", "13A", "0B", "8C", "H", "A dorian", "Cb", "unknown"] {
+            assert_eq!(key_string_to_camelot(tag), None, "{tag}");
+        }
     }
 
     #[test]
@@ -6163,40 +6244,49 @@ mod tests {
         b.key_estimate = None;
         assert_eq!(harmonic_compat(&a, &b), 0.5);
 
-        // deep path: neural key with high confidence overrides key_estimate.
-        let mut deep_a = deep_for("a", 0.1, 0.5, 0.2);
-        let mut deep_b = deep_for("b", 0.1, 0.5, 0.2);
-        deep_a.key_neural = Some(KeyNeural {
-            key: "F#".into(),
-            mode: "minor".into(),
-            confidence: 0.9,
-            camelot: Some("11A".into()),
-        });
-        deep_b.key_neural = Some(KeyNeural {
-            key: "F#".into(),
-            mode: "minor".into(),
-            confidence: 0.9,
-            camelot: Some("11A".into()),
-        });
-        let a2 = analysis("a", 120.0);
-        let b2 = analysis("b", 120.0);
+        // Deep path: without key tags, the analysis keys on the Camelot wheel (11A to 12A is a fifth).
+        let analysed = |camelot: &str, method: Option<&str>, confidence: f64| {
+            let mut deep = deep_for("x", 0.1, 0.5, 0.2);
+            deep.key_neural = Some(KeyNeural {
+                key: String::new(),
+                mode: "minor".into(),
+                confidence,
+                camelot: Some(camelot.into()),
+                method: method.map(Into::into),
+            });
+            deep
+        };
+        let untagged = |id: &str| TrackMixAnalysis {
+            key_estimate: None,
+            ..analysis(id, 120.0)
+        };
+        let (a2, b2) = (untagged("a"), untagged("b"));
+        let compat = |da: &DeepTrackFeatures, db: &DeepTrackFeatures| {
+            harmonic_compat_deep(&a2, &b2, Some(da), Some(db))
+        };
+        let (cnn_a, cnn_b) = (
+            analysed("11A", Some("cnn"), 0.3),
+            analysed("12A", Some("cnn"), 0.3),
+        );
+        assert_eq!(compat(&cnn_a, &cnn_b), 0.8);
+        // A Krumhansl-Schmuckler key counts only when confident; otherwise the legacy compare (no tags: neutral).
+        let (ks_a, ks_b) = (analysed("11A", Some("ks"), 0.9), analysed("12A", None, 0.9));
+        assert_eq!(compat(&ks_a, &ks_b), 0.8);
+        let unsure = analysed("12A", Some("ks"), 0.8);
+        assert_eq!(compat(&ks_a, &unsure), 0.5);
+
+        // A key tag wins over the analysis: "Am" (8A) vs 11A is 3 steps round the wheel.
+        let tagged = analysis("a", 120.0);
         assert_eq!(
-            harmonic_compat_deep(&a2, &b2, Some(&deep_a), Some(&deep_b)),
-            1.0
+            harmonic_compat_deep(&tagged, &b2, Some(&cnn_a), Some(&cnn_a)),
+            0.2
         );
 
-        // low-confidence neural key falls back to legacy key_estimate string compare.
-        deep_a.key_neural.as_mut().unwrap().confidence = 0.2;
-        deep_b.key_neural.as_mut().unwrap().confidence = 0.2;
+        // No deep features at all -> legacy path.
+        let (a3, b3) = (analysis("a", 120.0), analysis("b", 120.0));
         assert_eq!(
-            harmonic_compat_deep(&a2, &b2, Some(&deep_a), Some(&deep_b)),
-            harmonic_compat(&a2, &b2)
-        );
-
-        // no deep features at all -> legacy path.
-        assert_eq!(
-            harmonic_compat_deep(&a2, &b2, None, None),
-            harmonic_compat(&a2, &b2)
+            harmonic_compat_deep(&a3, &b3, None, None),
+            harmonic_compat(&a3, &b3)
         );
     }
 
@@ -6415,11 +6505,22 @@ mod tests {
     #[test]
     fn build_ai_prompt_includes_style_and_track_ids() {
         let tracks = vec![input_track("a"), input_track("b")];
-        let analyses = vec![analysis("a", 120.0), analysis("b", 120.0)];
-        let prompt = build_ai_prompt(&tracks, &analyses, 12.0, "club_blend");
+        let mut analyses = vec![analysis("a", 120.0), analysis("b", 120.0)];
+        analyses[1].key_estimate = None;
+        let mut deep = deep_for("b", 0.1, 0.5, 0.2);
+        deep.key_neural = Some(KeyNeural {
+            camelot: Some("9A".into()),
+            method: Some("cnn".into()),
+            ..KeyNeural::default()
+        });
+        let deep_features = HashMap::from([("b".to_string(), deep)]);
+        let prompt = build_ai_prompt(&tracks, &analyses, &deep_features, 12.0, "club_blend");
         assert!(prompt.contains("club_blend"));
         assert!(prompt.contains("\"a\""));
         assert!(prompt.contains("\"b\""));
+        // Keys as Camelot codes: the tag "Am" for a, the analysis for b.
+        assert!(prompt.contains("\"key\": \"8A\""), "{prompt}");
+        assert!(prompt.contains("\"key\": \"9A\""), "{prompt}");
     }
 
     #[test]
@@ -6862,9 +6963,74 @@ mod tests {
         assert_eq!(&order[..2], &[0, 1], "{order:?}");
     }
 
+    #[test]
+    fn reorder_follows_a_track_with_one_in_a_compatible_key() {
+        // Same tempo, energy and sound everywhere: only the keys can tell the tracks apart.
+        let keys = ["8A", "3B", "9A", "2B", "4A"];
+        let tracks: Vec<MixTrackInput> = (0..5).map(|i| input_track(&i.to_string())).collect();
+        let untagged: Vec<TrackMixAnalysis> = (0..5)
+            .map(|i| TrackMixAnalysis {
+                key_estimate: None,
+                ..analysis(&i.to_string(), 120.0)
+            })
+            .collect();
+        let analysed: HashMap<String, DeepTrackFeatures> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let mut deep = deep_for(&i.to_string(), 0.1, 0.5, 0.2);
+                deep.key_neural = Some(KeyNeural {
+                    key: String::new(),
+                    mode: String::new(),
+                    confidence: 0.4,
+                    camelot: Some((*key).into()),
+                    method: Some("cnn".into()),
+                });
+                (i.to_string(), deep)
+            })
+            .collect();
+        let preset = style_preset("club_blend");
+        let none = SoundAffinity::default();
+
+        // 8A is followed by 9A (a fifth up), not by the clashing 3B listed before it.
+        let (order, _) = reorder_for_curve(&tracks, &untagged, &analysed, &none, &preset);
+        assert_eq!(&order[..2], &[0, 2], "{order:?}");
+
+        // A key tag (here in the form DJ software writes) wins over the analysis, which says 8A for every track.
+        let tagged: Vec<TrackMixAnalysis> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| TrackMixAnalysis {
+                key_estimate: Some(format!("{key} - Energy 6")),
+                ..analysis(&i.to_string(), 120.0)
+            })
+            .collect();
+        let mut all_8a = analysed.clone();
+        for deep in all_8a.values_mut() {
+            deep.key_neural.as_mut().unwrap().camelot = Some("8A".into());
+        }
+        let (order, _) = reorder_for_curve(&tracks, &tagged, &all_8a, &none, &preset);
+        assert_eq!(&order[..2], &[0, 2], "{order:?}");
+
+        // An unsure Krumhansl-Schmuckler key doesn't count.
+        let mut unsure = analysed.clone();
+        for deep in unsure.values_mut() {
+            let key = deep.key_neural.as_mut().unwrap();
+            key.method = Some("ks".into());
+            key.confidence = 0.8;
+        }
+        let (order, _) = reorder_for_curve(&tracks, &untagged, &unsure, &none, &preset);
+        assert_eq!(&order[..2], &[0, 1], "{order:?}");
+
+        // No key anywhere: first in the list wins the tie, as before.
+        let (order, _) = reorder_for_curve(&tracks, &untagged, &HashMap::new(), &none, &preset);
+        assert_eq!(&order[..2], &[0, 1], "{order:?}");
+    }
+
     /// Offline check of the ordering on a real library (Deep Analysis 2.0 plan §4.5): 30 playlists of 20 deep-
-    /// analysed tracks (20 from one genre, 10 from anywhere), ordered with today's scoring and with sound profiles at
-    /// several weights. Read-only; FFprobe reads each file's key tag as a real mix does.
+    /// analysed tracks (20 from one genre, 10 from anywhere), ordered with the key term on key tags only (as before
+    /// 0.9.177) and on the deep analysis key at several weights; sound profiles on throughout. Read-only; FFprobe
+    /// reads each file's key tag as a real mix does.
     ///
     /// `BOOGIEMIX_HARNESS_DB=<path to boogiebox.db> cargo test -p boogiebox-server order_harness -- --ignored
     /// --nocapture`
@@ -6981,6 +7147,28 @@ mod tests {
             playlists.push(("(mixed)", pick(&all, 20)));
         }
 
+        // BOOGIEMIX_HARNESS_TRACKS_OUT=<file> writes the playlists' tracks ({id: path}) for an outside key detector;
+        // BOOGIEMIX_HARNESS_KEYS=<file> ({id: Camelot code}) stands in for the stored analysis keys as madmom's CNN
+        // keys, as an analysis since 0.9.177 stores them.
+        if let Ok(out) = std::env::var("BOOGIEMIX_HARNESS_TRACKS_OUT") {
+            let tracks: HashMap<String, &str> = playlists
+                .iter()
+                .flat_map(|(_, members)| members.iter())
+                .map(|&i| {
+                    (
+                        pool[i].input.track_id.to_string(),
+                        pool[i].input.file_path.as_str(),
+                    )
+                })
+                .collect();
+            std::fs::write(&out, serde_json::to_vec(&tracks).unwrap()).unwrap();
+        }
+        let cnn_keys: HashMap<String, String> = std::env::var("BOOGIEMIX_HARNESS_KEYS")
+            .ok()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+
         // Key tags and tempos as a real mix gets them: FFprobe for the key; the BPM lane's detector where the file
         // has no BPM tag (a mix waits for it on its own tracks). Cached between runs: detection reads whole files.
         let cache_path = std::env::temp_dir().join("boogiemix-order-harness.json");
@@ -7025,17 +7213,23 @@ mod tests {
         std::fs::write(&cache_path, serde_json::to_vec(&probed).unwrap()).unwrap();
 
         let preset = style_preset("club_blend");
-        let variants: [(&str, f64); 7] = [
-            ("today", -1.0),
-            ("sound 0.10", 0.10),
-            ("sound 0.15", 0.15),
-            ("sound 0.20", 0.20),
-            ("sound 0.30", 0.30),
-            ("sound 0.45", 0.45),
-            ("sound 0.70", 0.70),
+        // Before 0.9.177 the key term read key tags only; since then the deep analysis key first.
+        let tag_keys: KeyCompat = |a, b, _, _| harmonic_compat(a, b);
+        let keyed = |key: f64| OrderWeights {
+            key,
+            ..ORDER_WEIGHTS
+        };
+        let variants: [(&str, OrderWeights, KeyCompat); 6] = [
+            ("tags 0.14", ORDER_WEIGHTS, tag_keys),
+            ("key 0.10", keyed(0.10), harmonic_compat_deep),
+            ("key 0.14", keyed(0.14), harmonic_compat_deep),
+            ("key 0.20", keyed(0.20), harmonic_compat_deep),
+            ("key 0.28", keyed(0.28), harmonic_compat_deep),
+            ("key 0.40", keyed(0.40), harmonic_compat_deep),
         ];
-        // [group][variant] sums: sound cosine, sound percentile, BPM gap, blendable, key, energy error; pairs; slots.
-        let mut sums = vec![vec![[0f64; 8]; variants.len() + 1]; 2];
+        // [group][variant] sums: sound cosine, sound percentile, BPM gap, blendable, key, energy error; pairs; slots;
+        // key-compatible pairs (same key, relative or a fifth apart).
+        let mut sums = vec![vec![[0f64; 9]; variants.len() + 1]; 2];
         let (mut keys_found, mut tempos_known) = (0, 0);
         for (genre, members) in &playlists {
             let group = usize::from(*genre == "(mixed)");
@@ -7050,7 +7244,14 @@ mod tests {
             let mut deep_features = HashMap::new();
             let mut analyses = Vec::new();
             for (&i, track) in members.iter().zip(&tracks) {
-                if let Some(feat) = load_deep_track_features(&conn, &track.track_id).unwrap() {
+                if let Some(mut feat) = load_deep_track_features(&conn, &track.track_id).unwrap() {
+                    if let Some(camelot) = cnn_keys.get(&track.track_id.to_string()) {
+                        feat.key_neural = Some(KeyNeural {
+                            camelot: Some(camelot.clone()),
+                            method: Some("cnn".into()),
+                            ..KeyNeural::default()
+                        });
+                    }
                     deep_features.insert(track.track_id.to_string(), feat);
                 }
                 let key_estimate = probed[&track.track_id.to_string()].0.clone();
@@ -7072,31 +7273,15 @@ mod tests {
             let n = tracks.len();
 
             let orders = std::iter::once((0..n).collect::<Vec<usize>>()).chain(
-                variants.iter().map(|&(_, weight)| {
-                    let (sound, weights) = if weight < 0.0 {
-                        (
-                            SoundAffinity::default(),
-                            OrderWeights {
-                                sound: 0.0,
-                                ..ORDER_WEIGHTS
-                            },
-                        )
-                    } else {
-                        (
-                            affinity.clone(),
-                            OrderWeights {
-                                sound: weight,
-                                ..ORDER_WEIGHTS
-                            },
-                        )
-                    };
+                variants.iter().map(|&(_, weights, key_compat)| {
                     reorder_with_weights(
                         &tracks,
                         &analyses,
                         &deep_features,
-                        &sound,
+                        &affinity,
                         &preset,
                         weights,
+                        key_compat,
                     )
                     .0
                 }),
@@ -7124,7 +7309,9 @@ mod tests {
                         s[2] += gap;
                         s[3] += f64::from(u8::from(gap <= 2.0 * TEMPO_MATCH_LIMIT));
                     }
-                    s[4] += harmonic_compat_deep(&analyses[a], &analyses[b], deep(a), deep(b));
+                    let key = harmonic_compat_deep(&analyses[a], &analyses[b], deep(a), deep(b));
+                    s[4] += key;
+                    s[8] += f64::from(u8::from(key >= 0.75));
                     s[6] += 1.0;
                 }
             }
@@ -7140,21 +7327,29 @@ mod tests {
         for (group, name) in [(0, "one-genre playlists (20)"), (1, "mixed playlists (10)")] {
             println!("\n{name}");
             println!(
-                "{:<12} {:>9} {:>9} {:>9} {:>10} {:>7} {:>11}",
-                "order", "sound cos", "sound pct", "BPM gap", "blendable", "key", "energy err"
+                "{:<12} {:>9} {:>9} {:>9} {:>10} {:>7} {:>8} {:>11}",
+                "order",
+                "sound cos",
+                "sound pct",
+                "BPM gap",
+                "blendable",
+                "key",
+                "key ok",
+                "energy err"
             );
             for (v, label) in std::iter::once("as listed")
-                .chain(variants.iter().map(|(l, _)| *l))
+                .chain(variants.iter().map(|(l, _, _)| *l))
                 .enumerate()
             {
                 let s = sums[group][v];
                 println!(
-                    "{label:<12} {:>9.3} {:>9.3} {:>8.1}% {:>9.1}% {:>7.3} {:>11.3}",
+                    "{label:<12} {:>9.3} {:>9.3} {:>8.1}% {:>9.1}% {:>7.3} {:>7.1}% {:>11.3}",
                     s[0] / s[6],
                     s[1] / s[6],
                     s[2] / s[6] * 100.0,
                     s[3] / s[6] * 100.0,
                     s[4] / s[6],
+                    s[8] / s[6] * 100.0,
                     s[5] / s[7]
                 );
             }

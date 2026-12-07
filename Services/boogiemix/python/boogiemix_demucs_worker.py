@@ -57,6 +57,12 @@ BEAT_GRID_MAX_SEC = 20 * 60
 # A 9-minute track takes ~40 s; a run this long is stuck, not slow. Not retried.
 BEAT_GRID_TIMEOUT_SEC = 15 * 60
 
+# madmom's CNN key model reads the first KEY_MAX_SEC (a DJ mix's key is its opening's at best), retried on the same
+# sporadic madmom crash as the beat grid.
+KEY_MAX_SEC = 10 * 60
+KEY_TIMEOUT_SEC = 5 * 60
+KEY_ATTEMPTS = 2
+
 # Demucs keeps the whole track in RAM (input, four output stems, overlap-add
 # buffers), and so did loading its four full-length stems afterwards: a 71-minute
 # DJ mix took 17-21 GB. Tracks longer than DEMUCS_CHUNK_SEC * 1.5 are separated in
@@ -905,6 +911,59 @@ def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
     return outcome
 
 
+def detect_key(file_path, duration_sec, use_madmom=True):
+    """The track's key: madmom's CNN (method 'cnn'), else the Krumhansl-Schmuckler key (method 'ks').
+
+    Against the key tags on 84 files of a real library the CNN found the same key for 54 % and a compatible one
+    (same, relative or a fifth apart) for 64 %; Krumhansl-Schmuckler 31 % and 38 %.
+    """
+    if use_madmom and MADMOM_AVAILABLE and ffmpeg_reachable():
+        key = detect_key_cnn(file_path, duration_sec)
+        if key:
+            return key
+    return detect_key_neural(file_path, duration_sec)
+
+
+def detect_key_cnn(file_path, duration_sec):
+    """madmom's CNN key in its own process (key_runner.py), on the first KEY_MAX_SEC; None when it can't run."""
+    if duration_sec > KEY_MAX_SEC:
+        clip_dir = tempfile.mkdtemp(prefix="key-")
+        try:
+            clip = os.path.join(clip_dir, "head.wav")
+            ok, err = extract_segment_clip(file_path, 0, KEY_MAX_SEC, clip)
+            if not ok:
+                print(f"[boogiemix] key clip failed: {(err or '').strip()[-300:]}", file=sys.stderr)
+                return None
+            return detect_key_cnn(clip, KEY_MAX_SEC)
+        finally:
+            shutil.rmtree(clip_dir, ignore_errors=True)
+    runner = Path(__file__).resolve().parent / "key_runner.py"
+    for attempt in range(1, KEY_ATTEMPTS + 1):
+        code, out, err = run_cmd([sys.executable, str(runner), file_path], timeout=KEY_TIMEOUT_SEC)
+        for line in (err or "").strip().splitlines()[-3:]:
+            if "UserWarning" in line or "pkg_resources" in line:
+                continue
+            print(f"[boogiemix] {line}", file=sys.stderr)
+        if code is None:
+            return None
+        if code == 0:
+            try:
+                key = json.loads(out) if (out or "").strip() else None
+            except Exception:
+                return None
+            return key if isinstance(key, dict) and key.get("camelot") else None
+        print(f"[boogiemix] key runner exited {code} (attempt {attempt}/{KEY_ATTEMPTS})", file=sys.stderr)
+    return None
+
+
+def key_pitch_classes(freqs):
+    """Pitch class of each FFT bin (C = 0, as in _NOTE_NAMES), by the nearest equal-tempered semitone."""
+    import numpy as np
+    with np.errstate(divide='ignore', invalid='ignore'):
+        semitones_from_a4 = np.where(freqs > 0, 12 * np.log2(freqs / 440.0), -999)
+    return (np.round(semitones_from_a4).astype(int) + 9) % 12
+
+
 def detect_key_neural(file_path, duration_sec):
     """Chroma-based key detection using Krumhansl-Schmuckler profiles."""
     def _bc(tag):
@@ -933,11 +992,10 @@ def detect_key_neural(file_path, duration_sec):
         _D = np.abs(np.fft.rfft(_windowed, axis=1))  # (nf, N//2+1)
         _bc("rfft done")
         freqs = np.fft.rfftfreq(_N, d=1.0 / sr)
-        # Map FFT bins to chroma (pitch class) by closest equal-tempered bin
-        A4 = 440.0
-        with np.errstate(divide='ignore', invalid='ignore'):
-            semitones = np.where(freqs > 0, 12 * np.log2(freqs / A4), -999)
-        pitch_class = (np.round(semitones).astype(int) % 12 + 12) % 12
+        # Map FFT bins to chroma (pitch class) by closest equal-tempered bin, counted from C like _NOTE_NAMES and
+        # the key profiles. Before 0.9.177 they were counted from A (A4 = 440 Hz is 9 semitones above C), so every
+        # key came out 3 semitones too high; the server corrects keys stored without a 'method'.
+        pitch_class = key_pitch_classes(freqs)
         chroma = np.zeros((12, _nf), dtype=np.float32)
         for pc in range(12):
             mask = pitch_class == pc
@@ -958,6 +1016,7 @@ def detect_key_neural(file_path, duration_sec):
             'mode': best_mode,
             'confidence': round(float(best_corr), 3),
             'camelot': camelot,
+            'method': 'ks',
         }
     except Exception as exc:
         print(f"[boogiemix] key detection failed: {exc}", file=sys.stderr)
@@ -1618,8 +1677,8 @@ def main():
         analysis = synthetic_fallback(duration, demucs_error, bpm_hint)
 
     # Run lightweight features that don't require Demucs stems.
-    print("[worker] detect_key_neural...", file=sys.stderr, flush=True)
-    key_neural = detect_key_neural(local_audio_path, duration)
+    print("[worker] detect_key...", file=sys.stderr, flush=True)
+    key_neural = detect_key(local_audio_path, duration, use_madmom=use_madmom)
     print("[worker] detect_beat_grid...", file=sys.stderr, flush=True)
     beat_grid, beat_grid_status, beat_grid_detail = detect_beat_grid(
         local_audio_path, use_madmom=use_madmom, duration_sec=duration)

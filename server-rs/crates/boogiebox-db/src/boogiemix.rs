@@ -393,7 +393,7 @@ pub struct StemSummary {
     pub has_long_outro: bool,
 }
 
-/// Neural key detection result (Krumhansl-Schmuckler chroma method).
+/// The deep analysis key: madmom's CNN key model, or the Krumhansl-Schmuckler chroma method (see `method`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct KeyNeural {
@@ -405,6 +405,34 @@ pub struct KeyNeural {
     pub confidence: f64,
     /// Camelot Wheel code, e.g. "11A".
     pub camelot: Option<String>,
+    /// How the key was found (since 0.9.177): `"cnn"` (madmom's CNN key model) or `"ks"` (Krumhansl-Schmuckler, when
+    /// madmom can't run); `None` for analyses made before, whose key [`relabel_old_key`] corrects on load.
+    pub method: Option<String>,
+}
+
+const NOTE_NAMES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
+
+/// Deep analyses before 0.9.177 named the key 3 semitones too high: the worker counted chroma bins from A but named
+/// keys from C. The fix is a relabelling, so moving the tonic down 3 semitones (3 steps on the Camelot wheel, same
+/// letter) gives exactly the key the fixed worker finds for the same audio.
+fn relabel_old_key(mut key: KeyNeural) -> KeyNeural {
+    if key.method.is_some() {
+        return key;
+    }
+    if let Some(code) = key.camelot.as_deref() {
+        let (number, letter) = code.split_at(code.len().saturating_sub(1));
+        key.camelot = number
+            .parse::<u8>()
+            .ok()
+            .filter(|n| (1..=12).contains(n))
+            .map(|n| format!("{}{letter}", (n + 2) % 12 + 1));
+    }
+    if let Some(i) = NOTE_NAMES.iter().position(|name| *name == key.key) {
+        key.key = NOTE_NAMES[(i + 9) % 12].to_string();
+    }
+    key
 }
 
 /// Vocal-activity-derived mix cue points.
@@ -2746,7 +2774,8 @@ pub fn load_deep_track_features(
     let bpm_refined = hints.get("bpmRefined").and_then(|v| v.as_f64());
     let key_neural: Option<KeyNeural> = hints
         .get("keyNeural")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .map(relabel_old_key);
     let cue_points: Option<VocalCuePoints> = hints
         .get("cuePoints")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
@@ -3107,6 +3136,40 @@ mod tests {
             queued_ids.iter().all(|id| id.starts_with('t')),
             "{queued_ids:?}"
         );
+    }
+
+    #[test]
+    fn keys_from_before_the_fix_move_down_three_semitones() {
+        let old = |key: &str, mode: &str, camelot: &str| KeyNeural {
+            key: key.into(),
+            mode: mode.into(),
+            confidence: 0.8,
+            camelot: Some(camelot.into()),
+            method: None,
+        };
+        // Stored as C minor (5A) for an A minor track (8A), and so on round the wheel.
+        for (stored, fixed) in [
+            (old("C", "minor", "5A"), ("A", "8A")),
+            (old("D#", "major", "5B"), ("C", "8B")),
+            (old("A", "minor", "8A"), ("F#", "11A")),
+            (old("F", "minor", "4A"), ("D", "7A")),
+            (old("G#", "minor", "1A"), ("F", "4A")),
+            (old("F#", "major", "2B"), ("D#", "5B")),
+            (old("B", "major", "1B"), ("G#", "4B")),
+            (old("E", "major", "12B"), ("C#", "3B")),
+        ] {
+            let got = relabel_old_key(stored);
+            assert_eq!(
+                (got.key.as_str(), got.camelot.as_deref()),
+                (fixed.0, Some(fixed.1))
+            );
+        }
+        let new = KeyNeural {
+            method: Some("ks".into()),
+            ..old("A", "minor", "8A")
+        };
+        assert_eq!(relabel_old_key(new).camelot.as_deref(), Some("8A"));
+        assert_eq!(relabel_old_key(old("?", "minor", "13A")).camelot, None);
     }
 
     #[test]
