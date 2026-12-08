@@ -27,6 +27,8 @@ export interface UpdateNotice {
   version: string;
   url: string;
   title: string;
+  /** What to update, e.g. "Update the server." */
+  action: string;
   detail: string;
 }
 
@@ -42,5 +44,11 @@ export function describeUpdateNotice(status: UpdateStatus | null | undefined, de
     : serverBehind
       ? 'Update the server.'
       : 'Update this app.';
-  return { version, url, title: `BoogieBox ${version} is available`, detail: `${what} See what's new.` };
+  return { version, url, title: `BoogieBox ${version} is available`, action: what, detail: `${what} See what's new.` };
+}
+
+/** True when an admin skipped this release (or a newer one), so the sidebar stays quiet. */
+export function isUpdateSkipped(notice: UpdateNotice, skippedVersion: string | null | undefined): boolean {
+  if (!skippedVersion) return false;
+  return !isNewerVersion(notice.version, skippedVersion);
 }

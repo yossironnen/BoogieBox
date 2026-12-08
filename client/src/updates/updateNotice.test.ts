@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { UpdateStatus } from '../types';
-import { describeUpdateNotice, isNewerVersion } from './updateNotice';
+import { describeUpdateNotice, isNewerVersion, isUpdateSkipped } from './updateNotice';
 
 function status(overrides: Partial<UpdateStatus> = {}): UpdateStatus {
   return {
@@ -30,6 +30,7 @@ describe('describeUpdateNotice', () => {
     expect(describeUpdateNotice(status({ updateAvailable: false, currentVersion: '0.9.140' }), '0.9.130')?.detail)
       .toBe("Update this app. See what's new.");
     expect(describeUpdateNotice(status(), null)?.title).toBe('BoogieBox 0.9.140 is available');
+    expect(describeUpdateNotice(status(), null)?.action).toBe('Update the server.');
   });
 
   it('stays hidden while current, off or never checked', () => {
@@ -37,5 +38,15 @@ describe('describeUpdateNotice', () => {
     expect(describeUpdateNotice(status({ enabled: false }), '0.9.100')).toBeNull();
     expect(describeUpdateNotice(status({ latest: null, updateAvailable: false }), '0.9.100')).toBeNull();
     expect(describeUpdateNotice(null, '0.9.100')).toBeNull();
+  });
+});
+
+describe('isUpdateSkipped', () => {
+  it('stays skipped until a newer release than the skipped one', () => {
+    const notice = describeUpdateNotice(status(), null)!;
+    expect(isUpdateSkipped(notice, null)).toBe(false);
+    expect(isUpdateSkipped(notice, '0.9.140')).toBe(true);
+    expect(isUpdateSkipped(notice, '0.9.139')).toBe(false);
+    expect(isUpdateSkipped(notice, '0.9.141')).toBe(true);
   });
 });

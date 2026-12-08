@@ -1295,6 +1295,8 @@ export interface UpdateStatus {
   updateAvailable: boolean;
   /** Unix seconds of the last check attempt. */
   checkedAt: number | null;
+  /** The release an admin skipped; the sidebar notice stays hidden until a newer one. */
+  skippedVersion?: string | null;
 }
 
 export interface PathRemap {

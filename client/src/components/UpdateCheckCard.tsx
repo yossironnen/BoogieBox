@@ -7,7 +7,7 @@ import { api } from '../api';
 import { hybridControlStyles } from '../hybridPreview';
 import { useDesktopAppVersion } from '../hooks/useUpdateStatus';
 import type { UpdateStatus } from '../types';
-import { describeUpdateNotice } from '../updates/updateNotice';
+import { describeUpdateNotice, isUpdateSkipped } from '../updates/updateNotice';
 import { InlineStatus, ToggleRow } from './settingsControls';
 
 type IconProps = { size?: number };
@@ -41,6 +41,15 @@ function UpdateArrowIcon({ size = 16 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
       <circle cx="12" cy="12" r="9" /><path d="M12 16V8" /><path d="m8 12 4-4 4 4" />
+    </svg>
+  );
+}
+
+function BellOffIcon({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M8.7 3A6 6 0 0 1 18 8a21 21 0 0 0 .6 5" /><path d="M17 17H3s3-2 3-9a4.7 4.7 0 0 1 .3-1.7" />
+      <path d="M10.3 21a1.9 1.9 0 0 0 3.4 0" /><path d="m2 2 20 20" />
     </svg>
   );
 }
@@ -102,7 +111,22 @@ export default function UpdateCheckCard() {
     }
   };
 
+  const unskip = async () => {
+    if (busy) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      await api.settings.update({ updateSkippedVersion: '' });
+      setStatus(await api.updates.status());
+    } catch (e: any) {
+      setResult(`Error: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const notice = describeUpdateNotice(status, desktopVersion);
+  const skipped = notice != null && isUpdateSkipped(notice, status?.skippedVersion);
   const checkedAt = formatCheckedAt(status?.checkedAt ?? null);
 
   let line: React.ReactNode;
@@ -141,6 +165,13 @@ export default function UpdateCheckCard() {
       <div style={S.statusRow}>
         <div style={S.statusText}>
           {line}
+          {skipped && notice && (
+            <span style={S.skipped} data-testid="about-update-skipped">
+              <BellOffIcon size={14} />
+              <span>{notice.version} skipped. The sidebar icon comes back when a newer version is published.</span>
+              <button type="button" onClick={unskip} disabled={busy} style={S.showAgain}>Show again</button>
+            </span>
+          )}
           {enabled && checkedAt && <span style={S.muted}>Last checked {checkedAt}.</span>}
         </div>
         <button
@@ -175,4 +206,9 @@ const S: Record<string, React.CSSProperties> = {
   upToDate: { display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--success)' },
   noticeLink: { display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' },
   checkButton: { display: 'inline-flex', alignItems: 'center', gap: 7 },
+  skipped: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 13, color: 'var(--text-muted)' },
+  showAgain: {
+    border: 0, background: 'transparent', padding: '2px 4px', color: 'var(--accent)', fontSize: 13, fontWeight: 600,
+    fontFamily: 'inherit', cursor: 'pointer',
+  },
 };

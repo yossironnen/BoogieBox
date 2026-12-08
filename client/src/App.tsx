@@ -18,7 +18,8 @@ import RestoreScreen from './components/RestoreScreen';
 import { useRestoreOverlay } from './restoreState';
 import { useBackupHealth } from './hooks/useBackupHealth';
 import { useDesktopAppVersion, useUpdateStatus } from './hooks/useUpdateStatus';
-import { describeUpdateNotice } from './updates/updateNotice';
+import { describeUpdateNotice, isUpdateSkipped } from './updates/updateNotice';
+import UpdateIndicator from './components/UpdateIndicator';
 import { SHORTCUT_SEEK_SECONDS, SHORTCUT_VOLUME_STEP, usePlayerShortcuts } from './hooks/usePlayerShortcuts';
 import { createScrobbleTracker } from './scrobbling';
 import { isLibraryTrackId, isLiveTrack, isRadioTrackId, radioStationTrack, type RadioStation } from './radioStations';
@@ -1652,9 +1653,10 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const restoreOverlay = useRestoreOverlay();
   const backupHealth = useBackupHealth(isAdminUser && !isMobileShell && !setupRequired && view !== 'settings');
-  const updateStatus = useUpdateStatus(isAdminUser && !isMobileShell && !setupRequired && view !== 'settings');
+  const { status: updateStatus, skip: skipUpdate } = useUpdateStatus(isAdminUser && !isMobileShell && !setupRequired && view !== 'settings');
   const desktopAppVersion = useDesktopAppVersion();
-  const updateNotice = describeUpdateNotice(updateStatus, desktopAppVersion);
+  const pendingUpdate = describeUpdateNotice(updateStatus, desktopAppVersion);
+  const updateNotice = pendingUpdate && !isUpdateSkipped(pendingUpdate, updateStatus?.skippedVersion) ? pendingUpdate : null;
   const focusSearch = useCallback(() => {
     const input = document.querySelector<HTMLInputElement>('[data-global-search]');
     if (input) input.focus();
@@ -1798,6 +1800,9 @@ export default function App() {
             title={`BoogieBox v${serverVersion ?? APP_VERSION}`}
           >
             <BoogieBoxLogo size={40} style={S.logoMark} />
+            {updateNotice && (
+              <UpdateIndicator notice={updateNotice} collapsed={sidebarCollapsed} onSkip={skipUpdate} />
+            )}
             {!sidebarCollapsed && (
               <div>
                 <div style={activeVintage ? activeVintage.styles.logoText : undefined}>BoogieBox</div>
@@ -1960,7 +1965,6 @@ export default function App() {
             onOpenActivity={isAdminUser ? () => openView('activity') : undefined}
             backupHealth={backupHealth}
             onOpenBackup={openBackupSettings}
-            updateNotice={updateNotice}
           />
         </aside>
 
@@ -2211,6 +2215,7 @@ const S: Record<string, React.CSSProperties> = {
     width: 72,
   },
   logo: {
+    position: 'relative',
     display: 'flex', alignItems: 'center', gap: 12,
     padding: '24px 18px 20px',
     borderBottom: '1px solid color-mix(in srgb, var(--border) 68%, transparent)',

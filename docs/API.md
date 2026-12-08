@@ -63,10 +63,11 @@ Once a day (setting `updateCheckEnabled`, on unless `"false"`) the server asks
 `api.github.com/repos/yossironnen/BoogieBox/releases` for the newest release, sending only
 `User-Agent: BoogieBox`. Pre-releases count, drafts don't. A failed check waits until the next day.
 `BOOGIEBOX_UPDATE_CHECK_URL` overrides the feed. Nothing is downloaded.
+Setting `updateSkippedVersion` (`x.y.z`, empty clears) silences the sidebar notice until a newer release.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/admin/updates` | Cached result: `{enabled, currentVersion, latest: {version, url, publishedAt} \| null, updateAvailable, checkedAt}`. |
+| `GET` | `/api/admin/updates` | Cached result: `{enabled, currentVersion, latest: {version, url, publishedAt} \| null, updateAvailable, checkedAt, skippedVersion}`. |
 | `POST` | `/api/admin/updates/check` | Check now; same shape. 409 `disabled` while off, 502 `unreachable` when GitHub can't be reached. |
 
 ## Authentication

@@ -17,6 +17,9 @@ pub const ENABLED_KEY: &str = "updateCheckEnabled";
 const LAST_RUN_KEY: &str = "updateCheckLastRun";
 /// JSON [`LatestRelease`] of the newest release seen by the last successful check.
 const LATEST_KEY: &str = "updateCheckLatest";
+/// Admin setting: the release the sidebar notice was silenced for (`x.y.z`; empty clears it).
+/// A newer release brings the notice back.
+pub const SKIPPED_KEY: &str = "updateSkippedVersion";
 
 const DEFAULT_FEED_URL: &str =
     "https://api.github.com/repos/yossironnen/BoogieBox/releases?per_page=10";
@@ -54,6 +57,8 @@ pub struct UpdateStatus {
     pub update_available: bool,
     /// Unix seconds of the last attempt.
     pub checked_at: Option<u64>,
+    /// The release an admin chose to skip; the client hides the notice until a newer one.
+    pub skipped_version: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +124,10 @@ fn last_run(conn: &rusqlite::Connection) -> Option<u64> {
     boogiebox_db::artwork::get_setting(conn, LAST_RUN_KEY).and_then(|v| v.parse().ok())
 }
 
+fn skipped_version(conn: &rusqlite::Connection) -> Option<String> {
+    boogiebox_db::artwork::get_setting(conn, SKIPPED_KEY).filter(|v| parse_version(v).is_some())
+}
+
 fn cached_latest(conn: &rusqlite::Connection) -> Option<LatestRelease> {
     boogiebox_db::artwork::get_setting(conn, LATEST_KEY).and_then(|v| serde_json::from_str(&v).ok())
 }
@@ -138,6 +147,7 @@ fn status_from(
     enabled: bool,
     latest: Option<LatestRelease>,
     checked_at: Option<u64>,
+    skipped_version: Option<String>,
     current: &str,
 ) -> UpdateStatus {
     let latest = if enabled { latest } else { None };
@@ -150,6 +160,7 @@ fn status_from(
         latest,
         update_available,
         checked_at,
+        skipped_version,
     }
 }
 
@@ -159,6 +170,7 @@ pub fn read_status(conn: &rusqlite::Connection) -> UpdateStatus {
         is_enabled(conn),
         cached_latest(conn),
         last_run(conn),
+        skipped_version(conn),
         CURRENT_VERSION,
     )
 }
@@ -358,13 +370,27 @@ mod tests {
             url: gh("v0.9.140"),
             published_at: None,
         };
-        let on = status_from(true, Some(latest.clone()), Some(5), "0.9.130");
+        let on = status_from(true, Some(latest.clone()), Some(5), None, "0.9.130");
         assert!(on.update_available);
-        let same = status_from(true, Some(latest.clone()), Some(5), "0.9.140");
+        let same = status_from(true, Some(latest.clone()), Some(5), None, "0.9.140");
         assert!(!same.update_available);
-        let off = status_from(false, Some(latest), Some(5), "0.9.130");
+        let off = status_from(false, Some(latest), Some(5), None, "0.9.130");
         assert!(!off.update_available);
         assert_eq!(off.latest, None);
+    }
+
+    #[test]
+    fn status_carries_a_valid_skipped_version_only() {
+        let db = test_db("update-check-skipped");
+        let conn = db.lock().unwrap();
+        assert_eq!(read_status(&conn).skipped_version, None);
+        boogiebox_db::upsert_setting(&conn, SKIPPED_KEY, "0.9.140").unwrap();
+        assert_eq!(
+            read_status(&conn).skipped_version.as_deref(),
+            Some("0.9.140")
+        );
+        boogiebox_db::upsert_setting(&conn, SKIPPED_KEY, "").unwrap();
+        assert_eq!(read_status(&conn).skipped_version, None);
     }
 
     #[test]

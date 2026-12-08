@@ -3,7 +3,7 @@
  * in the desktop app, the app's own version.
  */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { platform } from '../platform';
 import type { UpdateStatus } from '../types';
@@ -22,7 +22,13 @@ export function useDesktopAppVersion(): string | null {
   return version;
 }
 
-export function useUpdateStatus(enabled: boolean): UpdateStatus | null {
+export interface UpdateStatusState {
+  status: UpdateStatus | null;
+  /** Silences the sidebar notice for `version` until a newer release (server-wide setting). */
+  skip: (version: string) => Promise<void>;
+}
+
+export function useUpdateStatus(enabled: boolean): UpdateStatusState {
   const [status, setStatus] = useState<UpdateStatus | null>(null);
   useEffect(() => {
     if (!enabled) {
@@ -39,5 +45,15 @@ export function useUpdateStatus(enabled: boolean): UpdateStatus | null {
     const id = window.setInterval(load, REFRESH_MS);
     return () => { cancelled = true; window.clearInterval(id); };
   }, [enabled]);
-  return status;
+
+  const skip = useCallback(async (version: string) => {
+    setStatus((prev) => (prev ? { ...prev, skippedVersion: version } : prev));
+    try {
+      await api.settings.update({ updateSkippedVersion: version });
+    } catch {
+      api.updates.status().then(setStatus).catch(() => {});
+    }
+  }, []);
+
+  return { status, skip };
 }

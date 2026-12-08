@@ -55,6 +55,20 @@ describe('UpdateCheckCard', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'Check now' }) as HTMLButtonElement).disabled).toBe(true));
   });
 
+  it('shows a skipped release and "Show again" clears the skip', async () => {
+    const latest = { version: '0.9.140', url: releaseUrl, publishedAt: null };
+    updatesApi.status
+      .mockResolvedValueOnce(status({ latest, updateAvailable: true, checkedAt: 1, skippedVersion: '0.9.140' }))
+      .mockResolvedValueOnce(status({ latest, updateAvailable: true, checkedAt: 1, skippedVersion: null }));
+    render(<UpdateCheckCard />);
+    expect((await screen.findByTestId('about-update-skipped')).textContent).toContain('0.9.140 skipped.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show again' }));
+
+    await waitFor(() => expect(screen.queryByTestId('about-update-skipped')).toBeNull());
+    expect(settingsApi.update).toHaveBeenCalledWith({ updateSkippedVersion: '' });
+  });
+
   it('reports an unreachable GitHub', async () => {
     updatesApi.status.mockResolvedValue(status());
     updatesApi.check.mockRejectedValue(new Error("Couldn't reach GitHub"));

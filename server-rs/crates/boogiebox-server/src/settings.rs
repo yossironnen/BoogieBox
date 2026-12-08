@@ -75,6 +75,7 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     "radioKeylessProviders",
     // Update notice (update_check.rs)
     "updateCheckEnabled",
+    "updateSkippedVersion",
     // Debug
     "scanDebugLoggingEnabled",
     "deepmixDebugLoggingEnabled",
@@ -234,6 +235,18 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
                 return Err(format!("Setting '{key}' must be 'true' or 'false'"));
             }
             Ok(value.to_string())
+        }
+
+        // The release the update notice was silenced for: `x.y.z`, or empty to clear.
+        "updateSkippedVersion" => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Ok(String::new());
+            }
+            match crate::update_check::parse_version(trimmed) {
+                Some((major, minor, patch)) => Ok(format!("{major}.{minor}.{patch}")),
+                None => Err(format!("Setting '{key}' must be a version like 1.2.3")),
+            }
         }
 
         "loudnessPlayOnMode" => {
@@ -498,6 +511,15 @@ mod tests {
         assert!(check("updateCheckEnabled", "off").is_err());
         assert!(check("updateCheckLatest", "{}").is_err());
         assert!(check("updateCheckLastRun", "0").is_err());
+        assert_eq!(
+            check("updateSkippedVersion", "v0.9.140").unwrap()["updateSkippedVersion"],
+            "0.9.140"
+        );
+        assert_eq!(
+            check("updateSkippedVersion", "").unwrap()["updateSkippedVersion"],
+            ""
+        );
+        assert!(check("updateSkippedVersion", "soon").is_err());
     }
 
     #[test]
