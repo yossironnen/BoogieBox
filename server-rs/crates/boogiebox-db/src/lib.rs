@@ -943,6 +943,14 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-14-track-sound-profiles",
             apply: sound_profiles::ensure_sound_profiles_schema,
         },
+        Migration {
+            id: "2026-12-15-remove-unused-provider-settings",
+            apply: remove_unused_provider_settings,
+        },
+        Migration {
+            id: "2026-12-16-retry-missing-album-art",
+            apply: clear_album_art_misses,
+        },
     ]
 }
 
@@ -978,6 +986,32 @@ fn remove_lastfm_data(connection: &Connection) -> Result<(), rusqlite::Error> {
         if table_exists(connection, table) {
             connection.execute(sql, [])?;
         }
+    }
+    Ok(())
+}
+
+/// Migration `2026-12-15-remove-unused-provider-settings`: Genius credentials and the Spotify BPM fallback
+/// switch were never read by anything; drops their stored values (a Genius secret included).
+fn remove_unused_provider_settings(connection: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(connection, "settings") {
+        connection.execute(
+            "DELETE FROM settings
+               WHERE key IN ('geniusClientId', 'geniusClientSecret', 'bpmSpotifyFallbackEnabled')",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// Migration `2026-12-16-retry-missing-album-art`: album covers now come from more sources (cover/front
+/// images, a folder's only image, Cover Art Archive, Deezer), so albums remembered as having no art are asked
+/// again.
+fn clear_album_art_misses(connection: &Connection) -> Result<(), rusqlite::Error> {
+    if table_exists(connection, "lastfm_cache") {
+        connection.execute(
+            "DELETE FROM lastfm_cache WHERE cache_key LIKE 'art-miss:%'",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -2664,8 +2698,6 @@ fn seed_default_settings(connection: &Connection) -> Result<(), rusqlite::Error>
         ("discogsToken", ""),
         ("spotifyClientId", ""),
         ("spotifyClientSecret", ""),
-        ("geniusClientId", ""),
-        ("geniusClientSecret", ""),
         ("dlnaEnabled", "false"),
         ("dlnaFriendlyName", "BoogieBox"),
         ("dlnaPort", "8200"),
@@ -4439,6 +4471,60 @@ mod tests {
         assert_eq!(
             query_single_text(&connection, "SELECT key FROM settings"),
             "discogsToken"
+        );
+    }
+
+    #[test]
+    fn album_art_miss_reset_keeps_other_cache_entries() {
+        let connection = Connection::open_in_memory().expect("memory db");
+        initialize_schema(&connection).expect("schema");
+        connection
+            .execute_batch(
+                r#"
+                INSERT INTO lastfm_cache(cache_key, data, fetched_at, expires_at) VALUES
+                  ('art-miss:music-art:album:a1:300', '1', datetime('now'), datetime('now', '+1 day')),
+                  ('about:artist:a2', '{}', datetime('now'), datetime('now', '+7 days'));
+                "#,
+            )
+            .expect("seed");
+        clear_album_art_misses(&connection).expect("clear");
+        assert_eq!(
+            query_single_text(
+                &connection,
+                "SELECT group_concat(cache_key) FROM lastfm_cache"
+            ),
+            "about:artist:a2"
+        );
+    }
+
+    #[test]
+    fn unused_provider_settings_removal_keeps_other_keys() {
+        let connection = Connection::open_in_memory().expect("memory db");
+        initialize_schema(&connection).expect("schema");
+        connection
+            .execute_batch(
+                r#"
+                INSERT OR REPLACE INTO settings(key, value) VALUES
+                  ('geniusClientId', 'id'), ('geniusClientSecret', 'secret'),
+                  ('bpmSpotifyFallbackEnabled', 'true'), ('discogsToken', 'keep');
+                "#,
+            )
+            .expect("seed");
+        remove_unused_provider_settings(&connection).expect("remove");
+        assert_eq!(
+            query_single_i64(
+                &connection,
+                "SELECT COUNT(*) FROM settings
+                   WHERE key IN ('geniusClientId', 'geniusClientSecret', 'bpmSpotifyFallbackEnabled')"
+            ),
+            0
+        );
+        assert_eq!(
+            query_single_text(
+                &connection,
+                "SELECT value FROM settings WHERE key = 'discogsToken'"
+            ),
+            "keep"
         );
     }
 

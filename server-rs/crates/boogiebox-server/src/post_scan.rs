@@ -3,15 +3,14 @@
 use crate::{
     artwork_cache::{
         build_album_art_cache_key, build_artist_art_cache_key, cache_item_dir,
-        ext_from_content_type, find_existing_cached_image, find_folder_cover_image,
-        get_assigned_cache_file_path,
+        ext_from_content_type, find_existing_cached_image, get_assigned_cache_file_path,
     },
     image_thumb::generate_thumbnail,
     providers::{
         download_image, fetch_lrclib_lyrics, fetch_lyricsovh, get_spotify_access_token,
-        search_deezer_artist_match, search_discogs_album_cover, search_discogs_artist_match,
-        search_metadata_combined, search_spotify_artist_match,
-        search_spotify_artist_match_with_token, ArtistProviderMatch, MetadataSearchResult,
+        search_deezer_artist_match, search_discogs_artist_match, search_metadata_combined,
+        search_spotify_artist_match, search_spotify_artist_match_with_token, ArtistProviderMatch,
+        MetadataSearchResult,
     },
     tag_taxonomy::normalize_tag,
     DbPool,
@@ -532,8 +531,6 @@ async fn run_cache_album_images(
         album_ids
     };
 
-    let discogs_token = get_setting_value(&state.db, "discogsToken").await;
-
     for album_id in &album_ids {
         let cache_key = build_album_art_cache_key(album_id);
         let art_root = art_original_root(&db_folder, "album");
@@ -572,98 +569,37 @@ async fn run_cache_album_images(
             continue;
         }
 
-        // Try folder.jpg first
-        if let Some(folder_img) = find_folder_cover_image(Path::new(&album.file_path)) {
-            let ck = cache_key.clone();
-            let df = db_folder.clone();
-            let art_r = art_root.clone();
-            let src = folder_img.clone();
-            tokio::task::spawn_blocking(move || {
-                let _ = std::fs::create_dir_all(&item_dir);
-                let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
-                if let Some(dest) =
-                    get_assigned_cache_file_path(&art_r, &ck, "original", &format!(".{ext}"), true)
-                {
-                    if std::fs::copy(&src, &dest).is_ok() {
-                        generate_cached_thumbs(
-                            &dest,
-                            |sz| art_thumb_root(&df, "album", sz),
-                            &ck,
-                            ALBUM_THUMB_SIZES,
-                        );
-                    }
-                }
-            })
-            .await
-            .ok();
-            continue;
-        }
-
-        // Then a cover embedded in the album's track.
-        let track_path = PathBuf::from(&album.file_path);
-        let embedded = tokio::task::spawn_blocking(move || {
-            crate::embedded_art::read_embedded_cover(&track_path)
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(cover) = embedded {
-            let ck = cache_key.clone();
-            let df = db_folder.clone();
-            let art_r = art_root.clone();
-            tokio::task::spawn_blocking(move || {
-                let _ = std::fs::create_dir_all(&item_dir);
-                if let Some(dest) =
-                    get_assigned_cache_file_path(&art_r, &ck, "original", cover.ext, true)
-                {
-                    if std::fs::write(&dest, &cover.bytes).is_ok() {
-                        generate_cached_thumbs(
-                            &dest,
-                            |sz| art_thumb_root(&df, "album", sz),
-                            &ck,
-                            ALBUM_THUMB_SIZES,
-                        );
-                    }
-                }
-            })
-            .await
-            .ok();
-            continue;
-        }
-
-        // Try Discogs
-        let image_url = if let Some(token) = &discogs_token {
-            search_discogs_album_cover(&state.http_client, token, &album.artist, &album.title).await
-        } else {
-            None
+        // Local sources, then the online providers in order (album_art_sources).
+        let subject = crate::album_art_sources::CoverSubject {
+            album_id,
+            title: &album.title,
+            artist: &album.artist,
+            track_path: &album.file_path,
         };
-
-        if discogs_token.is_some() {
-            tokio::time::sleep(provider_sweep_delay()).await;
-        }
-
-        let Some(url) = image_url else { continue };
-        if let Some((bytes, content_type)) = download_image(&state.http_client, &url).await {
-            let ext = ext_from_content_type(&content_type);
-            let ck = cache_key.clone();
-            let df = db_folder.clone();
-            let art_r = art_root.clone();
+        let outcome = crate::album_art_sources::cache_album_cover(
+            &state.db,
+            &state.http_client,
+            &art_root,
+            &cache_key,
+            &subject,
+            crate::album_art_sources::Pace::Background,
+        )
+        .await;
+        if let Some(cached) = outcome.cached {
+            let (ck, df) = (cache_key.clone(), db_folder.clone());
             tokio::task::spawn_blocking(move || {
-                let _ = std::fs::create_dir_all(&item_dir);
-                if let Some(dest) = get_assigned_cache_file_path(&art_r, &ck, "original", ext, true)
-                {
-                    if std::fs::write(&dest, &bytes).is_ok() {
-                        generate_cached_thumbs(
-                            &dest,
-                            |sz| art_thumb_root(&df, "album", sz),
-                            &ck,
-                            ALBUM_THUMB_SIZES,
-                        );
-                    }
-                }
+                generate_cached_thumbs(
+                    &cached,
+                    |sz| art_thumb_root(&df, "album", sz),
+                    &ck,
+                    ALBUM_THUMB_SIZES,
+                );
             })
             .await
             .ok();
+        }
+        if outcome.asked_online {
+            tokio::time::sleep(provider_sweep_delay()).await;
         }
     }
     Ok(())
@@ -924,7 +860,9 @@ fn parse_provider_year(value: &str) -> Option<i64> {
     digits.parse::<i64>().ok().filter(|y| *y >= 1860)
 }
 
-fn normalize_match_text(value: &str) -> String {
+/// Lowercases, drops bracketed extras and turns punctuation into spaces, so two spellings of a title or
+/// artist compare equal.
+pub(crate) fn normalize_match_text(value: &str) -> String {
     let lower = value.to_ascii_lowercase();
     let stripped = regex_strip_parens(&lower);
     let alphanum: String = stripped

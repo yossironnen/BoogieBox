@@ -937,10 +937,6 @@ export default function SettingsPage({
   const [spotifyResult, setSpotifyResult] = useState<string | null>(null);
   const [spotifyConnected, setSpotifyConnected] = useState<boolean | null>(null);
   const [spotifyHelpOpen, setSpotifyHelpOpen] = useState(false);
-  const [geniusClientId, setGeniusClientId] = useState('');
-  const [geniusClientSecret, setGeniusClientSecret] = useState('');
-  const [geniusSaving, setGeniusSaving] = useState(false);
-  const [geniusResult, setGeniusResult] = useState<string | null>(null);
   const [streamDirect, setStreamDirectState] = useState(() => getStreamDirect());
   const [transcodeQuality, setTranscodeQuality] = useState<'low' | 'high'>(settings.transcodeQuality === 'high' ? 'high' : 'low');
   const [transcodeQualitySaving, setTranscodeQualitySaving] = useState(false);
@@ -1005,7 +1001,6 @@ export default function SettingsPage({
     tone?: 'default' | 'danger';
     onConfirm: () => void;
   } | null>(null);
-  const showGeniusIntegration = false;
   const [currentDbFolder, setCurrentDbFolder] = useState<string>('');
   const [logFolder, setLogFolder] = useState<string | null>(null);
   const [switchDbFolder, setSwitchDbFolder] = useState<string>('');
@@ -1168,8 +1163,6 @@ export default function SettingsPage({
         if (s.discogsToken) setDiscogsToken(s.discogsToken);
         if (s.spotifyClientId) setSpotifyClientId(s.spotifyClientId);
         if (s.spotifyClientSecret) setSpotifyClientSecret(s.spotifyClientSecret);
-        if (s.geniusClientId) setGeniusClientId(s.geniusClientId);
-        if (s.geniusClientSecret) setGeniusClientSecret(s.geniusClientSecret);
       });
       loadProviderUsage();
     }
@@ -1414,40 +1407,6 @@ export default function SettingsPage({
       setSpotifyConnected(false);
     } finally {
       setSpotifySaving(false);
-    }
-  };
-
-  const saveGeniusCreds = async () => {
-    setGeniusSaving(true);
-    setGeniusResult(null);
-    try {
-      await api.settings.update({
-        geniusClientId: geniusClientId.trim(),
-        geniusClientSecret: geniusClientSecret.trim(),
-      });
-      setGeniusResult('OK Genius credentials saved');
-      setTimeout(() => setGeniusResult(null), 3000);
-    } catch (e: any) {
-      setGeniusResult('Error: ' + e.message);
-    } finally {
-      setGeniusSaving(false);
-    }
-  };
-
-  const testGeniusCreds = async () => {
-    if (!hasSpotifyCredentials(geniusClientId, geniusClientSecret)) {
-      setGeniusResult('Enter client ID and client secret first');
-      return;
-    }
-    setGeniusSaving(true);
-    setGeniusResult('Testing...');
-    try {
-      await api.integrations.geniusTest(geniusClientId.trim(), geniusClientSecret.trim());
-      setGeniusResult('OK Genius connection OK');
-    } catch (e: any) {
-      setGeniusResult('Error: ' + e.message);
-    } finally {
-      setGeniusSaving(false);
     }
   };
 
@@ -3069,64 +3028,6 @@ export default function SettingsPage({
               }}
             />
           </IntegrationConnector>
-
-          {showGeniusIntegration && <div style={{ ...P.sectionTitle, marginTop: 32 }}>Lyrics: Genius</div>}
-          {showGeniusIntegration && <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 20, lineHeight: 1.7 }}>
-            Used to retrieve lyrics for tracks.
-          </p>}
-
-          {showGeniusIntegration && <div style={{ padding: '16px 20px', borderRadius: 8, backgroundColor: 'var(--surface)', border: '1px solid var(--border)', marginBottom: 20 }}>
-            <div style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
-              Create an app at{' '}
-              <a href="https://genius.com/api-clients" target="_blank" rel="noreferrer"
-                style={{ color: 'var(--accent)' }}>genius.com/api-clients</a>
-              {' '}and copy the Client ID and Client Secret.
-            </div>
-
-            <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                placeholder="Genius Client ID..."
-                value={geniusClientId}
-                onChange={e => { setGeniusClientId(e.target.value); setGeniusResult(null); }}
-                style={{
-                  flex: 1, minWidth: 220,
-                  backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
-                  color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
-                  fontSize: 15, fontFamily: 'monospace', outline: 'none',
-                }}
-              />
-              <input
-                type="password"
-                placeholder="Genius Client Secret..."
-                value={geniusClientSecret}
-                onChange={e => { setGeniusClientSecret(e.target.value); setGeniusResult(null); }}
-                style={{
-                  flex: 1, minWidth: 220,
-                  backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
-                  color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
-                  fontSize: 15, fontFamily: 'monospace', outline: 'none',
-                }}
-              />
-              <button onClick={testGeniusCreds} disabled={geniusSaving} style={{ ...P.btnSecondary, whiteSpace: 'nowrap' }}>
-                Test
-              </button>
-              <button onClick={saveGeniusCreds} disabled={geniusSaving} style={{ ...P.btnPrimary, whiteSpace: 'nowrap' }}>
-                {geniusSaving ? 'Saving...' : 'Save'}
-              </button>
-            </div>
-
-            {geniusResult && (
-              <div style={{
-                marginTop: 10, padding: '8px 12px', borderRadius: 6, fontSize: 14,
-                backgroundColor: geniusResult.startsWith('OK') ? 'rgba(34,197,94,0.08)' : 'rgba(239,68,68,0.08)',
-                border: `1px solid ${geniusResult.startsWith('OK') ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)'}`,
-                color: geniusResult.startsWith('OK') ? '#86efac' : '#fca5a5',
-              }}>
-                {geniusResult}
-              </div>
-            )}
-          </div>}
 
           </>)}
 

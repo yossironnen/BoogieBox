@@ -4,7 +4,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, post},
+    routing::get,
     Json, Router,
 };
 use serde::Deserialize;
@@ -24,7 +24,6 @@ use crate::{
 pub fn provider_router(state: SharedState) -> Router {
     Router::new()
         .route("/api/integrations/spotify/test", get(spotify_test_handler))
-        .route("/api/integrations/genius/test", post(genius_test_handler))
         .route("/api/integrations/lyrics", get(lyrics_search_handler))
         .route(
             "/api/integrations/metadata-search",
@@ -92,89 +91,6 @@ async fn spotify_test_handler(
         None => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Spotify auth failed" })),
-        )
-            .into_response(),
-    }
-}
-
-async fn genius_test_handler(
-    State(state): State<SharedState>,
-    _user: AuthenticatedUser,
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let db = match get_db(&state) {
-        Some(d) => d,
-        None => return setup_required_response(),
-    };
-
-    let body_id = body["clientId"].as_str().unwrap_or("").trim().to_owned();
-    let body_secret = body["clientSecret"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-
-    let (stored_id, stored_secret) = tokio::task::spawn_blocking(move || {
-        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            boogiebox_db::artwork::get_setting(&conn, "geniusClientId"),
-            boogiebox_db::artwork::get_setting(&conn, "geniusClientSecret"),
-        )
-    })
-    .await
-    .unwrap_or((None, None));
-
-    let client_id = if !body_id.is_empty() {
-        body_id
-    } else {
-        stored_id.unwrap_or_default()
-    };
-    let client_secret = if !body_secret.is_empty() {
-        body_secret
-    } else {
-        stored_secret.unwrap_or_default()
-    };
-
-    if client_id.is_empty() || client_secret.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Set geniusClientId and geniusClientSecret first" })),
-        )
-            .into_response();
-    }
-
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let credentials = STANDARD.encode(format!("{client_id}:{client_secret}"));
-
-    let http_client = state
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .http_client
-        .clone();
-    let resp = http_client
-        .post("https://api.genius.com/oauth/token")
-        .header("Authorization", format!("Basic {credentials}"))
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body("grant_type=client_credentials")
-        .send()
-        .await;
-
-    match resp {
-        Ok(r) if r.status().is_success() => {
-            let data: serde_json::Value = r.json().await.unwrap_or(serde_json::Value::Null);
-            if data["access_token"].is_string() {
-                (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
-            } else {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "Genius auth failed" })),
-                )
-                    .into_response()
-            }
-        }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Genius auth failed" })),
         )
             .into_response(),
     }
@@ -525,7 +441,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
 
     // These tests cover validation, auth-gating, and cache-hit paths that don't require
-    // a real network call. The actual provider-fetch branches (Spotify/Genius/Last.fm/
+    // a real network call. The actual provider-fetch branches (Spotify/Last.fm/
     // LRCLIB HTTP requests) are deferred to Phase 3 (wiremock-backed tests), per
     // wip/server-rust-coverage-gap-plan.md.
 
@@ -558,28 +474,6 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Set spotifyClientId"));
-    }
-
-    #[tokio::test]
-    async fn genius_test_requires_credentials_from_body_or_settings() {
-        let (app, pool) = new_test_app_with_pool("provider-genius");
-        let cookie = seed_user_session(&pool, "u1");
-        let (status, body) = send(
-            app,
-            Request::builder()
-                .method("POST")
-                .uri("/api/integrations/genius/test")
-                .header("cookie", cookie)
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{}"#))
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(json_body(&body)["error"]
-            .as_str()
-            .unwrap()
-            .contains("Set geniusClientId"));
     }
 
     #[tokio::test]

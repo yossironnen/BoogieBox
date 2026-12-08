@@ -542,6 +542,9 @@ export const api = {
   albumArtUrl: (albumId: ApiEntityId, size: AlbumArtSize, version?: number) => withVersion(`${BASE}/api/albums/${albumId}/art?size=${size}`, version),
   albumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover`),
   refreshAlbumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover?refresh=1`),
+  /** Caches the cover of an applied Refresh Metadata result; the server finds it from the provider id. */
+  albumCoverFromResult: (albumId: ApiEntityId, provider: string, providerId: string) =>
+    post<{ ok: boolean }>(`/albums/${albumId}/cover/from-result`, { provider, providerId }),
   artistPhotoUrl: (artistId: ApiEntityId, size: AlbumArtSize = 300, version?: number) => withVersion(`${BASE}/api/artists/${artistId}/photo?size=${size}`, version),
   artistAlbums: (artistId: ApiEntityId, libraryIds?: ApiEntityId[]) =>
     get<any[]>(`/artists/${artistId}/albums`, { library_ids: encodeLibraryIdsParam(libraryIds) }),
@@ -768,8 +771,6 @@ export const api = {
   },
   integrations: {
     spotifyTest: () => get<{ ok: boolean }>('/integrations/spotify/test'),
-    geniusTest: (clientId?: string, clientSecret?: string) =>
-      post<{ ok: boolean }>('/integrations/genius/test', { clientId, clientSecret }),
     lyrics: (params: { artist: string; title: string }) =>
       get<{ lyrics: string; sourceUrl: string }>('/integrations/lyrics', params as any),
     metadataSearch: (params: { artist: string; album?: string }) =>

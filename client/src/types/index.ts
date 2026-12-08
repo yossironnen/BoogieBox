@@ -1211,6 +1211,9 @@ export interface MetadataSearchResult {
   releaseType?: 'album' | 'single' | 'ep' | 'compilation';
   /** Tells namesakes apart, e.g. "90s US grunge band · United States". */
   disambiguation?: string;
+  /** The provider's own id (MusicBrainz release group, Discogs release, Spotify album); applying an
+   *  album result sends it back so the server caches that result's cover. */
+  providerId?: string;
 }
 
 /** One metadata-search provider that failed instead of contributing results

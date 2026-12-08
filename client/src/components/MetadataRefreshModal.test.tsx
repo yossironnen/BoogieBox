@@ -15,6 +15,7 @@ const { apiMock } = vi.hoisted(() => ({
     updateAlbumMetadata: vi.fn(),
     updateArtistMetadata: vi.fn(),
     refreshAlbumCover: vi.fn(),
+    albumCoverFromResult: vi.fn(),
     refreshArtistPhoto: vi.fn(),
   },
 }));
@@ -172,6 +173,38 @@ describe('MetadataRefreshModal', () => {
       discogsReleaseType: undefined,
       spotifyReleaseType: undefined,
     })));
+  });
+
+  it('caches the applied result cover by provider id, falling back to the usual lookup when that fails', async () => {
+    apiMock.integrations.metadataSearch.mockResolvedValue({
+      results: [
+        { provider: 'musicbrainz', type: 'album', title: 'Nevermind', artist: 'Nirvana', image: 'https://coverartarchive.org/release-group/rg-1/front-250', providerId: 'rg-1' },
+      ],
+      provider_warnings: [],
+    });
+    apiMock.updateAlbumMetadata.mockResolvedValue({ merged_into: 'album-2' });
+    apiMock.albumCoverFromResult.mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('502'));
+    const onApplied = vi.fn();
+    render(
+      <MetadataRefreshModal
+        mode="album"
+        entityId="album-1"
+        initialArtist="Nirvana"
+        initialAlbum="Nevermind"
+        onClose={vi.fn()}
+        onApplied={onApplied}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalledWith('album-2'));
+    expect(apiMock.albumCoverFromResult).toHaveBeenCalledWith('album-2', 'musicbrainz', 'rg-1');
+    expect(apiMock.refreshAlbumCover).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(2));
+    expect(apiMock.refreshAlbumCover).toHaveBeenCalledWith('album-2');
   });
 
   it('shows a rate-limit message when a provider was rate limited', async () => {

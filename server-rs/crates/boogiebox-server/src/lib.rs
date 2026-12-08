@@ -30,6 +30,7 @@ use tower_http::{
 };
 pub mod about;
 pub mod activity;
+pub mod album_art_sources;
 pub mod artist_radio;
 pub mod artwork_cache;
 pub mod auth;
@@ -60,6 +61,7 @@ pub mod musicbrainz_gate;
 pub mod native;
 pub mod plays;
 pub mod post_scan;
+pub mod provider_order;
 pub mod providers;
 pub mod radio_metadata;
 pub mod remote;

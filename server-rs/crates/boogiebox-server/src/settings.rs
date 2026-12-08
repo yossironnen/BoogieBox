@@ -10,8 +10,6 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     "discogsToken",
     "spotifyClientId",
     "spotifyClientSecret",
-    "geniusClientId",
-    "geniusClientSecret",
     // DLNA
     "dlnaEnabled",
     "dlnaFriendlyName",
@@ -69,7 +67,6 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     "bpmBackgroundFrequencyHours",
     "bpmBackgroundLastRun",
     "bpmBackgroundNextRun",
-    "bpmSpotifyFallbackEnabled",
     // Artist Radio metadata
     "radioTrackTagSync",
     "radioKeylessProviders",
@@ -219,7 +216,6 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
         | "waveformBackgroundEnabled"
         | "bpmAnalysisEnabled"
         | "bpmBackgroundEnabled"
-        | "bpmSpotifyFallbackEnabled"
         | "radioKeylessProviders"
         | "scanDebugLoggingEnabled"
         | "updateCheckEnabled"

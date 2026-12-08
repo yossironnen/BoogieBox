@@ -14,17 +14,17 @@ use std::path::PathBuf;
 use tokio_util::io::ReaderStream;
 
 use crate::{
+    album_art_sources::{cache_album_cover, CoverSubject, Pace},
     artwork_cache::{
         build_album_art_cache_key, build_artist_art_cache_key, cache_item_dir,
         cached_copy_is_fresh, clear_cached_image_files, ext_from_content_type, file_etag,
-        find_existing_cached_image, find_folder_cover_image, get_assigned_cache_file_path,
-        http_date_secs, mime_from_path,
+        find_existing_cached_image, get_assigned_cache_file_path, http_date_secs, mime_from_path,
     },
     auth::{AdminUser, AuthenticatedUser},
     image_thumb::generate_thumbnail,
     providers::{
-        download_image, search_deezer_artist_image, search_discogs_album_cover,
-        search_discogs_artist_image, search_spotify_artist_image,
+        album_cover_urls_for_result, download_image, search_deezer_artist_image,
+        search_discogs_artist_image, search_spotify_artist_image, CoverKeys,
     },
     DbPool, ErrorResponse, OkResponse, SharedState,
 };
@@ -52,6 +52,10 @@ pub fn artwork_router(state: SharedState) -> Router {
         .route(
             "/api/albums/{id}/artwork",
             post(album_artwork_upload_handler),
+        )
+        .route(
+            "/api/albums/{id}/cover/from-result",
+            post(album_cover_from_result_handler),
         )
         .route("/api/artists/{id}/photo", get(artist_photo_handler))
         .route(
@@ -131,82 +135,26 @@ async fn album_cover_handler(
         return stream_image_file(cached_path).await;
     }
 
-    // Try folder.jpg
-    let folder_path = find_folder_cover_image(std::path::Path::new(&row.file_path));
-    if let Some(folder_img) = folder_path {
-        let dest =
-            match get_assigned_cache_file_path(&art_root, &cache_key, "original", ".jpg", true) {
-                Some(p) => p,
-                None => return internal_error(),
-            };
-        let src = folder_img.clone();
-        if tokio::task::spawn_blocking(move || std::fs::copy(&src, &dest))
-            .await
-            .is_ok()
-        {
-            let cached_path = find_existing_cached_image(&item_dir).unwrap_or(folder_img);
-            return stream_image_file(cached_path).await;
-        }
-    }
-
-    // Then a cover embedded in the album's track.
-    if let Some(cached_path) =
-        cache_embedded_album_cover(&art_root, &cache_key, &row.file_path).await
-    {
-        return stream_image_file(cached_path).await;
-    }
-
-    // Try Discogs
-    let discogs_token = {
-        let db2 = match get_db(&state) {
-            Some(d) => d,
-            None => return internal_error(),
-        };
-        tokio::task::spawn_blocking(move || {
-            let conn = db2.lock().unwrap_or_else(|p| p.into_inner());
-            boogiebox_db::artwork::get_setting(&conn, "discogsToken")
-        })
-        .await
-        .ok()
-        .flatten()
+    let Some(db) = get_db(&state) else {
+        return internal_error();
     };
-
-    if let Some(token) = discogs_token {
-        if let Some(image_url) =
-            search_discogs_album_cover(&http_client, &token, &row.artist, &row.title).await
-        {
-            if let Some((bytes, ext)) = download_image(&http_client, &image_url).await {
-                if let Some(dest) =
-                    get_assigned_cache_file_path(&art_root, &cache_key, "original", &ext, true)
-                {
-                    if tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
-                        .await
-                        .is_ok()
-                    {
-                        if let Some(cached_path) = find_existing_cached_image(&item_dir) {
-                            let db3 = match get_db(&state) {
-                                Some(d) => d,
-                                None => return stream_image_file(cached_path).await,
-                            };
-                            let idc = id.clone();
-                            tokio::task::spawn_blocking(move || {
-                                let conn = db3.lock().unwrap_or_else(|p| p.into_inner());
-                                boogiebox_db::artwork::record_provider_usage(
-                                    &conn,
-                                    "discogs",
-                                    "album_art",
-                                    "fetch",
-                                );
-                                let _ = idc; // suppress unused
-                            })
-                            .await
-                            .ok();
-                            return stream_image_file(cached_path).await;
-                        }
-                    }
-                }
-            }
-        }
+    let subject = CoverSubject {
+        album_id: &id,
+        title: &row.title,
+        artist: &row.artist,
+        track_path: &row.file_path,
+    };
+    let outcome = cache_album_cover(
+        &db,
+        &http_client,
+        &art_root,
+        &cache_key,
+        &subject,
+        Pace::OnDemand,
+    )
+    .await;
+    if let Some(cached_path) = outcome.cached {
+        return stream_image_file(cached_path).await;
     }
 
     (
@@ -431,7 +379,7 @@ fn art_pending_response() -> Response {
 }
 
 /// Runs one album-art fill attempt under a bounded worker permit: album row
-/// lookup, local folder-art discovery, then rate-limited provider fallback —
+/// lookup, then local sources and providers in order (`album_art_sources`) —
 /// exactly the sequence the request path used to run inline. Always releases
 /// the single-flight slot; records a negative-cache entry only on total
 /// failure (found no album row, or found no art from any source).
@@ -473,27 +421,6 @@ async fn fill_album_art_in_background(
     release_art_fill_slot(&fill_key);
 }
 
-/// Caches the cover embedded in `track_path` as the album's original; returns the cached file.
-async fn cache_embedded_album_cover(
-    art_root: &std::path::Path,
-    cache_key: &str,
-    track_path: &str,
-) -> Option<std::path::PathBuf> {
-    let art_root = art_root.to_path_buf();
-    let cache_key = cache_key.to_string();
-    let track_path = std::path::PathBuf::from(track_path);
-    tokio::task::spawn_blocking(move || {
-        let cover = crate::embedded_art::read_embedded_cover(&track_path)?;
-        let dest =
-            get_assigned_cache_file_path(&art_root, &cache_key, "original", cover.ext, true)?;
-        std::fs::write(&dest, &cover.bytes).ok()?;
-        Some(dest)
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 /// True once an original is cached from any source (folder art or a
 /// provider) — a thumbnail is then also generated from it, but even if that
 /// sub-step fails, the next request's cache-first path (Phase 3.1) generates
@@ -521,51 +448,25 @@ async fn fill_album_art_once(
         _ => return false,
     };
 
-    let item_dir = cache_item_dir(art_root, cache_key);
-
-    // Local folder-art discovery (highest priority: no network, usually fast —
-    // though plan §3.3 found an unreachable media directory can still be slow,
-    // which is exactly why this whole fill now runs off the request path).
-    if let Some(folder_img) = find_folder_cover_image(std::path::Path::new(&row.file_path)) {
-        if let Some(dest) =
-            get_assigned_cache_file_path(art_root, cache_key, "original", ".jpg", true)
-        {
-            let src = folder_img;
-            let _ = tokio::task::spawn_blocking(move || std::fs::copy(&src, &dest)).await;
-        }
-    } else {
-        cache_embedded_album_cover(art_root, cache_key, &row.file_path).await;
-    }
-
-    // Rate-limited provider fallback, only once local discovery has failed.
-    if find_existing_cached_image(&item_dir).is_none() {
-        let db_tok = db.clone();
-        let token = tokio::task::spawn_blocking(move || {
-            let conn = db_tok.lock().unwrap_or_else(|p| p.into_inner());
-            boogiebox_db::artwork::get_setting(&conn, "discogsToken")
-        })
-        .await
-        .ok()
-        .flatten();
-        if let Some(tok) = token {
-            if let Some(url) =
-                search_discogs_album_cover(http_client, &tok, &row.artist, &row.title).await
-            {
-                if let Some((bytes, ext)) = download_image(http_client, &url).await {
-                    if let Some(dest) =
-                        get_assigned_cache_file_path(art_root, cache_key, "original", &ext, true)
-                    {
-                        let _ = tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
-                            .await;
-                    }
-                }
-            }
-        }
-    }
-
-    let original_path = match find_existing_cached_image(&item_dir) {
-        Some(p) => p,
-        None => return false,
+    // Local sources, then the online providers in order (album_art_sources); this whole fill runs off the
+    // request path, so a slow media folder or provider never holds up the grid.
+    let subject = CoverSubject {
+        album_id,
+        title: &row.title,
+        artist: &row.artist,
+        track_path: &row.file_path,
+    };
+    let outcome = cache_album_cover(
+        db,
+        http_client,
+        art_root,
+        cache_key,
+        &subject,
+        Pace::OnDemand,
+    )
+    .await;
+    let Some(original_path) = outcome.cached else {
+        return false;
     };
     if let Some(thumb_path) =
         get_assigned_cache_file_path(thumb_root, cache_key, thumb_slot, ".jpg", true)
@@ -1044,6 +945,149 @@ async fn artist_photo_select_handler(
     (StatusCode::OK, Json(OkResponse { ok: true })).into_response()
 }
 
+// -- Album cover from a Refresh Metadata result ----------------------------------
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CoverFromResultBody {
+    provider: String,
+    provider_id: String,
+}
+
+/// Caches the cover of the Refresh Metadata result the user applied. The server finds the image from
+/// the provider's id (Cover Art Archive for a MusicBrainz release group, Discogs or Spotify by id) and
+/// never downloads a URL the client sends. A MusicBrainz release group id is also kept on the album.
+/// The chosen cover replaces the cached one (the album's files are never touched).
+async fn album_cover_from_result_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Json(body): Json<CoverFromResultBody>,
+) -> Response {
+    if !can_edit_metadata(&user) {
+        return forbidden_response();
+    }
+    let (db, http_client, _db_folder) = match get_art_state(&state) {
+        Some(t) => t,
+        None => return setup_required_response(),
+    };
+
+    let album_id = id.clone();
+    let (exists, discogs_token, spotify_id, spotify_secret) = tokio::task::spawn_blocking({
+        let db = db.clone();
+        move || {
+            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                boogiebox_db::artwork::get_album_for_art(&conn, &album_id).is_some(),
+                boogiebox_db::artwork::get_setting(&conn, "discogsToken"),
+                boogiebox_db::artwork::get_setting(&conn, "spotifyClientId"),
+                boogiebox_db::artwork::get_setting(&conn, "spotifyClientSecret"),
+            )
+        }
+    })
+    .await
+    .unwrap_or((false, None, None, None));
+    if !exists {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "Album not found".into(),
+                setup_required: None,
+            }),
+        )
+            .into_response();
+    }
+
+    let keys = CoverKeys {
+        discogs_token: discogs_token.as_deref().filter(|v| !v.is_empty()),
+        spotify_id: spotify_id.as_deref().filter(|v| !v.is_empty()),
+        spotify_secret: spotify_secret.as_deref().filter(|v| !v.is_empty()),
+    };
+    let urls =
+        album_cover_urls_for_result(&http_client, &body.provider, &body.provider_id, &keys).await;
+    if urls.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: "This result has no cover BoogieBox can fetch".into(),
+                setup_required: None,
+            }),
+        )
+            .into_response();
+    }
+    let mut image = None;
+    for url in &urls {
+        if let Some(found) = download_image(&http_client, url).await {
+            image = Some(found);
+            break;
+        }
+    }
+    let Some((bytes, ext)) = image else {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(ErrorResponse {
+                error: "Could not download this cover. Try again later.".into(),
+                setup_required: None,
+            }),
+        )
+            .into_response();
+    };
+
+    let art_root = album_art_original_root(&state);
+    let cache_key = build_album_art_cache_key(&id);
+    let item_dir = cache_item_dir(&art_root, &cache_key);
+    let _ = tokio::task::spawn_blocking({
+        let thumb_roots: Vec<(PathBuf, u32)> = ALBUM_THUMB_SIZES
+            .iter()
+            .map(|&sz| (album_art_thumb_root(&state, sz), sz))
+            .collect();
+        let ck = cache_key.clone();
+        move || {
+            clear_cached_image_files(&item_dir);
+            for (tr, sz) in &thumb_roots {
+                if let Some(p) =
+                    get_assigned_cache_file_path(tr, &ck, &format!("thumb-{sz}"), ".jpg", false)
+                {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    })
+    .await;
+
+    let dest = match get_assigned_cache_file_path(&art_root, &cache_key, "original", &ext, true) {
+        Some(p) => p,
+        None => return internal_error(),
+    };
+    match tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes)).await {
+        Ok(Ok(())) => {}
+        _ => return internal_error(),
+    }
+
+    let (provider, provider_id) = (body.provider, body.provider_id.trim().to_owned());
+    let miss_keys: Vec<String> = ALBUM_THUMB_SIZES
+        .iter()
+        .map(|sz| art_negative_cache_key(&format!("{cache_key}:{sz}")))
+        .collect();
+    let _ = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        for key in &miss_keys {
+            let _ = conn.execute("DELETE FROM lastfm_cache WHERE cache_key = ?1", [key]);
+        }
+        if provider == "musicbrainz" {
+            // The user's pick wins over whatever id the album had; a scan fills only an empty one.
+            let _ = conn.execute(
+                "UPDATE albums SET musicbrainz_release_group_id = ?1 WHERE id = ?2",
+                rusqlite::params![provider_id, boogiebox_db::music::coerce_entity_id(&id)],
+            );
+        }
+        boogiebox_db::artwork::record_provider_usage(&conn, &provider, "album_art", "select");
+    })
+    .await;
+
+    (StatusCode::OK, Json(OkResponse { ok: true })).into_response()
+}
+
 // -- Artwork upload ------------------------------------------------------------
 
 #[derive(Debug, serde::Deserialize)]
@@ -1461,7 +1505,7 @@ mod tests {
     use uuid::Uuid;
 
     /// Seeds one library/artist/album/track whose `file_path` lives inside a real temp
-    /// directory, so `find_folder_cover_image` can find a `folder.jpg` placed alongside
+    /// directory, so the local cover lookup can find a `folder.jpg` placed alongside
     /// it. Returns (artist_id, album_id, track_dir).
     fn seed_music(pool: &DbPool) -> (String, String, std::path::PathBuf) {
         let conn = pool.lock().unwrap();
@@ -1986,5 +2030,143 @@ mod tests {
             )
             .unwrap();
         assert_eq!(locked, 1);
+    }
+
+    fn post_cover_from_result(album_id: &str, cookie: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/api/albums/{album_id}/cover/from-result"))
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn applying_a_musicbrainz_result_caches_its_cover_and_keeps_the_release_group() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+            .lock()
+            .await;
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_COVERART_API_BASE", server.uri());
+        let rg = "10adbe5e-a2c0-4bf3-8249-2b4cbf6e6ca8";
+        Mock::given(method("GET"))
+            .and(path(format!("/release-group/{rg}/front-1200")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/release-group/{rg}/front-500")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "image/png")
+                    .set_body_bytes(tiny_png_bytes()),
+            )
+            .mount(&server)
+            .await;
+
+        let (app, pool) = new_test_app_with_pool("artwork-cover-from-result");
+        let cookie = seed_admin_session(&pool, "admin1");
+        let (_artist_id, album_id, _dir) = seed_music(&pool);
+        let miss_key = super::art_negative_cache_key(&format!(
+            "{}:300",
+            crate::artwork_cache::build_album_art_cache_key(&album_id)
+        ));
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO lastfm_cache(cache_key, data, fetched_at, expires_at)
+                 VALUES (?1, '1', datetime('now'), datetime('now', '+1 day'))",
+                params![miss_key],
+            )
+            .unwrap();
+
+        let (status, _) = send(
+            app.clone(),
+            post_cover_from_result(
+                &album_id,
+                &cookie,
+                &format!(r#"{{"provider":"musicbrainz","providerId":"{rg}"}}"#),
+            ),
+        )
+        .await;
+        std::env::remove_var("BOOGIEBOX_COVERART_API_BASE");
+        assert_eq!(status, StatusCode::OK);
+
+        let (cover_status, _) = send(
+            app,
+            Request::builder()
+                .uri(format!("/api/albums/{album_id}/cover"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(cover_status, StatusCode::OK);
+        let conn = pool.lock().unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT musicbrainz_release_group_id FROM albums WHERE id = ?",
+                params![album_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some(rg));
+        let misses: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM lastfm_cache WHERE cache_key = ?",
+                params![miss_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(misses, 0);
+    }
+
+    #[tokio::test]
+    async fn cover_from_result_rejects_unusable_ids_and_reports_a_failed_download() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+            .lock()
+            .await;
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_COVERART_API_BASE", server.uri());
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+
+        let (app, pool) = new_test_app_with_pool("artwork-cover-from-result-bad");
+        let cookie = seed_admin_session(&pool, "admin1");
+        let (_artist_id, album_id, _dir) = seed_music(&pool);
+        let cases = [
+            // A URL is never fetched, whatever the provider.
+            r#"{"provider":"musicbrainz","providerId":"https://example.com/x.jpg"}"#,
+            r#"{"provider":"web","providerId":"https://example.com/x.jpg"}"#,
+            // Discogs and Spotify need their keys, which this install doesn't have.
+            r#"{"provider":"discogs","providerId":"123"}"#,
+            r#"{"provider":"spotify","providerId":"abc"}"#,
+        ];
+        for body in cases {
+            let (status, _) = send(
+                app.clone(),
+                post_cover_from_result(&album_id, &cookie, body),
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        }
+        let (status, _) = send(
+            app,
+            post_cover_from_result(
+                &album_id,
+                &cookie,
+                r#"{"provider":"musicbrainz","providerId":"10adbe5e-a2c0-4bf3-8249-2b4cbf6e6ca8"}"#,
+            ),
+        )
+        .await;
+        std::env::remove_var("BOOGIEBOX_COVERART_API_BASE");
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 }

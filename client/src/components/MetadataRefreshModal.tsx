@@ -95,7 +95,17 @@ export default function MetadataRefreshModal({ mode, entityId, initialArtist, in
           spotifyReleaseType: result.provider === 'spotify' ? result.releaseType : undefined,
         });
         const effectiveId = resp.merged_into ?? entityId;
-        void runWithTimeout(api.refreshAlbumCover(effectiveId), 3000);
+        // The cover shown on the result is cached first, so the album reloads with it. Without one, or
+        // when the server says it can't be fetched, the usual folder/embedded/provider lookup runs. A
+        // slow download is left to finish (a refresh now would purge the cover it is about to write).
+        const resultCover = result.image && result.providerId
+          ? await Promise.race([
+            api.albumCoverFromResult(effectiveId, result.provider, result.providerId)
+              .then(() => 'ok' as const, () => 'failed' as const),
+            new Promise<'slow'>((resolve) => setTimeout(() => resolve('slow'), 20000)),
+          ])
+          : 'failed';
+        if (resultCover === 'failed') void runWithTimeout(api.refreshAlbumCover(effectiveId), 3000);
         onApplied(resp.merged_into);
       } else {
         await api.updateArtistMetadata(entityId, { name: result.title });

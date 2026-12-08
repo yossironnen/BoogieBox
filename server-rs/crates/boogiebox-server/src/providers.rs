@@ -381,6 +381,74 @@ pub async fn search_deezer_artist_match(
     pick_deezer_artist_match(artists, artist_name)
 }
 
+/// Deezer's front cover (1000×1000) for an album, when a search hit's artist and title match the album's
+/// exactly after normalising (case, punctuation, bracketed extras). Deezer's empty placeholder is skipped.
+pub async fn search_deezer_album_cover(
+    client: &Client,
+    artist: &str,
+    title: &str,
+) -> Option<String> {
+    let (artist, title) = (artist.trim(), title.trim());
+    if artist.is_empty() || title.is_empty() {
+        return None;
+    }
+    let query = format!("artist:\"{artist}\" album:\"{title}\"");
+    let url = format!(
+        "{}/search/album?q={}&limit=10",
+        deezer_api_base(),
+        urlencoding::encode(&query)
+    );
+    let t0 = log_request("deezer", "album_cover", &query);
+    let resp = client
+        .get(&url)
+        .header("User-Agent", USER_AGENT)
+        .timeout(PROVIDER_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    log_response("deezer", "album_cover", t0, resp.status());
+    if !resp.status().is_success() {
+        return None;
+    }
+    let data: Value = resp.json().await.ok()?;
+    let (want_artist, want_title) = (
+        crate::post_scan::normalize_match_text(artist),
+        crate::post_scan::normalize_match_text(title),
+    );
+    if want_artist.is_empty() || want_title.is_empty() {
+        return None;
+    }
+    data["data"].as_array()?.iter().find_map(|album| {
+        let same_title = album["title"]
+            .as_str()
+            .is_some_and(|t| crate::post_scan::normalize_match_text(t) == want_title);
+        let same_artist = album["artist"]["name"]
+            .as_str()
+            .is_some_and(|a| crate::post_scan::normalize_match_text(a) == want_artist);
+        let cover = album["cover_xl"].as_str()?;
+        // An album with no artwork gets a placeholder whose path has an empty image hash ("/cover//").
+        (same_title && same_artist && !cover.is_empty() && !cover.contains("/cover//"))
+            .then(|| cover.to_owned())
+    })
+}
+
+/// Cover Art Archive front covers for an album, by its MusicBrainz release id first (the exact edition),
+/// then its release group; largest first.
+pub fn cover_art_archive_album_urls(
+    release_id: Option<&str>,
+    release_group_id: Option<&str>,
+) -> Vec<String> {
+    let base = cover_art_archive_base();
+    let mut urls = Vec::new();
+    for (kind, id) in [("release", release_id), ("release-group", release_group_id)] {
+        if let Some(id) = id.map(str::trim).filter(|id| is_valid_mbid(id)) {
+            urls.push(format!("{base}/{kind}/{id}/front-1200"));
+            urls.push(format!("{base}/{kind}/{id}/front-500"));
+        }
+    }
+    urls
+}
+
 /// Documents the Search Deezer Artist Image public API surface.
 pub async fn search_deezer_artist_image(client: &Client, artist_name: &str) -> Option<String> {
     search_deezer_artist_match(client, artist_name)
@@ -533,6 +601,10 @@ pub struct MetadataSearchResult {
     /// The client reads `image`.
     #[serde(rename = "image")]
     pub cover_url: Option<String>,
+    /// The provider's own id for this result (MusicBrainz release group, Discogs release, Spotify album).
+    /// Refresh Metadata sends it back so the server can cache that result's cover.
+    #[serde(rename = "providerId", skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
     /// Tells namesakes apart (MusicBrainz disambiguation and area).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disambiguation: Option<String>,
@@ -683,6 +755,92 @@ fn cover_art_archive_front(release_group_id: &str) -> String {
     format!("https://coverartarchive.org/release-group/{release_group_id}/front-250")
 }
 
+fn cover_art_archive_base() -> String {
+    provider_base_url("BOOGIEBOX_COVERART_API_BASE", "https://coverartarchive.org")
+}
+
+/// Keys a Refresh Metadata cover download may need (Discogs and Spotify answer by id only with a key).
+pub struct CoverKeys<'a> {
+    /// Discogs personal access token.
+    pub discogs_token: Option<&'a str>,
+    /// Spotify app client id.
+    pub spotify_id: Option<&'a str>,
+    /// Spotify app client secret.
+    pub spotify_secret: Option<&'a str>,
+}
+
+/// Where to download the cover of one Refresh Metadata result, largest first. Built from the provider's
+/// own id, never from a URL the client sends. Empty for a malformed id, an unknown provider, or a
+/// provider whose key isn't set.
+pub async fn album_cover_urls_for_result(
+    client: &Client,
+    provider: &str,
+    provider_id: &str,
+    keys: &CoverKeys<'_>,
+) -> Vec<String> {
+    let id = provider_id.trim();
+    match provider {
+        "musicbrainz" if is_valid_mbid(id) => {
+            let base = cover_art_archive_base();
+            ["front-1200", "front-500", "front"]
+                .iter()
+                .map(|size| format!("{base}/release-group/{id}/{size}"))
+                .collect()
+        }
+        "discogs" if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
+            let Some(token) = keys.discogs_token else {
+                return Vec::new();
+            };
+            let url = format!("{}/releases/{id}", discogs_api_base());
+            let Ok(release) = discogs_get(client, token, &url).await else {
+                return Vec::new();
+            };
+            let images = release["images"].as_array().cloned().unwrap_or_default();
+            let primary = images.iter().find(|img| img["type"] == "primary");
+            primary
+                .or(images.first())
+                .and_then(|img| img["uri"].as_str())
+                .filter(|uri| !uri.is_empty())
+                .map(|uri| vec![uri.to_owned()])
+                .unwrap_or_default()
+        }
+        "spotify"
+            if !id.is_empty()
+                && id.len() <= 64
+                && id.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            let (Some(cid), Some(secret)) = (keys.spotify_id, keys.spotify_secret) else {
+                return Vec::new();
+            };
+            let Some(token) = get_spotify_access_token(client, cid, secret).await else {
+                return Vec::new();
+            };
+            let response = client
+                .get(format!("{}/v1/albums/{id}", spotify_api_base()))
+                .header("Authorization", format!("Bearer {token}"))
+                .header("User-Agent", USER_AGENT)
+                .timeout(PROVIDER_TIMEOUT)
+                .send()
+                .await;
+            let Ok(response) = response else {
+                return Vec::new();
+            };
+            if !response.status().is_success() {
+                return Vec::new();
+            }
+            let album: Value = response.json().await.unwrap_or(Value::Null);
+            // Spotify lists images largest first.
+            album["images"]
+                .as_array()
+                .and_then(|imgs| imgs.first())
+                .and_then(|img| img["url"].as_str())
+                .map(|url| vec![url.to_owned()])
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The most voted tag of a MusicBrainz search hit.
 fn musicbrainz_top_tag(item: &Value) -> Option<String> {
     item["tags"]
@@ -819,6 +977,7 @@ async fn search_musicbrainz_metadata(
                     release_type: musicbrainz_release_type(item),
                     genre: musicbrainz_top_tag(item),
                     cover_url: item["id"].as_str().map(cover_art_archive_front),
+                    provider_id: item["id"].as_str().map(str::to_owned),
                     disambiguation: musicbrainz_disambiguation(&[item["disambiguation"].as_str()]),
                     tracklist: None,
                     description: None,
@@ -839,6 +998,7 @@ async fn search_musicbrainz_metadata(
                 release_type: None,
                 genre: musicbrainz_top_tag(item),
                 cover_url: None,
+                provider_id: None,
                 disambiguation: musicbrainz_disambiguation(&[
                     item["disambiguation"].as_str(),
                     item["area"]["name"].as_str(),
@@ -931,6 +1091,7 @@ async fn search_discogs_metadata(
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
                 cover_url,
+                provider_id: item["id"].as_u64().map(|id| id.to_string()),
                 disambiguation: None,
                 tracklist: None,
                 description: None,
@@ -1015,6 +1176,7 @@ async fn search_spotify_metadata(
                     release_type: item["album_type"].as_str().map(str::to_owned),
                     genre: None,
                     cover_url,
+                    provider_id: item["id"].as_str().map(str::to_owned),
                     disambiguation: None,
                     tracklist: None,
                     description: None,
@@ -1048,6 +1210,7 @@ async fn search_spotify_metadata(
                         .and_then(|v| v.as_str())
                         .map(str::to_owned),
                     cover_url,
+                    provider_id: None,
                     disambiguation: None,
                     tracklist: None,
                     description: None,
@@ -1063,13 +1226,30 @@ async fn search_spotify_metadata(
 
 /// Documents the Download Image public API surface.
 pub async fn download_image(client: &Client, url: &str) -> Option<(Vec<u8>, String)> {
+    fetch_image(client, url, None).await
+}
+
+/// Downloads an image, giving up after `timeout`. A 404 is logged at debug level only: Cover Art Archive
+/// answers 404 for every release without a front cover, which is routine.
+pub async fn download_image_within(
+    client: &Client,
+    url: &str,
+    timeout: std::time::Duration,
+) -> Option<(Vec<u8>, String)> {
+    fetch_image(client, url, Some(timeout)).await
+}
+
+async fn fetch_image(
+    client: &Client,
+    url: &str,
+    timeout: Option<std::time::Duration>,
+) -> Option<(Vec<u8>, String)> {
     let t0 = log_request("image", "download", url);
-    let resp = match client
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .send()
-        .await
-    {
+    let mut request = client.get(url).header("User-Agent", USER_AGENT);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let resp = match request.send().await {
         Ok(r) => r,
         Err(err) => {
             // `.ok()?` here would silently swallow the real cause (timeout,
@@ -1082,6 +1262,10 @@ pub async fn download_image(client: &Client, url: &str) -> Option<(Vec<u8>, Stri
     };
     log_response("image", "download", t0, resp.status());
 
+    if timeout.is_some() && resp.status() == reqwest::StatusCode::NOT_FOUND {
+        tracing::debug!("provider call ← image not found url={url}");
+        return None;
+    }
     if !resp.status().is_success() {
         tracing::warn!(
             "provider call ← image download non-success url={url} status={}",
@@ -2421,6 +2605,7 @@ pub(crate) mod provider_fetch_tests {
             results[0].cover_url.as_deref(),
             Some(format!("https://coverartarchive.org/release-group/{rg}/front-250").as_str())
         );
+        assert_eq!(results[0].provider_id.as_deref(), Some(rg));
         assert_eq!(results[1].release_type.as_deref(), Some("compilation"));
         assert_eq!(results[1].artist.as_deref(), Some("Nirvana & Friends"));
         assert_eq!(results[2].release_type, None);

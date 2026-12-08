@@ -22,7 +22,6 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     waveforms: { status: vi.fn(), runMap: vi.fn() },
     integrations: {
       spotifyTest: vi.fn(),
-      geniusTest: vi.fn(),
     },
     dlna: { status: vi.fn() },
     boogiemix: {
@@ -207,8 +206,6 @@ describe('SettingsPage component flows', () => {
       discogsToken: 'old-token',
       spotifyClientId: 'client-id',
       spotifyClientSecret: 'client-secret',
-      geniusClientId: 'genius-id',
-      geniusClientSecret: 'genius-secret',
       dlnaEnabled: 'true',
       dlnaFriendlyName: 'BoogieBox',
       dlnaPort: '8200',
@@ -250,7 +247,6 @@ describe('SettingsPage component flows', () => {
       errors: 0,
     });
     apiMock.integrations.spotifyTest.mockResolvedValue({ ok: true });
-    apiMock.integrations.geniusTest.mockResolvedValue({ ok: true });
     apiMock.dlna.status.mockResolvedValue({ running: true, port: 8200, friendlyName: 'BoogieBox' });
     apiMock.boogiemix.deepAnalysisStatus.mockResolvedValue({
       enabled: false,
@@ -713,10 +709,6 @@ describe('SettingsPage component flows', () => {
     expect(screen.getByText(/When you open an album, BoogieBox checks the album's folder/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save Discogs credentials' }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ discogsToken: 'new-discogs-token' }));
-
-    expect(screen.queryByPlaceholderText(/Genius Client ID/i)).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText(/Genius Client Secret/i)).not.toBeInTheDocument();
-    expect(apiMock.integrations.geniusTest).not.toHaveBeenCalled();
 
     expect(screen.queryByPlaceholderText(/Last\.fm API key/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Each user connects their own Last\.fm account/)).not.toBeInTheDocument();

@@ -119,6 +119,7 @@ async fn run_pending_scan(state: crate::post_scan::PostScanState, target_job_id:
 /// Documents the Start Scan Scheduler public API surface.
 pub fn start_scan_scheduler(state: crate::post_scan::PostScanState) {
     tokio::spawn(async move {
+        run_recovered_scans(&state).await;
         run_scheduler_tick(&state).await;
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
@@ -128,6 +129,36 @@ pub fn start_scan_scheduler(state: crate::post_scan::PostScanState) {
             }
         }
     });
+}
+
+/// Runs, one after another, the scans already pending when the scheduler starts: scans a restart cut
+/// short (reset to pending at startup) and any left queued. Without this they wait for the next
+/// scheduled scan or a manual Scan click, since the minute tick only runs the jobs it queues itself.
+async fn run_recovered_scans(state: &crate::post_scan::PostScanState) {
+    let pending = {
+        let db = state.db.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            conn.query_row(
+                "SELECT COUNT(*) FROM scan_jobs WHERE status='pending'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+        })
+        .await
+        .unwrap_or(0)
+    };
+    if pending > 0 {
+        tracing::info!("Resuming {pending} pending scan job(s) from before the restart");
+    }
+    // Bounded by the count, so a job that can't be claimed never loops.
+    for _ in 0..pending {
+        if state.cancel.is_cancelled() {
+            break;
+        }
+        run_one_pending_scan(state.clone()).await;
+    }
 }
 
 async fn run_scheduler_tick(state: &crate::post_scan::PostScanState) {
@@ -3255,6 +3286,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pending, 0);
+    }
+
+    #[tokio::test]
+    async fn a_scan_cut_short_by_a_restart_runs_when_the_scheduler_starts() {
+        let (db, dir) = init_test_db("recovered-scan");
+        let music_dir = dir.join("music");
+        fs::create_dir_all(&music_dir).unwrap();
+        fs::write(music_dir.join("song.mp3"), b"fake mp3").unwrap();
+        {
+            let conn = db.lock().unwrap();
+            let library = create_library(
+                &conn,
+                CreateLibraryInput {
+                    folders: vec![music_dir.to_string_lossy().into_owned()],
+                    name: Some("Interrupted".into()),
+                    library_type: None,
+                    scanner_profile: None,
+                    metadata_mode: None,
+                },
+            )
+            .unwrap();
+            enqueue_scan_job(&conn, &library.id.to_string()).unwrap();
+            // The server stopped mid-scan; startup puts the job back to pending.
+            conn.execute("UPDATE scan_jobs SET status='running'", [])
+                .unwrap();
+            assert_eq!(
+                boogiebox_db::jobs::reset_orphaned_scan_jobs(&conn).unwrap(),
+                1
+            );
+        }
+
+        let state = build_post_scan_state(db.clone());
+        // No schedule is due, so the minute tick alone leaves it pending.
+        run_scheduler_tick(&state).await;
+        let status = |db: &crate::DbPool| -> String {
+            db.lock()
+                .unwrap()
+                .query_row("SELECT status FROM scan_jobs", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(status(&db), "pending");
+
+        run_recovered_scans(&state).await;
+        assert_eq!(status(&db), "done");
     }
 
     #[tokio::test]

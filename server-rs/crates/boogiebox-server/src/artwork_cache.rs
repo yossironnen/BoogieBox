@@ -173,6 +173,86 @@ pub fn find_folder_cover_image(track_file_path: &Path) -> Option<PathBuf> {
     None
 }
 
+const FOLDER_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+
+/// Words in an image's file name that mean it is not the front cover (scene releases ship "-proof" photos of
+/// the disc; scans of the back, tray or booklet are common too). A bare "cd" is not one: scene names use it
+/// for the source medium ("-cd-flac-1995"); "cd1"/"disc 2" are (see [`names_a_disc`]).
+const NOT_A_FRONT_COVER: &[&str] = &[
+    "proof", "back", "rear", "inlay", "tray", "booklet", "inside",
+];
+
+const DISC_WORDS: &[&str] = &["cd", "disc", "disk"];
+
+/// A disc number of one or two digits ("1", "02"); a year ("cd-1995") is not one.
+fn is_short_number(word: &str) -> bool {
+    (1..=2).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// "cd1", "disc02", or "disc" followed by "2": a scan of one disc.
+fn names_a_disc(words: &[&str]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        DISC_WORDS
+            .iter()
+            .any(|prefix| w.strip_prefix(prefix).is_some_and(is_short_number))
+            || (DISC_WORDS.contains(w)
+                && words.get(i + 1).is_some_and(|next| is_short_number(next)))
+    })
+}
+
+fn folder_images(track_file_path: &Path) -> Vec<PathBuf> {
+    let Some(dir) = track_file_path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut images: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                    FOLDER_IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                })
+        })
+        .collect();
+    images.sort();
+    images
+}
+
+fn file_stem_lower(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// A cover image named as one in the album's folder: `folder.*`, then `cover.*`, then `front.*` (any case;
+/// jpg, jpeg, png or webp).
+pub fn find_named_folder_cover(track_file_path: &Path) -> Option<PathBuf> {
+    let images = folder_images(track_file_path);
+    ["folder", "cover", "front"]
+        .iter()
+        .find_map(|name| images.iter().find(|p| file_stem_lower(p) == *name).cloned())
+}
+
+/// The album folder's only image, when it has exactly one and its name doesn't say it is something else
+/// (a disc proof, back cover, tray or booklet scan). Asked after the embedded cover.
+pub fn find_only_folder_image(track_file_path: &Path) -> Option<PathBuf> {
+    let images = folder_images(track_file_path);
+    let [only] = images.as_slice() else {
+        return None;
+    };
+    let stem = file_stem_lower(only);
+    let words: Vec<&str> = stem
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let excluded = words.iter().any(|w| NOT_A_FRONT_COVER.contains(w)) || names_a_disc(&words);
+    (!excluded).then(|| only.clone())
+}
+
 // -- HTTP conditional-request helpers (ETag / Last-Modified / 304) -------------
 // Shared by every cached-file response (artwork, audio streaming): a single
 // place for the date format and freshness check so the shape of a `304` stays
@@ -416,6 +496,61 @@ mod tests {
         // without relying on filesystem state.
         let bare = PathBuf::from("track.mp3");
         assert!(find_folder_cover_image(&bare).is_none());
+    }
+
+    #[test]
+    fn named_folder_cover_prefers_folder_then_cover_then_front_in_any_case() {
+        let dir = temp_dir("named-cover");
+        let track = dir.join("01.flac");
+        fs::write(&track, b"audio").unwrap();
+        fs::write(dir.join("Front.PNG"), b"x").unwrap();
+        assert_eq!(find_named_folder_cover(&track), Some(dir.join("Front.PNG")));
+        fs::write(dir.join("cover.jpeg"), b"x").unwrap();
+        assert_eq!(
+            find_named_folder_cover(&track),
+            Some(dir.join("cover.jpeg"))
+        );
+        fs::write(dir.join("Folder.webp"), b"x").unwrap();
+        assert_eq!(
+            find_named_folder_cover(&track),
+            Some(dir.join("Folder.webp"))
+        );
+    }
+
+    #[test]
+    fn only_folder_image_is_used_unless_its_name_says_it_is_not_the_front() {
+        let dir = temp_dir("only-image");
+        let track = dir.join("01.mp3");
+        fs::write(&track, b"audio").unwrap();
+        assert_eq!(find_only_folder_image(&track), None);
+        let scene = dir.join("00-artist-album-remastered-web-flac-2018.jpg");
+        fs::write(&scene, b"x").unwrap();
+        assert_eq!(find_only_folder_image(&track), Some(scene.clone()));
+        fs::write(dir.join("back.jpg"), b"x").unwrap();
+        assert_eq!(find_only_folder_image(&track), None, "two images: no guess");
+
+        let cd_rip = temp_dir("only-image-cd-rip");
+        fs::write(cd_rip.join("01.mp3"), b"audio").unwrap();
+        fs::write(cd_rip.join("00-artist-album-cd-flac-1995.jpg"), b"x").unwrap();
+        assert!(
+            find_only_folder_image(&cd_rip.join("01.mp3")).is_some(),
+            "bare cd is the medium"
+        );
+
+        for name in [
+            "00-yello-essential-cd-flac-1992-proof.jpg",
+            "Back Cover.png",
+            "cd1.jpg",
+            "Disc 2.jpg",
+            "disc02.png",
+            "tray.jpg",
+        ] {
+            let dir = temp_dir("only-image-excluded");
+            let track = dir.join("01.mp3");
+            fs::write(&track, b"audio").unwrap();
+            fs::write(dir.join(name), b"x").unwrap();
+            assert_eq!(find_only_folder_image(&track), None, "{name}");
+        }
     }
 
     #[test]
