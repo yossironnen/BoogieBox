@@ -39,9 +39,36 @@ test('a newer release shows on the About card and in the sidebar', async ({ page
   await expect(notice).toHaveAttribute('href', MOCK_NEWER_RELEASE.url)
 
   await page.reload()
-  const sidebar = page.getByTestId('sidebar-update-notice')
-  await expect(sidebar).toBeVisible()
-  await expect(sidebar).toHaveAttribute('href', MOCK_NEWER_RELEASE.url)
+  const icon = page.getByTestId('sidebar-update-button')
+  await expect(icon).toBeVisible()
+  await icon.click()
+  const popup = page.getByTestId('sidebar-update-popup')
+  await expect(popup).toBeVisible()
+  await expect(page.getByTestId('sidebar-update-link')).toHaveAttribute('href', MOCK_NEWER_RELEASE.url)
+})
+
+test('"Skip this version" hides the sidebar icon; About shows it skipped and "Show again" brings it back', async ({ page }) => {
+  await setUpdateFeed('newer')
+  await openUpdatesCard(page)
+  await checkNow(page)
+  await page.reload()
+  try {
+    await page.getByTestId('sidebar-update-button').click()
+    await page.getByTestId('sidebar-update-skip').click()
+    await expect(page.getByTestId('sidebar-update-button')).toHaveCount(0)
+
+    await openUpdatesCard(page)
+    const skipped = page.getByTestId('about-update-skipped')
+    await expect(skipped).toContainText(`${MOCK_NEWER_RELEASE.version} skipped.`)
+    await skipped.getByRole('button', { name: 'Show again' }).click()
+    await expect(skipped).toHaveCount(0)
+    // The sidebar hides its icon on the Settings page (the About card has the notice); leaving Settings reloads it.
+    await expect(page.getByTestId('sidebar-update-button')).toHaveCount(0)
+    await page.getByRole('navigation').getByRole('button', { name: 'Home', exact: true }).click()
+    await expect(page.getByTestId('sidebar-update-button')).toBeVisible()
+  } finally {
+    await page.request.put('/api/settings', { data: { updateSkippedVersion: '' } })
+  }
 })
 
 test('the current release reads "Up to date" and shows no sidebar notice', async ({ page }) => {
@@ -50,7 +77,7 @@ test('the current release reads "Up to date" and shows no sidebar notice', async
   await checkNow(page)
   await expect(card(page).getByText('Up to date.')).toBeVisible()
   await expect(card(page).getByText(/^Last checked /)).toBeVisible()
-  await expect(page.getByTestId('sidebar-update-notice')).toHaveCount(0)
+  await expect(page.getByTestId('sidebar-update-button')).toHaveCount(0)
 })
 
 test('switched off: no request to GitHub and Check now is disabled', async ({ page }) => {

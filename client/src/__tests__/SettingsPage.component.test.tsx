@@ -726,8 +726,21 @@ describe('SettingsPage component flows', () => {
 
     expect(screen.queryByPlaceholderText(/TMDb API key/i)).not.toBeInTheDocument();
 
-    expect(screen.getByText('Provider Usage')).toBeInTheDocument();
-    expect(screen.getByText('Metadata provider usage')).toBeInTheDocument();
+    // Metadata comes first, then Listening history; both optional key cards say the key is free.
+    const metadata = screen.getByRole('heading', { name: /Metadata/ });
+    const listening = screen.getByRole('heading', { name: /Listening history/ });
+    expect(metadata.compareDocumentPosition(listening) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByText('Free key')).toHaveLength(2);
+    expect(screen.getByText('Free account')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Get a free token/ })).toHaveAttribute('href', 'https://www.discogs.com/settings/developers');
+    expect(screen.queryByText(/Artist Images/)).not.toBeInTheDocument();
+
+    // Provider usage stays folded until opened.
+    const usageToggle = screen.getByRole('button', { name: /Provider usage/ });
+    expect(usageToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/cache write: 100/i)).not.toBeInTheDocument();
+    fireEvent.click(usageToggle);
+    expect(usageToggle).toHaveAttribute('aria-expanded', 'true');
     // Usage recorded before the removal still shows under its name.
     expect(screen.getAllByText('Last.fm').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Spotify').length).toBeGreaterThan(0);
@@ -759,8 +772,8 @@ describe('SettingsPage component flows', () => {
       />,
     );
     fireEvent.click(screen.getByRole('tab', { name: /Integrations/i }));
-    await screen.findByText('Provider Usage');
-    expect(screen.getByText(/No provider usage has been recorded/i)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Provider usage/ }));
+    expect(await screen.findByText(/No provider usage has been recorded/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/Discogs personal access token/i), { target: { value: 'bad' } });
     fireEvent.change(screen.getByPlaceholderText(/Spotify Client ID/i), { target: { value: 'id' } });
@@ -1045,6 +1058,7 @@ describe('SettingsPage component flows', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Auto-Scan/i }));
     expect(await screen.findByText('queues offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Integrations/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Provider usage/ }));
     expect(await screen.findByText('usage offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
     expect(await screen.findByText(/Deep analysis status unavailable/i)).toBeInTheDocument();
@@ -1081,7 +1095,9 @@ describe('SettingsPage component flows', () => {
     expect(screen.queryByPlaceholderText(/Discogs personal access token/i)).not.toBeInTheDocument();
     expect(apiMock.settings.get).not.toHaveBeenCalled();
     const input = await screen.findByLabelText('ListenBrainz user token');
-    expect(screen.getByText('Not configured')).toBeInTheDocument();
+    expect(screen.getByText('Not set up')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Listening history/ })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Metadata/ })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Save ListenBrainz credentials' }));
     expect(await screen.findByText('Enter a token first')).toBeInTheDocument();

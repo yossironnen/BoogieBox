@@ -1,5 +1,5 @@
 /**
- * Settings → Integrations → Metadata sources (ADR-0016): the order BoogieBox asks online sources in, per kind of
+ * Settings → Integrations → Metadata → Source order (ADR-0016): the order BoogieBox asks online sources in, per kind of
  * data. Automatic (default) follows the built-in order; Custom lets an admin reorder each list. Sources that
  * need a key can be ordered before they are set up: they show as not set up and are skipped until they are.
  * Used on desktop (drag or arrows) and in the mobile admin panel (`compact`: arrows only).
@@ -12,7 +12,7 @@ import type { ProviderOrderKindKey, ProviderOrderProvider, ProviderOrderStatus }
 const KIND_LABELS: Record<ProviderOrderKindKey, { title: string; detail: string }> = {
   albumCovers: { title: 'Album covers', detail: 'When the album folder and its files have none.' },
   albumDetails: { title: 'Album details', detail: 'Release type, label, styles, and year when tags have none.' },
-  artistPhotos: { title: 'Artist photos', detail: 'TheAudioDB needs the artist’s MusicBrainz ID.' },
+  artistPhotos: { title: 'Artist photos', detail: 'When you haven’t picked or uploaded one.' },
 };
 
 const PROVIDER_COLORS: Record<string, string> = {

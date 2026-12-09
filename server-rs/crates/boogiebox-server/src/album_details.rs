@@ -9,7 +9,7 @@ use crate::{
     mix_priority_gate,
     provider_order::{effective_order, Availability, DataKind, Provider},
     providers::{
-        lucene_terms, musicbrainz_background_json, normalize_artist_name, search_discogs_metadata,
+        lucene_terms, musicbrainz_background_json, search_discogs_metadata,
         search_spotify_metadata, MetadataSearchResult, ProviderFetchError, ProviderSearchFailure,
     },
     radio_metadata::Outcome,
@@ -21,6 +21,7 @@ use boogiebox_db::album_details::{
 };
 use reqwest::Client;
 use serde_json::Value;
+use title_match::{artist_key, title_keys, type_for_tracks};
 use tokio_util::sync::CancellationToken;
 
 /// Albums per scheduler pass.
@@ -175,18 +176,18 @@ fn credit_names(group: &Value) -> (String, Vec<String>) {
     let names = credits
         .iter()
         .filter_map(|c| c["name"].as_str().or_else(|| c["artist"]["name"].as_str()))
-        .map(normalize_artist_name)
+        .map(artist_key)
         .collect();
-    (normalize_artist_name(&joined), names)
+    (artist_key(&joined), names)
 }
 
-/// The release group in a search answer that is clearly this album: score 90+, the same title (as
-/// `about::album_title_key` reduces both) and credited to the album's artist. When several fit they must agree
-/// on the type, or none is taken.
-fn pick_release_group(data: &Value, title: &str, artist: &str) -> Option<String> {
-    let wanted_title = crate::about::album_title_key(title);
-    let wanted_artist = normalize_artist_name(artist);
-    if wanted_title.is_empty() || wanted_artist.is_empty() {
+/// The release group in a search answer that is clearly this album: score 90+, a title of the same form
+/// (`title_match::title_keys`) and credited to the album's artist. When several fit and disagree on the type,
+/// the album's track count picks one (`title_match::type_for_tracks`); none is taken when that doesn't settle it.
+fn pick_release_group(data: &Value, title: &str, artist: &str, track_count: i64) -> Option<String> {
+    let wanted_titles = title_keys(title, artist);
+    let wanted_artist = artist_key(artist);
+    if wanted_titles.is_empty() || wanted_artist.is_empty() {
         return None;
     }
     let fits: Vec<&Value> = data["release-groups"]
@@ -197,19 +198,27 @@ fn pick_release_group(data: &Value, title: &str, artist: &str) -> Option<String>
         .filter(|g| {
             g["title"]
                 .as_str()
-                .is_some_and(|t| crate::about::album_title_key(t) == wanted_title)
+                .is_some_and(|t| !title_keys(t, artist).is_disjoint(&wanted_titles))
         })
         .filter(|g| {
             let (joined, names) = credit_names(g);
             joined == wanted_artist || names.contains(&wanted_artist)
         })
         .collect();
-    let first = fits.first()?;
-    let first_type = musicbrainz_type(first);
-    fits.iter()
-        .all(|g| musicbrainz_type(g) == first_type)
-        .then(|| first["id"].as_str())
-        .flatten()
+    let first_type = musicbrainz_type(fits.first()?);
+    let chosen = if fits.iter().all(|g| musicbrainz_type(g) == first_type) {
+        fits.first().copied()
+    } else {
+        type_for_tracks(title, track_count)
+            .iter()
+            .find_map(|wanted| {
+                fits.iter()
+                    .find(|g| musicbrainz_type(g).as_deref() == Some(*wanted))
+                    .copied()
+            })
+    };
+    chosen?["id"]
+        .as_str()
         .filter(|id| crate::providers::is_valid_mbid(id))
         .map(str::to_ascii_lowercase)
 }
@@ -303,7 +312,9 @@ async fn ask_musicbrainz(
                 crate::providers::urlencoding::encode(&query)
             );
             let data = musicbrainz(http, &path, "album_details_search").await?;
-            let found = data.and_then(|d| pick_release_group(&d, &target.title, &target.artist));
+            let found = data.and_then(|d| {
+                pick_release_group(&d, &target.title, &target.artist, target.track_count)
+            });
             if let Some(id) = &found {
                 let (album_id, id) = (target.album_id.clone(), id.clone());
                 // Cover Art Archive answers by release group: the cover lane can now try it for this album.
@@ -528,3 +539,4 @@ pub async fn run_batch(
 
 #[cfg(test)]
 mod tests;
+mod title_match;

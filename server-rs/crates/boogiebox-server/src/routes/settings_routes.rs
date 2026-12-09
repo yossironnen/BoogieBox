@@ -53,6 +53,82 @@ async fn get_settings_handler(
     }
 }
 
+/// Settings that add or reorder metadata sources (ADR-0016).
+const SOURCE_KEYS: &[&str] = &[
+    "discogsToken",
+    "spotifyClientId",
+    "spotifyClientSecret",
+    "radioKeylessProviders",
+    "metadataProviderOrder",
+];
+
+#[derive(Debug, PartialEq, Eq)]
+enum SourcesChange {
+    None,
+    /// Album details may be found now (Spotify gives no covers).
+    Details,
+    /// Album details and covers may be found now.
+    WithCovers,
+}
+
+/// Whether saving `validated` sets up, turns on or reorders a metadata source. Clearing a key or turning the
+/// free sources off finds nothing new.
+fn metadata_sources_change(
+    conn: &rusqlite::Connection,
+    validated: &HashMap<String, String>,
+) -> SourcesChange {
+    let mut change = SourcesChange::None;
+    for key in SOURCE_KEYS {
+        let Some(value) = validated.get(*key) else {
+            continue;
+        };
+        let before = boogiebox_db::artwork::get_setting(conn, key).unwrap_or_default();
+        let adds = match *key {
+            "radioKeylessProviders" => value == "true",
+            "metadataProviderOrder" => true,
+            _ => !value.trim().is_empty(),
+        };
+        if before.trim() == value.trim() || !adds {
+            continue;
+        }
+        if key.starts_with("spotify") {
+            if change == SourcesChange::None {
+                change = SourcesChange::Details;
+            }
+        } else {
+            change = SourcesChange::WithCovers;
+        }
+    }
+    change
+}
+
+/// Albums the background pass checked without getting everything are due again, and when covers may be found
+/// now every library gets a cover sweep (it skips albums that already have one).
+fn retry_metadata_after_source_change(
+    conn: &rusqlite::Connection,
+    covers: bool,
+) -> rusqlite::Result<()> {
+    let due = boogiebox_db::album_details::retry_after_source_change(conn)?;
+    tracing::info!("metadata sources changed: {due} albums are due for another look");
+    if covers {
+        let libraries: Vec<String> = conn
+            .prepare("SELECT id FROM libraries")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for library in libraries {
+            if let Err(error) = boogiebox_db::jobs::enqueue_post_scan_job(
+                conn,
+                &library,
+                "cache_album_images",
+                None,
+            ) {
+                tracing::warn!("metadata sources changed: could not queue a cover sweep: {error}");
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn put_settings_handler(
     State(state): State<SharedState>,
     _admin: AdminUser,
@@ -111,15 +187,22 @@ async fn put_settings_handler(
 
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        let sources = metadata_sources_change(&conn, &validated);
         for (key, value) in &validated {
             boogiebox_db::upsert_setting(&conn, key, value)?;
         }
-        Ok::<_, rusqlite::Error>(())
+        if sources != SourcesChange::None {
+            retry_metadata_after_source_change(&conn, sources == SourcesChange::WithCovers)?;
+        }
+        Ok::<_, rusqlite::Error>(sources != SourcesChange::None)
     })
     .await;
 
     match result {
-        Ok(Ok(())) => {
+        Ok(Ok(sources_changed)) => {
+            if sources_changed {
+                crate::radio_metadata::wake();
+            }
             if let Some(enabled) = scan_debug_toggle {
                 crate::logging::set_scan_debug_enabled(enabled);
             }
@@ -329,6 +412,59 @@ mod tests {
     };
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+
+    #[test]
+    fn setting_up_a_source_makes_incomplete_albums_due_and_queues_a_cover_sweep() {
+        use super::{metadata_sources_change, retry_metadata_after_source_change, SourcesChange};
+        use std::collections::HashMap;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        boogiebox_db::initialize_schema(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO libraries(id, path, name) VALUES ('lib', 'C:/m', 'Lib');
+             INSERT INTO settings(key, value) VALUES ('discogsToken', 'old')
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+             INSERT INTO settings(key, value) VALUES ('radioKeylessProviders', 'false')
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+        )
+        .unwrap();
+        let change = |pairs: &[(&str, &str)]| {
+            let map: HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            metadata_sources_change(&conn, &map)
+        };
+        assert_eq!(
+            change(&[("discogsToken", "new")]),
+            SourcesChange::WithCovers
+        );
+        assert_eq!(
+            change(&[("discogsToken", "old")]),
+            SourcesChange::None,
+            "saved again unchanged"
+        );
+        assert_eq!(
+            change(&[("discogsToken", "")]),
+            SourcesChange::None,
+            "a cleared key finds nothing"
+        );
+        assert_eq!(change(&[("spotifyClientId", "id")]), SourcesChange::Details);
+        assert_eq!(
+            change(&[("radioKeylessProviders", "true")]),
+            SourcesChange::WithCovers
+        );
+        assert_eq!(change(&[("lyricsEnabled", "true")]), SourcesChange::None);
+
+        retry_metadata_after_source_change(&conn, true).unwrap();
+        let sweeps: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM post_scan_jobs WHERE job_type = 'cache_album_images' AND library_id = 'lib'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sweeps, 1);
+    }
 
     #[tokio::test]
     async fn get_settings_requires_admin() {

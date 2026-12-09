@@ -363,6 +363,18 @@ test('admin tools: BoogieMix analysis shows the beat tracking warning', async ({
   }
 })
 
+test('admin tools: Metadata sources lists the sources in order with arrows only in a custom order', async ({ page }) => {
+  await playAndOpenNow(page)
+  await page.getByRole('button', { name: 'Open settings' }).click()
+  await page.getByRole('button', { name: 'Open admin tools' }).click()
+  const covers = page.getByLabel('Album covers')
+  await covers.scrollIntoViewIfNeeded()
+  await expect(covers.getByRole('listitem').first()).toContainText('Cover Art Archive')
+  await expect(covers.getByText('Not set up')).toBeVisible()
+  await expect(covers.getByRole('button', { name: /^Move / })).toHaveCount(0)
+  await expect(page.getByLabel('Artist photos').getByText('TheAudioDB', { exact: true })).toBeVisible()
+})
+
 test('Now Playing artist line offers each credited artist', async ({ page }) => {
   await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
   await page.getByLabel('Artists').getByRole('button', { name: new RegExp(`^${EDITIONS.artist}`) }).click()

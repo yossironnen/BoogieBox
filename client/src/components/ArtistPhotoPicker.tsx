@@ -1,6 +1,6 @@
 /**
  * Defines the Artist Photo Picker modal — lets a user browse artist photos
- * found across every configured metadata provider (Deezer, Discogs, Spotify)
+ * found across every configured metadata provider (Deezer, TheAudioDB, Discogs, Spotify)
  * side by side, or upload their own, instead of silently getting whichever
  * provider answered first.
  */
@@ -12,6 +12,7 @@ import { getArtistPhotoVersion } from '../artistPhotoVersion';
 
 const PROVIDER_LABEL: Record<string, string> = {
   deezer: 'Deezer',
+  theaudiodb: 'TheAudioDB',
   discogs: 'Discogs',
   spotify: 'Spotify',
 };

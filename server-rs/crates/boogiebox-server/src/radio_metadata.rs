@@ -136,6 +136,16 @@ impl Outcome {
     }
 }
 
+static WAKE: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Ends the scheduler's idle wait early (a scan finished: there may be new albums, artists and tracks). A backoff
+/// after throttling is ended too, which is fine: a scan is rare and the next throttle backs off again. Called
+/// before the scheduler waits, the next wait ends at once.
+pub fn wake() {
+    WAKE.notify_one();
+}
+
 /// Starts the background enrichment loop.
 pub fn start_radio_metadata_scheduler(db: DbPool, http_client: Client, cancel: CancellationToken) {
     tokio::spawn(async move {
@@ -144,6 +154,7 @@ pub fn start_radio_metadata_scheduler(db: DbPool, http_client: Client, cancel: C
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = tokio::time::sleep(outcome.wait()) => {}
+                _ = WAKE.notified() => {}
             }
         }
     });
@@ -753,6 +764,22 @@ mod tests {
         let db = temp_db();
         spawn_lazy_tag_fetch(db.clone(), Client::new(), Vec::new());
         assert!(!LAZY_RUNNING.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_finished_scan_ends_the_idle_wait() {
+        let waiter = tokio::spawn(async {
+            tokio::select! {
+                _ = tokio::time::sleep(IDLE_WAIT) => false,
+                _ = WAKE.notified() => true,
+            }
+        });
+        wake();
+        let woke = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+            .await
+            .expect("woken well before the idle wait ends")
+            .unwrap();
+        assert!(woke);
     }
 
     #[tokio::test]

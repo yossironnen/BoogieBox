@@ -1,0 +1,114 @@
+/**
+ * Metadata sources (ADR-0016) against the mock providers (support/providers.ts): the Settings section with its
+ * Automatic/Custom order and "Not set up" sources, the album details pass (a label from MusicBrainz, shown as
+ * "From MusicBrainz" in the album's Edit view, and the progress line), Refresh Metadata Apply caching the picked
+ * result's Cover Art Archive cover, and TheAudioDB in the artist photo picker.
+ */
+
+import type { Page } from '@playwright/test'
+import { MOCK, clearProviderRequests, providerRequests } from '../../support/providers.ts'
+import { expect, main, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
+
+const ORDER_SETTING = 'metadataProviderOrder'
+
+test.beforeEach(async ({ page }) => {
+  // Refresh Metadata shows Cover Art Archive thumbnails straight from the browser; keep the run offline.
+  await page.route('https://coverartarchive.org/**', (route) => route.abort())
+  await openApp(page)
+})
+
+/** The album details pass runs in the metadata scheduler, which a finished scan wakes; MusicBrainz requests are
+ * paced 1.1 s apart and the pass shares them with artist and track lookups. Wait for it to give `album` its label. */
+async function waitForLabel(page: Page, artist: string, album: string, label: string) {
+  const artists = await (await page.request.get('/api/artists')).json() as Array<{ id: string; name: string }>
+  const artistId = artists.find((a) => a.name === artist)?.id
+  expect(artistId).toBeTruthy()
+  const albums = await (await page.request.get(`/api/artists/${artistId}/albums`)).json() as Array<{ id: string; title: string }>
+  const albumId = albums.find((a) => a.title === album)?.id
+  expect(albumId).toBeTruthy()
+  await expect.poll(async () => {
+    const detail = await (await page.request.get(`/api/albums/${albumId}`)).json() as { label?: string }
+    return detail.label
+  }, { timeout: 150_000, intervals: [2_000] }).toBe(label)
+}
+
+test('Settings › Metadata sources: the recommended order, a custom order and back', async ({ page }) => {
+  await openSettingsTab(page, 'Integrations')
+  const section = main(page).getByText('Metadata sources', { exact: true })
+  await section.scrollIntoViewIfNeeded()
+  const covers = main(page).getByLabel('Album covers')
+  const rows = covers.getByRole('listitem')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0)).toContainText('Cover Art Archive')
+  await expect(rows.nth(1)).toContainText('Deezer')
+  await expect(rows.nth(2)).toContainText('Discogs')
+  await expect(rows.nth(2)).toContainText('Not set up')
+  await expect(main(page).getByRole('radio', { name: 'Automatic' })).toHaveAttribute('aria-checked', 'true')
+  await expect(covers.getByRole('button', { name: /^Move / })).toHaveCount(0)
+
+  try {
+    await main(page).getByRole('radio', { name: 'Custom order' }).click()
+    await covers.getByRole('button', { name: 'Move Discogs up' }).click()
+    await expect(rows.nth(1)).toContainText('Discogs')
+    const saved = await (await page.request.get('/api/integrations/provider-order')).json() as {
+      mode: string
+      kinds: Array<{ key: string; providers: Array<{ id: string; status: string }> }>
+    }
+    expect(saved.mode).toBe('custom')
+    const albumCovers = saved.kinds.find((kind) => kind.key === 'albumCovers')
+    expect(albumCovers?.providers.map((p) => p.id)).toEqual(['coverartarchive', 'discogs', 'deezer'])
+    expect(albumCovers?.providers.find((p) => p.id === 'discogs')?.status).toBe('needs_key')
+
+    await main(page).getByRole('button', { name: 'Reset to recommended order' }).click()
+    await expect(rows.nth(1)).toContainText('Deezer')
+    await main(page).getByRole('radio', { name: 'Automatic' }).click()
+    await expect(main(page).getByRole('radio', { name: 'Automatic' })).toHaveAttribute('aria-checked', 'true')
+  } finally {
+    await page.request.put('/api/settings', { data: { [ORDER_SETTING]: JSON.stringify({ mode: 'auto' }) } })
+  }
+})
+
+test('album details: a label from MusicBrainz shows "From MusicBrainz" in Edit, and the progress line counts it', async ({ page }) => {
+  test.setTimeout(210_000)
+  await waitForLabel(page, 'Aurora Static', 'Night Signals', MOCK.nightSignalsLabel)
+  await openAlbum(page, 'Aurora Static', 'Night Signals')
+  await main(page).getByRole('button', { name: 'Edit album' }).click()
+  // The Edit Album modal has no dialog role: find its fields on the page.
+  await expect(page.getByPlaceholder('e.g. Columbia')).toHaveValue(MOCK.nightSignalsLabel)
+  await expect(page.getByText('From MusicBrainz', { exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: 'EP', exact: true })).toHaveCount(1)
+  await page.getByRole('button', { name: 'Cancel' }).click()
+
+  await openSettingsTab(page, 'Integrations')
+  await expect(main(page).getByText(/^Album details: \d+ of \d+ albums looked up \(\d+%\)\.$/)).toBeVisible()
+})
+
+test('Refresh Metadata Apply caches the picked result’s cover from Cover Art Archive', async ({ page }) => {
+  // Keep the album's text as it is for later specs: only the cover step reaches the server.
+  await page.route('**/api/albums/*/metadata', (route) => route.request().method() === 'PUT'
+    ? route.fulfill({ json: { ok: true } })
+    : route.continue())
+  try {
+    await openAlbum(page, 'Aurora Static', 'Neon Tides')
+    await main(page).getByRole('button', { name: 'Refresh metadata' }).first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Search', exact: true }).click()
+    await expect(dialog.getByText('Neon Tides', { exact: true })).toBeVisible()
+    await clearProviderRequests()
+    const cached = page.waitForResponse((res) => res.url().includes('/cover/from-result'))
+    await dialog.getByRole('button', { name: 'Apply' }).click()
+    expect((await cached).status()).toBe(200)
+    const urls = (await providerRequests()).map((r) => r.url)
+    expect(urls).toContain(`/caa/release-group/${MOCK.neonTidesReleaseGroup}/front-1200`)
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
+})
+
+test('the artist photo picker offers TheAudioDB’s photo for an artist with a MusicBrainz id', async ({ page }) => {
+  await openArtist(page, 'Aurora Static')
+  await main(page).getByRole('button', { name: 'Edit artist' }).click()
+  await page.getByRole('button', { name: 'Browse provider photos…' }).click()
+  await expect(page.getByText('TheAudioDB', { exact: true })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'TheAudioDB' })).toHaveAttribute('src', new RegExp(`${MOCK.auroraPhotoPath}$`))
+})

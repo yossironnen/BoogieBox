@@ -261,6 +261,45 @@ function ColorInput({ label, value, onChange }: { label: string; value: string; 
 
 // ─── Integration Connector ─────────────────────────────────────────────────
 
+const integrationIconProps = {
+  viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2,
+  strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true,
+};
+
+/** Icons for the Integrations tab's areas and headings. */
+const IntegrationsIcon = {
+  image: () => (
+    <svg width="20" height="20" {...integrationIconProps} style={{ color: 'var(--accent)', opacity: 0.85 }}>
+      <rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21" />
+    </svg>
+  ),
+  music: () => (
+    <svg width="20" height="20" {...integrationIconProps} style={{ color: 'var(--accent)', opacity: 0.85 }}>
+      <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+    </svg>
+  ),
+  key: () => (
+    <svg width="16" height="16" {...integrationIconProps}>
+      <circle cx="7.5" cy="15.5" r="5.5" /><path d="m21 2-9.6 9.6" /><path d="m15.5 7.5 3 3L22 7l-3-3" />
+    </svg>
+  ),
+  order: () => (
+    <svg width="16" height="16" {...integrationIconProps}>
+      <path d="M3 6h13M3 12h9M3 18h5" /><path d="m17 15 3 3 3-3M20 9v9" />
+    </svg>
+  ),
+  chart: () => (
+    <svg width="16" height="16" {...integrationIconProps} style={{ color: 'var(--accent)', opacity: 0.85 }}>
+      <path d="M3 3v18h18" /><path d="m7 15 4-4 3 3 5-6" />
+    </svg>
+  ),
+  chevron: () => (
+    <svg width="16" height="16" {...integrationIconProps}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  ),
+};
+
 type ConnectorStatus = 'not_configured' | 'saved' | 'connected' | 'failed';
 
 function connectorStatus(configured: boolean, connected: boolean | null): ConnectorStatus {
@@ -271,7 +310,7 @@ function connectorStatus(configured: boolean, connected: boolean | null): Connec
 }
 
 const CONNECTOR_STATUS_LABEL: Record<ConnectorStatus, string> = {
-  not_configured: 'Not configured',
+  not_configured: 'Not set up',
   saved: 'Saved',
   connected: 'Connected',
   failed: 'Failed',
@@ -298,11 +337,17 @@ function IntegrationConnector({
   busy,
   errorMessage,
   footer,
+  badge,
+  getKey,
   children,
 }: {
   dotColor: string;
   name: string;
   description: string;
+  /** A green chip by the name, e.g. "Free key". */
+  badge?: string;
+  /** A visible "how to get a key" line: link text, address, and the steps after it. */
+  getKey?: { label: string; href: string; steps: string };
   status: ConnectorStatus;
   /** Per-card badge wording (e.g. "Key valid" where "Connected" would suggest a linked account). */
   statusLabels?: Partial<Record<ConnectorStatus, string>>;
@@ -323,6 +368,7 @@ function IntegrationConnector({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span style={{ width: 9, height: 9, borderRadius: '50%', backgroundColor: dotColor, flexShrink: 0 }} />
           <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>{name}</div>
+          {badge && <span style={P.freeBadge}>{badge}</span>}
           <span style={{ fontSize: 12, color: CONNECTOR_STATUS_COLOR[status], border: '1px solid var(--border)', borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap' }}>
             {statusLabels?.[status] ?? CONNECTOR_STATUS_LABEL[status]}
           </span>
@@ -360,6 +406,14 @@ function IntegrationConnector({
         </div>
       </div>
       <p style={{ color: 'var(--text-muted)', fontSize: 14, lineHeight: 1.6, margin: '8px 0 0' }}>{description}</p>
+      {getKey && (
+        <div style={{ marginTop: 6, fontSize: 13.5, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+          <a href={getKey.href} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}>
+            {getKey.label} →
+          </a>{' '}
+          {getKey.steps}
+        </div>
+      )}
       {helpOpen && (
         <div style={{ marginTop: 10, padding: '10px 12px', borderRadius: 6, backgroundColor: 'var(--bg)', border: '1px solid var(--border)', fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>
           {helpContent}
@@ -440,7 +494,8 @@ export function ListenBrainzConnector() {
       <IntegrationConnector
         dotColor="#eb743b"
         name="ListenBrainz"
-        description="Sends what you play here, on Play On speakers and in Subsonic apps to your own ListenBrainz account. Each user connects their own."
+        description="Sends what you play here, on Play On speakers and in Subsonic apps to your own ListenBrainz account."
+        badge="Free account"
         status={connectorStatus(!!account, account ? !account.needsReconnect : null)}
         helpOpen={helpOpen}
         onToggleHelp={() => setHelpOpen((v) => !v)}
@@ -927,6 +982,7 @@ export default function SettingsPage({
   const [providerUsageLoading, setProviderUsageLoading] = useState(false);
   const [providerUsageError, setProviderUsageError] = useState<string | null>(null);
   const [showProviderUsageRows, setShowProviderUsageRows] = useState(false);
+  const [providerUsageOpen, setProviderUsageOpen] = useState(false);
   const [discogsToken, setDiscogsToken] = useState('');
   const [discogsTestResult, setDiscogsTestResult] = useState<string | null>(null);
   const [discogsSaving, setDiscogsSaving] = useState(false);
@@ -2982,212 +3038,250 @@ export default function SettingsPage({
       {activeTab === 'integrations' && (
         <div style={P.section}>
 
-          {isAdmin && (<>
-          {/* Free music sources: the main metadata switch */}
-          <div style={P.sectionTitle}>Free music sources</div>
-          <FreeMusicSourcesSetting />
-
-          {/* Metadata sources: the order online sources are asked in (ADR-0016) */}
-          <div style={{ ...P.sectionTitle, marginTop: 24 }}>Metadata sources</div>
-          <ProviderOrderSetting />
-
-          {/* Discogs */}
-          <IntegrationConnector
-            dotColor="#333"
-            name="Discogs"
-            description="Adds album covers, release types, labels, styles and artist photos the free sources miss. Local images always come first; set the order under Metadata sources."
-            status={connectorStatus(!!discogsToken.trim(), discogsConnected)}
-            helpOpen={discogsHelpOpen}
-            onToggleHelp={() => setDiscogsHelpOpen((v) => !v)}
-            helpContent={
-              <>
-                <strong style={{ color: 'var(--text)' }}>1.</strong> Sign in at{' '}
-                <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
-                  discogs.com/settings/developers
-                </a>{' '}
-                <strong style={{ color: 'var(--text)' }}>2.</strong> Click <em>Generate new token</em>{' '}
-                <strong style={{ color: 'var(--text)' }}>3.</strong> Paste it below.
-                <div style={{ marginTop: 8 }}>
-                  Covers come from the album's folder (folder, cover or front image) or its files first. When there
-                  are none, BoogieBox asks the sources under Metadata sources in order; Discogs is one of them once
-                  a token is saved.
-                </div>
-              </>
-            }
-            onTest={testDiscogsToken}
-            onSave={saveDiscogsToken}
-            busy={discogsSaving}
-            errorMessage={connectorMessage(discogsTestResult)}
-          >
-            <input
-              type="password"
-              placeholder="Paste your Discogs personal access token…"
-              value={discogsToken}
-              onChange={e => { setDiscogsToken(e.target.value); setDiscogsTestResult(null); setDiscogsConnected(null); }}
-              style={{
-                flex: 1, minWidth: 240,
-                backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
-                color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
-                fontSize: 15, fontFamily: 'monospace', outline: 'none',
-              }}
-            />
-          </IntegrationConnector>
-
-          </>)}
-
-          <div style={{ ...P.sectionTitle, ...(isAdmin ? { marginTop: 24 } : {}) }}>ListenBrainz</div>
-          <ListenBrainzConnector />
-
-          {isAdmin && (<>
-          <div style={{ ...P.sectionTitle, marginTop: 24 }}>Artist Images: Deezer + Spotify Fallback</div>
-          <IntegrationConnector
-            dotColor="#1db954"
-            name="Spotify"
-            description="Adds release types and artist photos the free sources miss. Set the order under Metadata sources."
-            status={connectorStatus(hasSpotifyCredentials(spotifyClientId, spotifyClientSecret), spotifyConnected)}
-            helpOpen={spotifyHelpOpen}
-            onToggleHelp={() => setSpotifyHelpOpen((v) => !v)}
-            helpContent={
-              <>
-                Create an app at{' '}
-                <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
-                  developer.spotify.com/dashboard
-                </a>{' '}and copy the Client ID and Client Secret.
-              </>
-            }
-            onTest={testSpotifyCreds}
-            onSave={saveSpotifyCreds}
-            busy={spotifySaving}
-            errorMessage={connectorMessage(spotifyResult)}
-          >
-            <input
-              type="text"
-              placeholder="Spotify Client ID..."
-              value={spotifyClientId}
-              onChange={e => { setSpotifyClientId(e.target.value); setSpotifyResult(null); setSpotifyConnected(null); }}
-              style={{
-                flex: 1, minWidth: 220,
-                backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
-                color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
-                fontSize: 15, fontFamily: 'monospace', outline: 'none',
-              }}
-            />
-            <input
-              type="password"
-              placeholder="Spotify Client Secret..."
-              value={spotifyClientSecret}
-              onChange={e => { setSpotifyClientSecret(e.target.value); setSpotifyResult(null); setSpotifyConnected(null); }}
-              style={{
-                flex: 1, minWidth: 220,
-                backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
-                color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
-                fontSize: 15, fontFamily: 'monospace', outline: 'none',
-              }}
-            />
-          </IntegrationConnector>
-          </>)}
-
           {isAdmin && (
-            <>
-              <div style={{ ...P.sectionTitle, marginTop: 32 }}>Provider Usage</div>
-              <div style={{ padding: '16px 20px', borderRadius: 8, backgroundColor: 'var(--surface)', border: '1px solid var(--border)', marginBottom: 20 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 14 }}>
-                  <div>
-                    <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-                      Metadata provider usage
-                    </div>
-                    <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                      Counts increase only when BoogieBox actually caches provider-backed data or returns provider-backed data to the UI.
-                    </div>
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>
-                      Snapshot: {providerUsage ? fmtQueueTime(providerUsage.fetched_at) : 'Not loaded'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => loadProviderUsage()}
-                    disabled={providerUsageLoading}
-                    style={{ ...hybridControlStyles.iconButton, ...(providerUsageLoading ? { opacity: 0.6 } : {}) }}
-                    title={providerUsageLoading ? 'Refreshing…' : 'Refresh usage'}
-                    aria-label={providerUsageLoading ? 'Refreshing usage' : 'Refresh provider usage'}
-                  >
-                    <QueueIcon.refresh />
-                  </button>
-                </div>
+            <section style={P.integrationArea} aria-labelledby="integrations-metadata">
+              <h2 id="integrations-metadata" style={P.integrationAreaTitle}>
+                <IntegrationsIcon.image /> Metadata
+              </h2>
+              <div style={P.integrationLead}>
+                Album covers, artist photos and album details come from free sources. No account or key needed.
+              </div>
 
-                {providerUsageError && (
-                  <div style={{ fontSize: 14, color: '#ef4444', marginBottom: 12 }}>{providerUsageError}</div>
-                )}
+              {/* The main metadata switch */}
+              <div style={P.integrationSubTitle}>Free music sources</div>
+              <FreeMusicSourcesSetting />
 
-                {!providerUsageLoading && providerUsage && providerUsage.providers.length === 0 && (
-                  <div style={{ fontSize: 14, color: 'var(--text-muted)' }}>No provider usage has been recorded yet.</div>
-                )}
+              {/* Optional keys for more refined metadata */}
+              <div style={P.integrationSubTitle}>
+                <IntegrationsIcon.key /> More refined metadata <span style={P.optionalTag}>Optional</span>
+              </div>
+              <div style={P.integrationLead}>
+                Add Discogs or Spotify for more accurate labels, styles and release types, and for covers and photos the
+                free sources can't find. <strong style={{ color: 'var(--text)' }}>Both keys are free</strong> and take a
+                couple of minutes to get.
+              </div>
+              <div style={P.keyGrid}>
+              <IntegrationConnector
+                dotColor="#333"
+                name="Discogs"
+                description="Adds album covers, release types, labels, styles and artist photos the free sources miss."
+                badge="Free key"
+                getKey={{ label: 'Get a free token', href: 'https://www.discogs.com/settings/developers', steps: 'discogs.com › Settings › Developers › Generate new token' }}
+                status={connectorStatus(!!discogsToken.trim(), discogsConnected)}
+                helpOpen={discogsHelpOpen}
+                onToggleHelp={() => setDiscogsHelpOpen((v) => !v)}
+                helpContent={
+                  <>
+                    <strong style={{ color: 'var(--text)' }}>1.</strong> Sign in at{' '}
+                    <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
+                      discogs.com/settings/developers
+                    </a>{' '}
+                    <strong style={{ color: 'var(--text)' }}>2.</strong> Click <em>Generate new token</em>{' '}
+                    <strong style={{ color: 'var(--text)' }}>3.</strong> Paste it below.
+                    <div style={{ marginTop: 8 }}>
+                      Covers come from the album's folder (folder, cover or front image) or its files first. When there
+                      are none, BoogieBox asks the sources under Source order in order; Discogs is one of them once
+                      a token is saved.
+                    </div>
+                  </>
+                }
+                onTest={testDiscogsToken}
+                onSave={saveDiscogsToken}
+                busy={discogsSaving}
+                errorMessage={connectorMessage(discogsTestResult)}
+              >
+                <input
+                  type="password"
+                  placeholder="Paste your Discogs personal access token…"
+                  value={discogsToken}
+                  onChange={e => { setDiscogsToken(e.target.value); setDiscogsTestResult(null); setDiscogsConnected(null); }}
+                  style={{
+                    flex: 1, minWidth: 240,
+                    backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
+                    color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
+                    fontSize: 15, fontFamily: 'monospace', outline: 'none',
+                  }}
+                />
+              </IntegrationConnector>
+              <IntegrationConnector
+                dotColor="#1db954"
+                name="Spotify"
+                description="Adds release types and artist photos the free sources miss."
+                badge="Free key"
+                getKey={{ label: 'Get free keys', href: 'https://developer.spotify.com/dashboard', steps: 'Spotify developer dashboard › Create app › copy Client ID and Secret' }}
+                status={connectorStatus(hasSpotifyCredentials(spotifyClientId, spotifyClientSecret), spotifyConnected)}
+                helpOpen={spotifyHelpOpen}
+                onToggleHelp={() => setSpotifyHelpOpen((v) => !v)}
+                helpContent={
+                  <>
+                    Create an app at{' '}
+                    <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>
+                      developer.spotify.com/dashboard
+                    </a>{' '}and copy the Client ID and Client Secret.
+                  </>
+                }
+                onTest={testSpotifyCreds}
+                onSave={saveSpotifyCreds}
+                busy={spotifySaving}
+                errorMessage={connectorMessage(spotifyResult)}
+              >
+                <input
+                  type="text"
+                  placeholder="Spotify Client ID..."
+                  value={spotifyClientId}
+                  onChange={e => { setSpotifyClientId(e.target.value); setSpotifyResult(null); setSpotifyConnected(null); }}
+                  style={{
+                    flex: 1, minWidth: 220,
+                    backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
+                    color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
+                    fontSize: 15, fontFamily: 'monospace', outline: 'none',
+                  }}
+                />
+                <input
+                  type="password"
+                  placeholder="Spotify Client Secret..."
+                  value={spotifyClientSecret}
+                  onChange={e => { setSpotifyClientSecret(e.target.value); setSpotifyResult(null); setSpotifyConnected(null); }}
+                  style={{
+                    flex: 1, minWidth: 220,
+                    backgroundColor: 'var(--bg)', border: '1px solid var(--border)',
+                    color: 'var(--text)', borderRadius: 6, padding: '8px 12px',
+                    fontSize: 15, fontFamily: 'monospace', outline: 'none',
+                  }}
+                />
+              </IntegrationConnector>
+              </div>
 
-                {!!providerUsage?.providers.length && (
-                  <div style={{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
-                    {providerUsage.providers.map((provider: ProviderUsageProviderSummary) => (
-                      <div key={provider.provider} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '12px 14px', backgroundColor: 'color-mix(in srgb, var(--surface) 88%, var(--bg))' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
-                          <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text)' }}>{formatProviderLabel(provider.provider)}</div>
-                          <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)', fontVariantNumeric: 'tabular-nums' }}>{provider.total_count}</div>
+              {/* The order online sources are asked in (ADR-0016) */}
+              <div style={P.integrationSubTitle}>
+                <IntegrationsIcon.order /> Source order
+              </div>
+              <ProviderOrderSetting />
+
+              <div style={{ marginTop: 18, borderRadius: 8, backgroundColor: 'var(--surface)', border: '1px solid var(--border)' }}>
+                <button
+                  type="button"
+                  onClick={() => setProviderUsageOpen((open) => !open)}
+                  aria-expanded={providerUsageOpen}
+                  aria-controls="provider-usage-panel"
+                  style={P.usageToggle}
+                >
+                  <IntegrationsIcon.chart />
+                  <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)' }}>Provider usage</span>
+                  <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>How often each source was used</span>
+                  <span style={{ marginLeft: 'auto', display: 'inline-flex', transform: providerUsageOpen ? 'rotate(90deg)' : 'none', transition: 'transform 120ms ease' }}>
+                    <IntegrationsIcon.chevron />
+                  </span>
+                </button>
+                {providerUsageOpen && (
+                  <div id="provider-usage-panel" style={{ padding: '4px 16px 16px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', flexWrap: 'wrap', marginBottom: 14 }}>
+                      <div>
+                        <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                          Counts increase only when BoogieBox actually caches provider-backed data or returns provider-backed data to the UI.
                         </div>
-                        <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 8, lineHeight: 1.6 }}>
-                          {Object.entries(provider.usage_breakdown)
-                            .sort((a, b) => b[1] - a[1])
-                            .map(([usageType, count]) => `${usageType.replace(/_/g, ' ')}: ${count}`)
-                            .join(' • ')}
-                        </div>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>
-                          Last used: {provider.last_used_at ? fmtQueueTime(provider.last_used_at) : 'Never'}
+                        <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 6 }}>
+                          Snapshot: {providerUsage ? fmtQueueTime(providerUsage.fetched_at) : 'Not loaded'}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => loadProviderUsage()}
+                        disabled={providerUsageLoading}
+                        style={{ ...hybridControlStyles.iconButton, ...(providerUsageLoading ? { opacity: 0.6 } : {}) }}
+                        title={providerUsageLoading ? 'Refreshing…' : 'Refresh usage'}
+                        aria-label={providerUsageLoading ? 'Refreshing usage' : 'Refresh provider usage'}
+                      >
+                        <QueueIcon.refresh />
+                      </button>
+                    </div>
 
-                {!!providerUsage?.rows.length && (
-                  <div style={{ marginTop: 14 }}>
-                    <button
-                      type="button"
-                      onClick={() => setShowProviderUsageRows((value) => !value)}
-                      style={{
-                        ...hybridControlStyles.iconButton,
-                        ...(showProviderUsageRows ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}),
-                      }}
-                      title={showProviderUsageRows ? 'Hide usage rows' : 'Show usage rows'}
-                      aria-label={showProviderUsageRows ? 'Hide usage rows' : 'Show usage rows'}
-                    >
-                      <QueueIcon.code />
-                    </button>
-                    {showProviderUsageRows && (
-                      <div style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
-                        {providerUsage.rows.map((row, index) => (
-                          <div
-                            key={`${row.provider}:${row.entity_type}:${row.usage_type}`}
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: 'minmax(92px, 110px) minmax(120px, 1fr) minmax(120px, 1fr) 72px 160px',
-                              gap: 10,
-                              padding: '10px 12px',
-                              borderTop: index === 0 ? 'none' : '1px solid var(--border)',
-                              fontSize: 13,
-                              color: 'var(--text-muted)',
-                            }}
-                          >
-                            <div style={{ color: 'var(--text)', fontWeight: 600 }}>{formatProviderLabel(row.provider)}</div>
-                            <div>{row.entity_type}</div>
-                            <div>{row.usage_type}</div>
-                            <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{row.count}</div>
-                            <div style={{ textAlign: 'right' }}>{fmtQueueTime(row.last_used_at)}</div>
+                    {providerUsageError && (
+                      <div style={{ fontSize: 14, color: '#ef4444', marginBottom: 12 }}>{providerUsageError}</div>
+                    )}
+
+                    {!providerUsageLoading && providerUsage && providerUsage.providers.length === 0 && (
+                      <div style={{ fontSize: 14, color: 'var(--text-muted)' }}>No provider usage has been recorded yet.</div>
+                    )}
+
+                    {!!providerUsage?.providers.length && (
+                      <div style={{ display: 'grid', gap: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))' }}>
+                        {providerUsage.providers.map((provider: ProviderUsageProviderSummary) => (
+                          <div key={provider.provider} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '12px 14px', backgroundColor: 'color-mix(in srgb, var(--surface) 88%, var(--bg))' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
+                              <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--text)' }}>{formatProviderLabel(provider.provider)}</div>
+                              <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)', fontVariantNumeric: 'tabular-nums' }}>{provider.total_count}</div>
+                            </div>
+                            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 8, lineHeight: 1.6 }}>
+                              {Object.entries(provider.usage_breakdown)
+                                .sort((a, b) => b[1] - a[1])
+                                .map(([usageType, count]) => `${usageType.replace(/_/g, ' ')}: ${count}`)
+                                .join(' • ')}
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 8 }}>
+                              Last used: {provider.last_used_at ? fmtQueueTime(provider.last_used_at) : 'Never'}
+                            </div>
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {!!providerUsage?.rows.length && (
+                      <div style={{ marginTop: 14 }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowProviderUsageRows((value) => !value)}
+                          style={{
+                            ...hybridControlStyles.iconButton,
+                            ...(showProviderUsageRows ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}),
+                          }}
+                          title={showProviderUsageRows ? 'Hide usage rows' : 'Show usage rows'}
+                          aria-label={showProviderUsageRows ? 'Hide usage rows' : 'Show usage rows'}
+                        >
+                          <QueueIcon.code />
+                        </button>
+                        {showProviderUsageRows && (
+                          <div style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 8, overflow: 'hidden' }}>
+                            {providerUsage.rows.map((row, index) => (
+                              <div
+                                key={`${row.provider}:${row.entity_type}:${row.usage_type}`}
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: 'minmax(92px, 110px) minmax(120px, 1fr) minmax(120px, 1fr) 72px 160px',
+                                  gap: 10,
+                                  padding: '10px 12px',
+                                  borderTop: index === 0 ? 'none' : '1px solid var(--border)',
+                                  fontSize: 13,
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                <div style={{ color: 'var(--text)', fontWeight: 600 }}>{formatProviderLabel(row.provider)}</div>
+                                <div>{row.entity_type}</div>
+                                <div>{row.usage_type}</div>
+                                <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: 'var(--text)' }}>{row.count}</div>
+                                <div style={{ textAlign: 'right' }}>{fmtQueueTime(row.last_used_at)}</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 )}
               </div>
-            </>
+            </section>
           )}
+
+          <section style={P.integrationArea} aria-labelledby="integrations-listening">
+            <h2 id="integrations-listening" style={P.integrationAreaTitle}>
+              <IntegrationsIcon.music /> Listening history <span style={P.optionalTag}>Optional</span>
+            </h2>
+            <div style={P.integrationLead}>
+              Share what you play with your own ListenBrainz account. Each user connects their own; it doesn't change
+              your metadata.
+            </div>
+            <ListenBrainzConnector />
+          </section>
 
         </div>
       )}
@@ -3282,6 +3376,31 @@ const P: Record<string, React.CSSProperties> = {
     padding: '24px 36px 40px',
   },
   sectionTitle: hybridSettingsStyles.sectionTitle,
+  integrationArea: {
+    border: '1px solid var(--border)', borderRadius: 12, padding: '20px 22px', marginBottom: 24,
+    backgroundColor: 'color-mix(in srgb, var(--surface) 45%, transparent)',
+  },
+  integrationAreaTitle: {
+    display: 'flex', alignItems: 'center', gap: 10, margin: 0, fontSize: 20, fontWeight: 700, color: 'var(--text)',
+  },
+  integrationSubTitle: {
+    display: 'flex', alignItems: 'center', gap: 8, margin: '22px 0 6px', fontSize: 16, fontWeight: 700, color: 'var(--text)',
+  },
+  integrationLead: { margin: '4px 0 12px', fontSize: 14, lineHeight: 1.6, color: 'var(--text-muted)' },
+  optionalTag: {
+    fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', border: '1px solid var(--border)', borderRadius: 999,
+    padding: '1px 8px',
+  },
+  freeBadge: {
+    fontSize: 12, fontWeight: 600, color: 'var(--success, #4ade80)', borderRadius: 999, padding: '2px 8px', whiteSpace: 'nowrap',
+    border: '1px solid color-mix(in srgb, var(--success, #4ade80) 45%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--success, #4ade80) 10%, transparent)',
+  },
+  keyGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 12, alignItems: 'start' },
+  usageToggle: {
+    display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '12px 16px', background: 'none', border: 'none',
+    color: 'var(--text-muted)', cursor: 'pointer', textAlign: 'left', flexWrap: 'wrap',
+  },
   advancedSectionTitle: {
     ...hybridSettingsStyles.sectionTitle,
     marginTop: 28,

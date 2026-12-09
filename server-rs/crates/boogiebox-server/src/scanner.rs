@@ -197,6 +197,10 @@ fn run_one_pending_scan_blocking(
     };
 
     let result = scan_music_library(db, &claimed);
+    if result.is_ok() {
+        // New albums, artists and tracks: the metadata pass looks at them now instead of after its idle wait.
+        crate::radio_metadata::wake();
+    }
 
     if let Err(err) = result {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());

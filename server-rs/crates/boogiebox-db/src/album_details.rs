@@ -34,6 +34,23 @@ pub(crate) fn ensure_album_detail_sources_schema(conn: &Connection) -> rusqlite:
     )
 }
 
+/// Migration `2026-12-18-retry-album-release-groups`: release groups are now found for more library title
+/// forms ("Disc 1", editions, "<artist> presents", a single sharing the album's title), so albums checked
+/// without finding one are asked again on the next pass instead of after 90 days.
+pub(crate) fn retry_albums_without_release_group(conn: &Connection) -> rusqlite::Result<()> {
+    if !crate::table_exists(conn, "album_details_sync") {
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM album_details_sync
+          WHERE outcome <> 'complete'
+            AND album_id IN (SELECT id FROM albums
+                              WHERE TRIM(COALESCE(musicbrainz_release_group_id, '')) = '')",
+        [],
+    )?;
+    Ok(())
+}
+
 /// An album some detail is missing for.
 #[derive(Debug, Clone)]
 pub struct AlbumDetailsTarget {
@@ -45,6 +62,8 @@ pub struct AlbumDetailsTarget {
     pub artist: String,
     /// MusicBrainz release group, when the files or an earlier lookup gave one.
     pub release_group_id: Option<String>,
+    /// Tracks the album holds (tells an album from a single of the same title).
+    pub track_count: i64,
     /// No release type yet (or only the scan's default `album`).
     pub needs_release_type: bool,
     /// No record label.
@@ -80,7 +99,8 @@ pub fn list_albums_needing_details(
         "SELECT al.id, COALESCE(al.title, ''),
                 COALESCE(NULLIF(al.album_artist, ''), ar.name, ''),
                 al.musicbrainz_release_group_id,
-                {NEEDS_RELEASE_TYPE}, {NEEDS_LABEL}, {NEEDS_YEAR}, {NEEDS_STYLES}
+                {NEEDS_RELEASE_TYPE}, {NEEDS_LABEL}, {NEEDS_YEAR}, {NEEDS_STYLES},
+                (SELECT COUNT(*) FROM tracks tc WHERE tc.album_id = al.id)
            FROM albums al
            LEFT JOIN artists ar ON ar.id = al.artist_id
            LEFT JOIN album_details_sync sy ON sy.album_id = al.id
@@ -106,6 +126,7 @@ pub fn list_albums_needing_details(
                 needs_label: r.get(5)?,
                 needs_year: r.get(6)?,
                 needs_styles: r.get(7)?,
+                track_count: r.get(8)?,
             })
         },
     )?;
@@ -193,6 +214,27 @@ pub fn mark_album_details_checked(
         params![album_id, if complete { "complete" } else { "partial" }],
     )?;
     Ok(())
+}
+
+/// A metadata source was set up, turned on or moved: albums checked without getting everything are due on the
+/// next pass instead of after the recheck wait, and albums remembered as having no cover are asked again.
+/// Returns how many albums became due.
+pub fn retry_after_source_change(conn: &Connection) -> rusqlite::Result<usize> {
+    let due = if crate::table_exists(conn, "album_details_sync") {
+        conn.execute(
+            "DELETE FROM album_details_sync WHERE outcome <> 'complete'",
+            [],
+        )?
+    } else {
+        0
+    };
+    if crate::table_exists(conn, "lastfm_cache") {
+        conn.execute(
+            "DELETE FROM lastfm_cache WHERE cache_key LIKE 'art-miss:%'",
+            [],
+        )?;
+    }
+    Ok(due)
 }
 
 /// Keeps a MusicBrainz release group found by search on the album, like one from the files (a scan only
@@ -432,6 +474,63 @@ mod tests {
                 year: None,
             })
         );
+    }
+
+    #[test]
+    fn albums_without_a_release_group_are_asked_again_after_the_matching_change() {
+        let conn = db();
+        assert_eq!(
+            list_albums_needing_details(&conn, 90, 10).unwrap()[0].track_count,
+            1
+        );
+        conn.execute(
+            "UPDATE albums SET musicbrainz_release_group_id = 'rg' WHERE id = 'a2'",
+            [],
+        )
+        .unwrap();
+        mark_album_details_checked(&conn, &coerce_entity_id("a1"), false).unwrap();
+        mark_album_details_checked(&conn, &coerce_entity_id("a2"), false).unwrap();
+        retry_albums_without_release_group(&conn).unwrap();
+        let left: Vec<String> = conn
+            .prepare("SELECT album_id FROM album_details_sync")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, vec!["a2".to_owned()], "a1 found no release group");
+    }
+
+    #[test]
+    fn a_new_source_makes_incomplete_albums_due_and_forgets_missing_covers() {
+        let conn = db();
+        mark_album_details_checked(&conn, &coerce_entity_id("a1"), false).unwrap();
+        mark_album_details_checked(&conn, &coerce_entity_id("a2"), true).unwrap();
+        conn.execute(
+            "INSERT INTO lastfm_cache(cache_key, data, fetched_at, expires_at)
+             VALUES ('art-miss:music-art:album:a1:300', '1', datetime('now'), datetime('now', '+1 day'))",
+            [],
+        )
+        .unwrap();
+        assert_eq!(retry_after_source_change(&conn).unwrap(), 1);
+        let due = list_albums_needing_details(&conn, 90, 10).unwrap();
+        assert!(due.iter().any(|t| t.album_id == coerce_entity_id("a1")));
+        let complete: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_details_sync WHERE album_id = 'a2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(complete, 1, "a complete album stays checked");
+        let misses: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM lastfm_cache WHERE cache_key LIKE 'art-miss:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(misses, 0);
     }
 
     #[test]

@@ -956,6 +956,10 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-17-album-detail-sources",
             apply: album_details::ensure_album_detail_sources_schema,
         },
+        Migration {
+            id: "2026-12-18-retry-album-release-groups",
+            apply: album_details::retry_albums_without_release_group,
+        },
     ]
 }
 

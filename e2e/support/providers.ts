@@ -1,6 +1,7 @@
 /**
  * A local stand-in for every online provider the server talks to (MusicBrainz, ListenBrainz, Wikidata, Wikipedia,
- * TheAudioDB, Deezer, Libre.fm, a ListenBrainz-compatible "own server", and lyrics/artwork sources that answer 404).
+ * TheAudioDB, Deezer, Cover Art Archive, Libre.fm, a ListenBrainz-compatible "own server", and lyrics/artwork
+ * sources that answer 404). `/img/…` serves a small PNG for the image URLs the mock hands out.
  * The server under test gets its `BOOGIEBOX_*_API_BASE` overrides pointed here, so a run never reaches the internet
  * and provider answers are the same every time. Each provider lives under its own path prefix.
  *
@@ -33,6 +34,10 @@ export const MOCK = {
   ownServerPath: '/own',
   ownServerToken: 'e2e-token',
   ownServerUser: 'e2e-maloja',
+  /** Night Signals' earliest official release names this label: the album details pass fills it from MusicBrainz. */
+  nightSignalsLabel: 'E2E Signal Records',
+  /** TheAudioDB's photo of Aurora Static (asked by its MusicBrainz id). */
+  auroraPhotoPath: '/img/aurora-static.png',
 }
 
 /** The env the server needs to use the mock for every provider. */
@@ -45,6 +50,7 @@ export function providerEnv(): Record<string, string> {
     BOOGIEBOX_WIKIPEDIA_API_BASE: `${PROVIDER_URL}/wp`,
     BOOGIEBOX_THEAUDIODB_API_BASE: `${PROVIDER_URL}/tadb`,
     BOOGIEBOX_DEEZER_API_BASE: `${PROVIDER_URL}/dz`,
+    BOOGIEBOX_COVERART_API_BASE: `${PROVIDER_URL}/caa`,
     BOOGIEBOX_LIBREFM_API_BASE: `${PROVIDER_URL}/librefm/2.0/`,
     BOOGIEBOX_DISCOGS_API_BASE: `${PROVIDER_URL}/discogs`,
     BOOGIEBOX_SPOTIFY_API_BASE: `${PROVIDER_URL}/spotify`,
@@ -78,9 +84,15 @@ function releasesFeed(current: string): Answer {
 
 export type LoggedRequest = { method: string; url: string; body: string }
 
-type Answer = { status: number; json: unknown }
+type Answer = { status: number; json: unknown; png?: boolean }
 
 const ok = (json: unknown): Answer => ({ status: 200, json })
+const IMAGE: Answer = { status: 200, json: null, png: true }
+/** A 1×1 PNG. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
+  'base64',
+)
 const NOT_FOUND: Answer = { status: 404, json: { error: 'Not Found' } }
 const recordingId = (i: number) => `cc33cc33-3333-4333-8333-${String(i).padStart(12, '0')}`
 
@@ -105,8 +117,9 @@ function musicbrainz(path: string, query: URLSearchParams): Answer {
         }],
       })
     }
-    // The album About's search for an untagged album: by title and the artist's MusicBrainz id.
-    if (/night signals/i.test(q) && q.includes(`arid:${MOCK.auroraMbid}`)) {
+    // The album About's search for an untagged album (by title and the artist's MusicBrainz id), and the album
+    // details pass's (by title and artist name).
+    if (/night signals/i.test(q) && (q.includes(`arid:${MOCK.auroraMbid}`) || q.includes('artist:"Aurora Static"'))) {
       return ok({
         'release-groups': [{
           id: MOCK.nightSignalsReleaseGroup, title: 'Night Signals', score: 100, 'primary-type': 'Album',
@@ -120,6 +133,14 @@ function musicbrainz(path: string, query: URLSearchParams): Answer {
     return ok({ relations: [{ type: 'wikipedia', url: { resource: 'https://en.wikipedia.org/wiki/Night_Signals' } }] })
   }
   if (path === '/recording/') return ok({ recordings: [] })
+  // Labels by release group (album details pass): only Night Signals has one.
+  if (path === '/release') {
+    return ok({
+      releases: query.get('release-group') === MOCK.nightSignalsReleaseGroup
+        ? [{ date: '2023-05-01', 'label-info': [{ label: { name: MOCK.nightSignalsLabel } }] }]
+        : [],
+    })
+  }
   if (path === `/artist/${MOCK.auroraMbid}` && inc === 'url-rels') {
     return ok({ relations: [{ type: 'wikidata', url: { resource: 'https://www.wikidata.org/wiki/Q4242' } }] })
   }
@@ -150,6 +171,9 @@ function listenbrainz(method: string, path: string, body: string): Answer {
 function theaudiodb(path: string, query: URLSearchParams): Answer {
   if (path === '/search.php' && query.get('s') === 'The Velvet Owls') {
     return ok({ artists: [{ idArtist: '424242', strArtist: 'The Velvet Owls', strBiography: `${MOCK.velvetOwlsBio}\n\nThey exist only in tests.` }] })
+  }
+  if (path === '/artist-mb.php' && query.get('i') === MOCK.auroraMbid) {
+    return ok({ artists: [{ idArtist: '434343', strArtist: 'Aurora Static', strArtistThumb: `${PROVIDER_URL}${MOCK.auroraPhotoPath}` }] })
   }
   if (path === '/search.php' || path === '/artist-mb.php') return ok({ artists: null })
   if (path === '/searchalbum.php' || path === '/album-mb.php') return ok({ album: null })
@@ -219,6 +243,9 @@ function answer(method: string, url: URL, body: string, headers: http.IncomingHt
       return NOT_FOUND
     case 'tadb': return theaudiodb(path, query)
     case 'dz': return deezer(path, query)
+    // Cover Art Archive: only Neon Tides' release group has a front cover.
+    case 'caa': return path === `/release-group/${MOCK.neonTidesReleaseGroup}/front-1200` ? IMAGE : NOT_FOUND
+    case 'img': return IMAGE
     case 'librefm': return librefm(body)
     case MOCK.ownServerPath.slice(1): return ownServer(method, path, headers)
     case 'gh': return path === '/releases' ? releasesFeed(appVersion()) : NOT_FOUND
@@ -248,7 +275,12 @@ export async function startProviderMock(): Promise<http.Server> {
         return
       }
       log.push({ method, url: `${url.pathname}${url.search}`, body })
-      const { status, json } = answer(method, url, body, req.headers)
+      const { status, json, png } = answer(method, url, body, req.headers)
+      if (png) {
+        res.writeHead(status, { 'Content-Type': 'image/png' })
+        res.end(PNG)
+        return
+      }
       res.writeHead(status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(json))
     })

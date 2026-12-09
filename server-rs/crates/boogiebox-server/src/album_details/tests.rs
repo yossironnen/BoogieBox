@@ -258,19 +258,48 @@ fn a_search_needs_one_clear_match() {
           "artist-credit": [{ "name": "ABBA" }] }
     ]});
     assert_eq!(
-        pick_release_group(&two_types, "Gold", "ABBA"),
+        pick_release_group(&two_types, "Gold", "ABBA", 19).as_deref(),
+        Some(RG),
+        "types disagree: 19 tracks are the compilation"
+    );
+    assert_eq!(
+        pick_release_group(&two_types, "Gold", "ABBA", 2).as_deref(),
+        Some("20adbe5e-a2c0-4bf3-8249-2b4cbf6e6ca8"),
+        "two tracks are the single"
+    );
+    let no_wanted_type = serde_json::json!({ "release-groups": [
+        { "id": RG, "score": 100, "title": "Gold", "primary-type": "Other", "artist-credit": [{ "name": "ABBA" }] },
+        { "id": "20adbe5e-a2c0-4bf3-8249-2b4cbf6e6ca8", "score": 95, "title": "Gold", "primary-type": "Single",
+          "artist-credit": [{ "name": "ABBA" }] }
+    ]});
+    assert_eq!(
+        pick_release_group(&no_wanted_type, "Gold", "ABBA", 12),
         None,
-        "types disagree"
+        "12 tracks and neither is an album"
     );
     let other_artist = serde_json::json!({ "release-groups": [
         { "id": RG, "score": 100, "title": "Gold", "primary-type": "Album", "artist-credit": [{ "name": "Spandau Ballet" }] }
     ]});
-    assert_eq!(pick_release_group(&other_artist, "Gold", "ABBA"), None);
+    assert_eq!(pick_release_group(&other_artist, "Gold", "ABBA", 19), None);
+    let joint_and_article = serde_json::json!({ "release-groups": [
+        { "id": RG, "score": 100, "title": "Greatest Hits", "primary-type": "Album", "secondary-types": ["Compilation"],
+          "artist-credit": [{ "name": "The Smashing Pumpkins" }] }
+    ]});
+    assert_eq!(
+        pick_release_group(
+            &joint_and_article,
+            "Greatest Hits Disc 1",
+            "Smashing Pumpkins",
+            18
+        )
+        .as_deref(),
+        Some(RG)
+    );
     let ep_suffix = serde_json::json!({ "release-groups": [
         { "id": RG, "score": 98, "title": "Lifeforms", "primary-type": "EP", "artist-credit": [{ "name": "The Future Sound of London" }] }
     ]});
     assert_eq!(
-        pick_release_group(&ep_suffix, "Lifeforms Ep", "The Future Sound Of London").as_deref(),
+        pick_release_group(&ep_suffix, "Lifeforms Ep", "The Future Sound Of London", 7).as_deref(),
         Some(RG)
     );
 }

@@ -43,7 +43,8 @@ test('artist page shows album and track counts', async ({ page }) => {
 for (const album of CORE_ALBUMS) {
   test(`${album.format.toUpperCase()} album "${album.album}" shows tracks, year and duration`, async ({ page }) => {
     await openAlbum(page, album.artist, album.album)
-    await expect(main(page).getByText(new RegExp(`· ${album.year} · ${album.tracks.length} tracks`))).toBeVisible()
+    // A record label from the album details pass may sit between the year and the track count.
+    await expect(main(page).getByText(new RegExp(`· ${album.year} · (?:[^·]+ · )?${album.tracks.length} tracks`))).toBeVisible()
     for (const track of album.tracks) {
       await expect(trackRow(page, track.title)).toContainText(duration)
     }
