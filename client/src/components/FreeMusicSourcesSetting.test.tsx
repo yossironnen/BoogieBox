@@ -16,7 +16,7 @@ const { apiMock } = vi.hoisted(() => ({
 }));
 vi.mock('../api', () => ({ api: apiMock }));
 
-const LABEL = 'Use MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB';
+const LABEL = 'Use MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Deezer and Cover Art Archive';
 
 const status = (overrides: Partial<RadioMetadataStatus> = {}): RadioMetadataStatus => ({
   mode: 'full',

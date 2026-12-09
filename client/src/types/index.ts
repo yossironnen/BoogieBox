@@ -1198,6 +1198,32 @@ export interface SonicFingerprint {
 }
 
 /** Metadata Search Result is part of this module's public API. */
+/** A metadata data kind whose sources an admin can order (ADR-0016). */
+export type ProviderOrderKindKey = 'albumCovers' | 'albumDetails' | 'artistPhotos';
+
+/** One provider in a kind's order, and whether it can be asked now. */
+export interface ProviderOrderProvider {
+  id: string;
+  name: string;
+  needsKey: boolean;
+  /** `needs_key`: Discogs/Spotify not set up; `keyless_off`: the free sources switch is off. */
+  status: 'ready' | 'needs_key' | 'keyless_off';
+}
+
+export interface ProviderOrderKind {
+  key: ProviderOrderKindKey;
+  /** In the current order (custom, or the built-in one in automatic mode). */
+  providers: ProviderOrderProvider[];
+  /** The built-in order (provider ids). */
+  defaultOrder: string[];
+}
+
+/** `GET /api/integrations/provider-order`. */
+export interface ProviderOrderStatus {
+  mode: 'auto' | 'custom';
+  kinds: ProviderOrderKind[];
+}
+
 export interface MetadataSearchResult {
   provider: 'musicbrainz' | 'discogs' | 'spotify' | 'deezer';
   type: 'artist' | 'album';

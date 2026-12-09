@@ -1,6 +1,7 @@
 /**
  * Settings → Integrations → Free music sources: the main metadata switch (`radioKeylessProviders`). Off, the server
- * asks none of MusicBrainz, ListenBrainz, Wikipedia/Wikidata or TheAudioDB; answers already saved still show.
+ * asks none of MusicBrainz, ListenBrainz, Wikipedia/Wikidata, TheAudioDB, Deezer or Cover Art Archive; answers
+ * already saved still show.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -46,18 +47,19 @@ export default function FreeMusicSourcesSetting({ disabled = false }: { disabled
       <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
         <input
           type="checkbox"
-          aria-label="Use MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB"
+          aria-label="Use MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Deezer and Cover Art Archive"
           checked={enabled ?? true}
           disabled={busy}
           onChange={(e) => save(e.target.checked)}
           style={{ marginTop: 3, accentColor: 'var(--accent)' }}
         />
         <span style={{ display: 'grid', gap: 2 }}>
-          <span style={{ color: 'var(--text)', fontWeight: 600 }}>Use MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB</span>
+          <span style={{ color: 'var(--text)', fontWeight: 600 }}>Use MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Deezer and Cover Art Archive</span>
           <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            No account or key needed. Adds artist and album info, top songs, similar artists, genre and mood tags,
-            popularity, and Refresh Metadata search results. Artist, album and track names are sent to
-            musicbrainz.org, listenbrainz.org, wikipedia.org, wikidata.org and theaudiodb.com.
+            No account or key needed. Adds artist and album info, album covers and artist photos, release types,
+            labels and styles, top songs, similar artists, genre and mood tags, popularity, and Refresh Metadata
+            search results. Artist, album and track names are sent to musicbrainz.org, listenbrainz.org,
+            wikipedia.org, wikidata.org, theaudiodb.com, deezer.com and coverartarchive.org.
           </span>
         </span>
       </label>

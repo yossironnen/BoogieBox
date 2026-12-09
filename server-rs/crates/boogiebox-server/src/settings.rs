@@ -67,6 +67,8 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     "bpmBackgroundFrequencyHours",
     "bpmBackgroundLastRun",
     "bpmBackgroundNextRun",
+    // Metadata provider order (ADR-0016)
+    "metadataProviderOrder",
     // Artist Radio metadata
     "radioTrackTagSync",
     "radioKeylessProviders",
@@ -234,6 +236,9 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
         }
 
         // The release the update notice was silenced for: `x.y.z`, or empty to clear.
+        // The admin's metadata provider order: validated and completed (provider_order).
+        "metadataProviderOrder" => crate::provider_order::normalize_order_setting(value),
+
         "updateSkippedVersion" => {
             let trimmed = value.trim();
             if trimmed.is_empty() {

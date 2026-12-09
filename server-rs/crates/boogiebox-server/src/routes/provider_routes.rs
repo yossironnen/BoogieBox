@@ -26,6 +26,10 @@ pub fn provider_router(state: SharedState) -> Router {
         .route("/api/integrations/spotify/test", get(spotify_test_handler))
         .route("/api/integrations/lyrics", get(lyrics_search_handler))
         .route(
+            "/api/integrations/provider-order",
+            get(provider_order_handler),
+        )
+        .route(
             "/api/integrations/metadata-search",
             get(metadata_search_handler),
         )
@@ -51,6 +55,54 @@ struct MetadataSearchParams {
 }
 
 // -- Handlers ------------------------------------------------------------------
+
+/// The metadata provider order for Settings › Integrations (ADR-0016): the mode, and per data kind the
+/// providers in their current order (custom or built-in) with whether each can be asked now, plus the
+/// built-in order to show in automatic mode and to reset to.
+async fn provider_order_handler(
+    State(state): State<SharedState>,
+    _admin: AdminUser,
+) -> impl IntoResponse {
+    use crate::provider_order::{default_order, order, Availability, ALL_KINDS};
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required_response(),
+    };
+    let availability = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        Availability::load(&conn)
+    })
+    .await
+    .unwrap_or_default();
+    let kinds: Vec<serde_json::Value> = ALL_KINDS
+        .iter()
+        .map(|kind| {
+            let providers: Vec<serde_json::Value> = order(*kind, &availability)
+                .into_iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p.id(),
+                        "name": p.name(),
+                        "needsKey": p.needs_key(),
+                        "status": availability.status(p),
+                    })
+                })
+                .collect();
+            let default_ids: Vec<&str> = default_order(*kind).iter().map(|p| p.id()).collect();
+            serde_json::json!({ "key": kind.key(), "providers": providers, "defaultOrder": default_ids })
+        })
+        .collect();
+    let mode = if availability.custom.is_some() {
+        "custom"
+    } else {
+        "auto"
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "mode": mode, "kinds": kinds })),
+    )
+        .into_response()
+}
 
 async fn spotify_test_handler(
     State(state): State<SharedState>,
@@ -474,6 +526,52 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Set spotifyClientId"));
+    }
+
+    #[tokio::test]
+    async fn provider_order_reports_the_custom_order_and_why_a_provider_is_skipped() {
+        let (app, pool) = new_test_app_with_pool("provider-order");
+        let user = seed_user_session(&pool, "u1");
+        let (status, _) = send(
+            app.clone(),
+            Request::builder()
+                .uri("/api/integrations/provider-order")
+                .header("cookie", user)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES ('metadataProviderOrder', ?1)",
+                [r#"{"mode":"custom","albumCovers":["discogs","deezer","coverartarchive"]}"#],
+            )
+            .unwrap();
+        let admin = seed_admin_session(&pool, "a1");
+        let (status, body) = send(
+            app,
+            Request::builder()
+                .uri("/api/integrations/provider-order")
+                .header("cookie", admin)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let json = json_body(&body);
+        assert_eq!(json["mode"], "custom");
+        let covers = &json["kinds"][0];
+        assert_eq!(covers["key"], "albumCovers");
+        assert_eq!(covers["providers"][0]["id"], "discogs");
+        assert_eq!(covers["providers"][0]["status"], "needs_key");
+        assert_eq!(covers["providers"][1]["status"], "ready");
+        assert_eq!(
+            covers["defaultOrder"],
+            serde_json::json!(["coverartarchive", "deezer", "discogs"])
+        );
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     waveforms: { status: vi.fn(), runMap: vi.fn() },
     integrations: {
       spotifyTest: vi.fn(),
+      providerOrder: vi.fn(() => Promise.resolve({ mode: 'auto', kinds: [] })),
     },
     dlna: { status: vi.fn() },
     boogiemix: {
@@ -706,7 +707,7 @@ describe('SettingsPage component flows', () => {
       })
     ));
     fireEvent.click(screen.getAllByRole('button', { name: 'Setup instructions' })[0]);
-    expect(screen.getByText(/When you open an album, BoogieBox checks the album's folder/i)).toBeInTheDocument();
+    expect(screen.getByText(/Covers come from the album's folder \(folder, cover or front image\)/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Save Discogs credentials' }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ discogsToken: 'new-discogs-token' }));
 

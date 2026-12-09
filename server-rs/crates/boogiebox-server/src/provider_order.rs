@@ -1,11 +1,16 @@
 //! Which metadata providers a lookup asks, and in what order (ADR-0016). Every provider chain reads its order
-//! here; none hard-codes it. Today only the built-in order exists; the admin's custom order (Settings ›
-//! Integrations, `metadataProviderOrder`) comes in a later phase of `wip/keyless-metadata-first-plan.md`.
+//! here; none hard-codes it. The order is the built-in one unless an admin chose a custom order in Settings ›
+//! Integrations (setting `metadataProviderOrder`). Providers that can't be used (no key, or the keyless switch
+//! off) are skipped either way.
 //!
 //! Local sources (folder images, embedded art, tags) are not providers: they always come first and are not
 //! listed here.
 
 use rusqlite::Connection;
+use serde_json::{json, Value};
+
+/// The setting holding the admin's choice.
+pub const ORDER_SETTING: &str = "metadataProviderOrder";
 
 /// An online metadata source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,7 +46,33 @@ impl Provider {
     pub fn needs_key(self) -> bool {
         matches!(self, Self::Discogs | Self::Spotify)
     }
+
+    /// The provider for a stable id.
+    pub fn from_id(id: &str) -> Option<Self> {
+        ALL_PROVIDERS.iter().copied().find(|p| p.id() == id)
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MusicBrainz => "MusicBrainz",
+            Self::CoverArtArchive => "Cover Art Archive",
+            Self::Deezer => "Deezer",
+            Self::TheAudioDb => "TheAudioDB",
+            Self::Discogs => "Discogs",
+            Self::Spotify => "Spotify",
+        }
+    }
 }
+
+const ALL_PROVIDERS: &[Provider] = &[
+    Provider::MusicBrainz,
+    Provider::CoverArtArchive,
+    Provider::Deezer,
+    Provider::TheAudioDb,
+    Provider::Discogs,
+    Provider::Spotify,
+];
 
 /// A kind of data the providers are asked for; each has its own order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +83,24 @@ pub enum DataKind {
     AlbumDetails,
     /// Artist photos.
     ArtistPhotos,
+}
+
+/// Every kind, in the order Settings shows them.
+pub const ALL_KINDS: &[DataKind] = &[
+    DataKind::AlbumCovers,
+    DataKind::AlbumDetails,
+    DataKind::ArtistPhotos,
+];
+
+impl DataKind {
+    /// Key in the `metadataProviderOrder` setting and the API.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::AlbumCovers => "albumCovers",
+            Self::AlbumDetails => "albumDetails",
+            Self::ArtistPhotos => "artistPhotos",
+        }
+    }
 }
 
 /// The built-in order for `kind`. Phase 0 of the plan measured it: for covers, Cover Art Archive answers
@@ -78,6 +127,92 @@ pub fn default_order(kind: DataKind) -> &'static [Provider] {
     }
 }
 
+/// The admin's custom order for every kind (only stored lists that survived normalisation).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CustomOrder {
+    album_covers: Vec<Provider>,
+    album_details: Vec<Provider>,
+    artist_photos: Vec<Provider>,
+}
+
+impl CustomOrder {
+    fn list(&self, kind: DataKind) -> &[Provider] {
+        match kind {
+            DataKind::AlbumCovers => &self.album_covers,
+            DataKind::AlbumDetails => &self.album_details,
+            DataKind::ArtistPhotos => &self.artist_photos,
+        }
+    }
+
+    fn list_mut(&mut self, kind: DataKind) -> &mut Vec<Provider> {
+        match kind {
+            DataKind::AlbumCovers => &mut self.album_covers,
+            DataKind::AlbumDetails => &mut self.album_details,
+            DataKind::ArtistPhotos => &mut self.artist_photos,
+        }
+    }
+}
+
+/// A stored list made whole: unknown ids, duplicates and providers that can't serve `kind` dropped, and the
+/// providers it leaves out (one added by a later release, say) appended in the built-in order.
+fn complete_list(kind: DataKind, stored: &Value) -> Vec<Provider> {
+    let allowed = default_order(kind);
+    let mut list: Vec<Provider> = Vec::new();
+    for id in stored
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some(p) = Provider::from_id(id) {
+            if allowed.contains(&p) && !list.contains(&p) {
+                list.push(p);
+            }
+        }
+    }
+    for p in allowed {
+        if !list.contains(p) {
+            list.push(*p);
+        }
+    }
+    list
+}
+
+/// Reads the setting: `Some` only in custom mode.
+fn parse_custom(raw: &str) -> Option<CustomOrder> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if value["mode"].as_str() != Some("custom") {
+        return None;
+    }
+    let mut order = CustomOrder::default();
+    for kind in ALL_KINDS {
+        *order.list_mut(*kind) = complete_list(*kind, &value[kind.key()]);
+    }
+    Some(order)
+}
+
+/// Validates and normalises a `metadataProviderOrder` value before it is saved: `mode` is `auto` or
+/// `custom`; in custom mode every kind's list is completed (see [`complete_list`]).
+pub fn normalize_order_setting(raw: &str) -> Result<String, String> {
+    let value: Value =
+        serde_json::from_str(raw).map_err(|_| "metadataProviderOrder must be JSON".to_owned())?;
+    match value["mode"].as_str() {
+        Some("auto") => Ok(json!({ "mode": "auto" }).to_string()),
+        Some("custom") => {
+            let mut out = json!({ "mode": "custom" });
+            for kind in ALL_KINDS {
+                let ids: Vec<&str> = complete_list(*kind, &value[kind.key()])
+                    .iter()
+                    .map(|p| p.id())
+                    .collect();
+                out[kind.key()] = json!(ids);
+            }
+            Ok(out.to_string())
+        }
+        _ => Err("metadataProviderOrder mode must be 'auto' or 'custom'".to_owned()),
+    }
+}
+
 /// What this install can use right now.
 #[derive(Clone, Debug, Default)]
 pub struct Availability {
@@ -87,6 +222,8 @@ pub struct Availability {
     pub discogs_token: Option<String>,
     /// The Spotify app's client id and secret, when both are set.
     pub spotify: Option<(String, String)>,
+    /// The admin's custom order, when one is chosen.
+    pub custom: Option<CustomOrder>,
 }
 
 impl Availability {
@@ -101,6 +238,16 @@ impl Availability {
             keyless_on: get("radioKeylessProviders").is_none_or(|v| v != "false"),
             discogs_token: get("discogsToken"),
             spotify: get("spotifyClientId").zip(get("spotifyClientSecret")),
+            custom: get(ORDER_SETTING).as_deref().and_then(parse_custom),
+        }
+    }
+
+    /// Why `provider` is or isn't asked: `ready`, `needs_key` (Discogs, Spotify not set up) or `keyless_off`.
+    pub fn status(&self, provider: Provider) -> &'static str {
+        match (self.can_use(provider), provider.needs_key()) {
+            (true, _) => "ready",
+            (false, true) => "needs_key",
+            (false, false) => "keyless_off",
         }
     }
 
@@ -117,11 +264,19 @@ impl Availability {
     }
 }
 
+/// The order for `kind`: the admin's custom one, else the built-in one. Includes providers that can't be
+/// used right now (Settings shows them as such).
+pub fn order(kind: DataKind, availability: &Availability) -> Vec<Provider> {
+    match &availability.custom {
+        Some(custom) => custom.list(kind).to_vec(),
+        None => default_order(kind).to_vec(),
+    }
+}
+
 /// The providers to ask for `kind`, in order, leaving out the ones this install can't use.
 pub fn effective_order(kind: DataKind, availability: &Availability) -> Vec<Provider> {
-    default_order(kind)
-        .iter()
-        .copied()
+    order(kind, availability)
+        .into_iter()
         .filter(|p| availability.can_use(*p))
         .collect()
 }
@@ -201,6 +356,63 @@ mod tests {
         );
         let off = Availability::load(&conn_with(&[("radioKeylessProviders", "false")]));
         assert!(effective_order(DataKind::ArtistPhotos, &off).is_empty());
+    }
+
+    #[test]
+    fn a_custom_order_is_completed_and_still_skips_unusable_providers() {
+        let stored = r#"{"mode":"custom","albumCovers":["discogs","nope","discogs","musicbrainz","deezer"]}"#;
+        let normalized = normalize_order_setting(stored).unwrap();
+        let value: Value = serde_json::from_str(&normalized).unwrap();
+        assert_eq!(
+            value["albumCovers"],
+            json!(["discogs", "deezer", "coverartarchive"]),
+            "unknown, duplicate and wrong-kind ids dropped; the missing one appended"
+        );
+        assert_eq!(
+            value["albumDetails"],
+            json!(["musicbrainz", "discogs", "spotify"]),
+            "a missing list is the built-in order"
+        );
+
+        let keyless_only = Availability::load(&conn_with(&[(ORDER_SETTING, &normalized)]));
+        assert_eq!(
+            order(DataKind::AlbumCovers, &keyless_only),
+            [
+                Provider::Discogs,
+                Provider::Deezer,
+                Provider::CoverArtArchive
+            ]
+        );
+        assert_eq!(
+            effective_order(DataKind::AlbumCovers, &keyless_only),
+            [Provider::Deezer, Provider::CoverArtArchive],
+            "Discogs listed first but not set up"
+        );
+        assert_eq!(keyless_only.status(Provider::Discogs), "needs_key");
+
+        let keyed = Availability::load(&conn_with(&[
+            (ORDER_SETTING, &normalized),
+            ("discogsToken", "tok"),
+        ]));
+        assert_eq!(
+            effective_order(DataKind::AlbumCovers, &keyed)[0],
+            Provider::Discogs
+        );
+    }
+
+    #[test]
+    fn automatic_mode_ignores_stored_lists_and_bad_values_are_refused() {
+        assert_eq!(
+            normalize_order_setting(r#"{"mode":"auto","albumCovers":["discogs"]}"#).unwrap(),
+            r#"{"mode":"auto"}"#
+        );
+        assert!(normalize_order_setting("not json").is_err());
+        assert!(normalize_order_setting(r#"{"mode":"sometimes"}"#).is_err());
+        let auto = Availability::load(&conn_with(&[(ORDER_SETTING, r#"{"mode":"auto"}"#)]));
+        assert!(auto.custom.is_none());
+        let off = Availability::load(&conn_with(&[("radioKeylessProviders", "false")]));
+        assert_eq!(off.status(Provider::Deezer), "keyless_off");
+        assert_eq!(off.status(Provider::Spotify), "needs_key");
     }
 
     #[test]

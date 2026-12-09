@@ -88,6 +88,7 @@ describe('API public endpoint contract', () => {
       () => api.bpm.status(),
       () => api.bpm.run(),
       () => api.integrations.spotifyTest(),
+      () => api.integrations.providerOrder(),
       () => api.integrations.lyrics({ artist: 'Artist', title: 'Song' }),
       () => api.integrations.metadataSearch({ artist: 'Artist', album: 'Album' }),
       () => api.updateAlbumMetadata('album-1', { title: 'Title' }),

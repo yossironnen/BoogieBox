@@ -7,7 +7,7 @@
 import { expect, main, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
 import { MOCK, PROVIDER_URL, clearProviderRequests, providerRequests } from '../../support/providers.ts'
 
-const SWITCH = 'Use MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB'
+const SWITCH = 'Use MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Deezer and Cover Art Archive'
 
 test.beforeEach(async ({ page }) => {
   // Refresh Metadata shows Cover Art Archive images straight from the browser; keep the run offline.

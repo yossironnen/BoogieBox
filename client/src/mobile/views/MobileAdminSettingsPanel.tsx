@@ -13,6 +13,7 @@ import type {
 } from '../../types';
 import { MobileCheckRow } from '../components/MobilePlaybackTools';
 import MobileBackupSection from '../components/MobileBackupSection';
+import ProviderOrderSetting from '../../components/ProviderOrderSetting';
 import { missingKeptMessage } from '../../components/LibrarySettingsTab';
 import { BEAT_GRID_WARNING_TITLE, BeatGridWarningIcon, beatGridWarningText } from '../../components/BoogieMixSetupCard';
 
@@ -319,6 +320,11 @@ export default function MobileAdminSettingsPanel({ focus = null }: { focus?: 'pl
                   />
                 </div>
               ) : null}
+
+              <div style={styles.subsection}>
+                <div style={styles.subsectionTitle}>Metadata sources</div>
+                <ProviderOrderSetting compact />
+              </div>
 
               <MobileBackupSection />
 

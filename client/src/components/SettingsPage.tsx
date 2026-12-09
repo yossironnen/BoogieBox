@@ -28,6 +28,7 @@ import RadioMetadataSettings from './RadioMetadataSettings';
 import ArtistCreditSettings from './ArtistCreditSettings';
 import AlbumEditionsReport from './AlbumEditionsReport';
 import FreeMusicSourcesSetting from './FreeMusicSourcesSetting';
+import ProviderOrderSetting from './ProviderOrderSetting';
 import PlayOnSettings from './PlayOnSettings';
 import SubsonicSettings from './SubsonicSettings';
 import ConnectedAppsPanel from './ConnectedAppsPanel';
@@ -317,7 +318,7 @@ function IntegrationConnector({
   children: React.ReactNode;
 }) {
   return (
-    <div style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--surface)', border: '1px solid var(--border)', marginBottom: 12 }}>
+    <div id={`integration-${name.toLowerCase()}`} style={{ padding: '14px 16px', borderRadius: 8, backgroundColor: 'var(--surface)', border: '1px solid var(--border)', marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span style={{ width: 9, height: 9, borderRadius: '50%', backgroundColor: dotColor, flexShrink: 0 }} />
@@ -2986,11 +2987,15 @@ export default function SettingsPage({
           <div style={P.sectionTitle}>Free music sources</div>
           <FreeMusicSourcesSetting />
 
+          {/* Metadata sources: the order online sources are asked in (ADR-0016) */}
+          <div style={{ ...P.sectionTitle, marginTop: 24 }}>Metadata sources</div>
+          <ProviderOrderSetting />
+
           {/* Discogs */}
           <IntegrationConnector
             dotColor="#333"
             name="Discogs"
-            description="Fetches album cover art when no local folder.jpg is found. Local images are always preferred and served directly from your server."
+            description="Adds album covers, release types, labels, styles and artist photos the free sources miss. Local images always come first; set the order under Metadata sources."
             status={connectorStatus(!!discogsToken.trim(), discogsConnected)}
             helpOpen={discogsHelpOpen}
             onToggleHelp={() => setDiscogsHelpOpen((v) => !v)}
@@ -3003,10 +3008,9 @@ export default function SettingsPage({
                 <strong style={{ color: 'var(--text)' }}>2.</strong> Click <em>Generate new token</em>{' '}
                 <strong style={{ color: 'var(--text)' }}>3.</strong> Paste it below.
                 <div style={{ marginTop: 8 }}>
-                  When you open an album, BoogieBox checks the album's folder for a local image
-                  (<code>folder.jpg</code>, <code>cover.jpg</code>, <code>front.jpg</code>, etc.).
-                  If none is found and a Discogs token is configured, it searches Discogs and
-                  displays the cover from there — no data is sent to Discogs for local images.
+                  Covers come from the album's folder (folder, cover or front image) or its files first. When there
+                  are none, BoogieBox asks the sources under Metadata sources in order; Discogs is one of them once
+                  a token is saved.
                 </div>
               </>
             }
@@ -3039,7 +3043,7 @@ export default function SettingsPage({
           <IntegrationConnector
             dotColor="#1db954"
             name="Spotify"
-            description="Artist photos use Deezer first when no local image is available, Discogs as secondary fallback, and Spotify as the final fallback."
+            description="Adds release types and artist photos the free sources miss. Set the order under Metadata sources."
             status={connectorStatus(hasSpotifyCredentials(spotifyClientId, spotifyClientSecret), spotifyConnected)}
             helpOpen={spotifyHelpOpen}
             onToggleHelp={() => setSpotifyHelpOpen((v) => !v)}

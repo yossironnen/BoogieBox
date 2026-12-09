@@ -57,6 +57,7 @@ import type {
   BpmAnalysisStatus,
   BpmBatchResult,
   MetadataSearchResult,
+  ProviderOrderStatus,
   ProviderSearchWarning,
   AuthUser,
   LoginUser,
@@ -771,6 +772,8 @@ export const api = {
   },
   integrations: {
     spotifyTest: () => get<{ ok: boolean }>('/integrations/spotify/test'),
+    /** Metadata provider order and each provider's status (admin). */
+    providerOrder: () => get<ProviderOrderStatus>('/integrations/provider-order'),
     lyrics: (params: { artist: string; title: string }) =>
       get<{ lyrics: string; sourceUrl: string }>('/integrations/lyrics', params as any),
     metadataSearch: (params: { artist: string; album?: string }) =>
