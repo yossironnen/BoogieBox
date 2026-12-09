@@ -261,7 +261,8 @@ passes the same threshold as the web player.
 | `PATCH` | `/api/artists/{id}/rating` | Set an artist rating. |
 | `PATCH` | `/api/albums/{id}/rating` | Set an album rating. |
 | `PATCH` | `/api/tracks/{id}/rating` | Set a track rating. |
-| `GET` | `/api/integrations/metadata-search` | Search metadata providers. |
+| `GET` | `/api/integrations/metadata-search` | Search metadata providers. Results carry `providerId` (MusicBrainz release group, Discogs release, Spotify album). |
+| `GET` | `/api/integrations/provider-order` | Admin: metadata source order `{ mode: auto\|custom, kinds: [{ key, providers: [{ id, name, needsKey, status: ready\|needs_key\|keyless_off }], defaultOrder }] }`. Saved through `PUT /api/settings` `metadataProviderOrder`. |
 | `PUT` | `/api/albums/{id}/metadata` | Apply metadata to an album. |
 | `PUT` | `/api/artists/{id}/metadata` | Apply metadata to an artist. |
 
@@ -272,6 +273,7 @@ passes the same threshold as the web player.
 | `GET` | `/api/albums/{id}/cover` | Serve cached album cover thumbnail. |
 | `GET` | `/api/albums/{id}/art` | Serve full-size album artwork. |
 | `POST` | `/api/albums/{id}/artwork` | Upload or assign album artwork. |
+| `POST` | `/api/albums/{id}/cover/from-result` | Cache the cover of an applied Refresh Metadata result `{ provider, providerId }`; the server builds the image URL from the id. |
 | `GET` | `/api/artists/{id}/photo` | Serve artist photo. |
 | `POST` | `/api/artists/{id}/artwork` | Upload or assign artist artwork. |
 

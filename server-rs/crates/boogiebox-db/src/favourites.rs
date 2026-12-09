@@ -137,6 +137,7 @@ pub fn list_favourites(
                 latest_scanned_at: None,
                 edition_label: None,
                 original_year: None,
+                detail_sources: None,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -12,6 +12,7 @@ const { apiMock } = vi.hoisted(() => ({
   apiMock: {
     integrations: { providerOrder: vi.fn() },
     settings: { update: vi.fn() },
+    radioMetadataStatus: vi.fn(),
   },
 }));
 
@@ -44,6 +45,7 @@ describe('ProviderOrderSetting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMock.settings.update.mockResolvedValue({ ok: true });
+    apiMock.radioMetadataStatus.mockResolvedValue({ albumDetailsChecked: 0, albumDetailsTotal: 0 });
   });
 
   it('shows the recommended order read-only in automatic mode and marks sources that are not set up', async () => {
@@ -57,6 +59,14 @@ describe('ProviderOrderSetting', () => {
     expect(rows[2]).toContain('Not set up');
     expect(screen.queryByRole('button', { name: /Move .* up/ })).not.toBeInTheDocument();
     expect(screen.getByRole('radio', { name: 'Automatic' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText(/albums looked up/)).not.toBeInTheDocument();
+  });
+
+  it('shows how many albums the details pass has looked up', async () => {
+    apiMock.integrations.providerOrder.mockResolvedValue(status('auto'));
+    apiMock.radioMetadataStatus.mockResolvedValue({ albumDetailsChecked: 120, albumDetailsTotal: 415 });
+    render(<ProviderOrderSetting />);
+    expect(await screen.findByText(/Album details: 120 of 415 albums looked up/)).toHaveTextContent('(28%)');
   });
 
   it('switches to a custom order and saves a move', async () => {

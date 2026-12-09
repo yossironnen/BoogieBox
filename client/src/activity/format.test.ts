@@ -71,6 +71,8 @@ describe('activity formatting', () => {
     expect(backgroundLaneLabel({ lane: 'waveforms', waiting: 2500 })).toBe('Waveforms · running, 2,500 tracks waiting');
     expect(backgroundLaneLabel({ lane: 'loudness', waiting: 1 })).toBe('Volume levelling · measuring, 1 track waiting');
     expect(backgroundLaneLabel({ lane: 'sound_profiles', waiting: 41_200 })).toBe('Sound profiles · running, 41,200 tracks waiting');
+    expect(backgroundLaneLabel({ lane: 'album_details', waiting: 1 })).toBe('Album details · looking up, 1 album waiting');
+    expect(backgroundLaneLabel({ lane: 'album_details', waiting: 340 })).toBe('Album details · looking up, 340 albums waiting');
   });
 
   it('words recent events', () => {

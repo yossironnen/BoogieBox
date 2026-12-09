@@ -40,7 +40,11 @@ Important server modules:
 - `src/plays.rs`: shared play hub. The web player (`/played`, `/scrobble`), Play On sessions and Subsonic `scrobble` report plays here: it keeps the now-playing list for `getNowPlaying` and hands plays to the scrobble forwarder.
 - `src/scrobbling/`: forwards plays to each user's own Libre.fm, ListenBrainz and own-server (Maloja, Koito) accounts. Secrets are AES-GCM encrypted with `subsonic.key`; plays wait in `scrobble_queue` and a background worker sends them in batches with retries. `routes/scrobble_routes.rs` connects accounts (ListenBrainz or own-server token, Libre.fm sign-in with a one-time callback state).
 - `routes/favourites_routes.rs` (hearts over `subsonic_stars`) and `routes/radio_routes.rs` (stations and the stream relay the web player uses).
-- `src/providers.rs`: Discogs, Deezer, Spotify, LRCLIB, and lyrics.ovh clients.
+- `src/providers.rs`: Discogs, Deezer, Spotify, Cover Art Archive, LRCLIB, and lyrics.ovh clients.
+- `src/provider_order.rs`: which online sources each lookup asks, in what order (ADR-0016): a built-in order per data kind (album covers, album details, artist photos), or the admin's custom order (`metadataProviderOrder`); sources without a key, or keyless ones while the free sources switch is off, are skipped.
+- `src/album_art_sources.rs`: one album cover chain for the cover route, the grid's background fill and the post-scan lane: `folder`/`cover`/`front` image, embedded cover, the folder's only image, then the providers in order.
+- `src/album_details.rs`: album release type, label, styles (and year when tags have none) from the providers in order, first step of each radio metadata scheduler pass; a release group found by search queues a Cover Art Archive cover lookup.
+- `src/artist_photo_sources.rs`: artist photos from the providers in order (TheAudioDB by MusicBrainz id) for the photo route, the post-scan lane and the photo picker.
 - `src/image_thumb.rs`: JPEG thumbnail generation.
 - `src/home_cache.rs`: bounded, change-counter-invalidated Home query cache.
 - `src/scanner.rs`: music library scanning. An unreachable folder keeps its tracks, and a scan that would remove more than 200 tracks and more than 25% of a library keeps them too (the library reports `missing_kept`); "Remove missing tracks" deletes them on request.

@@ -526,6 +526,9 @@ pub struct RadioMetadataStatus {
     /// Albums looked up on Discogs for credits, of those the library settings ask for.
     pub credit_albums_checked: i64,
     pub credit_albums_total: i64,
+    /// Albums whose details (release type, label, styles) were looked up, of those that can be.
+    pub album_details_checked: i64,
+    pub album_details_total: i64,
 }
 
 pub fn radio_metadata_status(conn: &rusqlite::Connection) -> rusqlite::Result<RadioMetadataStatus> {
@@ -535,6 +538,8 @@ pub fn radio_metadata_status(conn: &rusqlite::Connection) -> rusqlite::Result<Ra
         boogiebox_db::credits::provider::credit_lookup_progress(conn)?;
     let (credit_albums_checked, credit_albums_total) =
         boogiebox_db::credits::discogs::discogs_credit_progress(conn)?;
+    let (album_details_checked, album_details_total) =
+        boogiebox_db::album_details::album_details_progress(conn)?;
     let artists_total: i64 = conn.query_row(
         "SELECT COUNT(*) FROM artists ar WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = ar.id)",
         [],
@@ -557,6 +562,8 @@ pub fn radio_metadata_status(conn: &rusqlite::Connection) -> rusqlite::Result<Ra
         credit_recordings_total,
         credit_albums_checked,
         credit_albums_total,
+        album_details_checked,
+        album_details_total,
     })
 }
 

@@ -46,6 +46,15 @@ const labelStyle: React.CSSProperties = {
   marginBottom: 6,
 };
 
+const SOURCE_NAMES: Record<string, string> = { musicbrainz: 'MusicBrainz', discogs: 'Discogs', spotify: 'Spotify' };
+
+/** "From MusicBrainz" under a field a metadata provider filled (decision D5: the edit view only). */
+function SourceNote({ source }: { source: string | null | undefined }) {
+  const name = source ? SOURCE_NAMES[source] : undefined;
+  if (!name) return null;
+  return <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>From {name}</div>;
+}
+
 function LockIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -65,7 +74,18 @@ export default function MetadataEditModal({ mode, entityId, initialData, onClose
   const [albumArtist, setAlbumArtist] = useState(album?.album_artist ?? '');
   const [year, setYear]               = useState(String(album?.year ?? ''));
   const [genre, setGenre]             = useState(album?.genre ?? '');
-  const [releaseType, setReleaseType] = useState<'album' | 'single' | 'compilation'>(album?.releaseType ?? 'album');
+  const [releaseType, setReleaseType] = useState<'album' | 'single' | 'ep' | 'compilation'>(album?.releaseType ?? 'album');
+  // The album page may hold the list version of the album, which has no sources: fetch the detail then.
+  const [sources, setSources] = useState(album?.detailSources);
+  useEffect(() => {
+    if (!isAlbum || album?.detailSources) return;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => api.album(entityId))
+      .then((detail) => { if (!cancelled && detail?.detailSources) setSources(detail.detailSources); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isAlbum, album?.detailSources, entityId]);
   const [label, setLabel]             = useState(album?.label ?? '');
   const [name, setName]               = useState(artist?.name ?? '');
   const [description, setDescription] = useState(initialData.description ?? '');
@@ -247,6 +267,7 @@ export default function MetadataEditModal({ mode, entityId, initialData, onClose
               <div>
                 <label style={labelStyle}>Year</label>
                 <input style={inputStyle} value={year} onChange={e => setYear(e.target.value)} type="number" min="1900" max="2099" />
+                <SourceNote source={sources?.year} />
               </div>
               <div>
                 <label style={labelStyle}>Genre</label>
@@ -268,16 +289,19 @@ export default function MetadataEditModal({ mode, entityId, initialData, onClose
                 <select
                   style={inputStyle}
                   value={releaseType}
-                  onChange={e => setReleaseType((e.target.value as 'album' | 'single' | 'compilation') ?? 'album')}
+                  onChange={e => setReleaseType((e.target.value as 'album' | 'single' | 'ep' | 'compilation') ?? 'album')}
                 >
                   <option value="album">Album</option>
-                  <option value="single">Single / EP</option>
+                  <option value="single">Single</option>
+                  <option value="ep">EP</option>
                   <option value="compilation">Compilation</option>
                 </select>
+                <SourceNote source={sources?.releaseType} />
               </div>
               <div>
                 <label style={labelStyle}>Record Label</label>
                 <input style={inputStyle} value={label} onChange={e => setLabel(e.target.value)} placeholder="e.g. Columbia" />
+                <SourceNote source={sources?.label} />
               </div>
             </div>
           </>)}

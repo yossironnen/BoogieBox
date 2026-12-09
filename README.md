@@ -6,7 +6,7 @@ Enjoy lightning-fast browsing, powerful search, playlists and smart playlists, l
 
 Its standout feature, BoogieMix, is an experimental AI-powered DJ system that turns ordinary playlists into seamless mixes by analyzing tracks and planning smooth transitions between songs.
 
-Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSubsonic app support, Last.fm and ListenBrainz scrobbling, internet radio, optional DLNA/UPnP streaming, and rich metadata and artwork enrichment.
+Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSubsonic app support, ListenBrainz, Libre.fm and self-hosted scrobbling, internet radio, optional DLNA/UPnP streaming, and rich metadata and artwork enrichment.
 
 ---
 
@@ -134,7 +134,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 
 - Smart playlists pick tracks by rules you set (genre, rating, plays, date added and more) and stay up to date on their own; start one from a genre or an idea on the home screen
 - Genre Galaxy visualizes relationships between your favorite genres and artists
-- Artist insights powered by Last.fm
+- Artist bios, top songs and similar artists from MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB
 - Personalized home screen featuring listening trends, statistics, and recommendations
 
 ### 📱 Mobile Friendly
@@ -145,7 +145,8 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 
 ### 🖼️ Artwork, Metadata & Library Enrichment
 
-- Automatic artwork and metadata enhancement from multiple online sources
+- Automatic artwork and metadata enhancement from multiple online sources: album covers, artist photos and album details (release type, label, styles) from free sources (MusicBrainz, Cover Art Archive, Deezer, TheAudioDB), with Discogs and Spotify as optional extras
+- Choose the order sources are asked in for each kind of data, or let BoogieBox pick it
 - Manual artwork management when you want complete control
 - Background analysis for BPM, waveforms, and other music insights
 - Extensive caching for fast browsing and responsive playback
@@ -153,8 +154,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 ### 🔗 Connect Your Music Ecosystem
 
 - Subsonic/OpenSubsonic apps on your phone or desktop (see [Subsonic Apps](#-subsonic-apps))
-- Scrobbling to each user's own Last.fm and ListenBrainz accounts, from the web player, Play On speakers and Subsonic apps
-- Last.fm artist information
+- Scrobbling to each user's own ListenBrainz, Libre.fm or self-hosted (Maloja, Koito) account, from the web player, Play On speakers and Subsonic apps
 - Internet radio stations, played in the browser and listed in Subsonic apps
 - Lyrics integration
 - DLNA/UPnP streaming for compatible devices
@@ -192,9 +192,8 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 | DLNA/UPnP Streaming | ✅ |
 | Play On (UPnP/DLNA speakers) | ✅ |
 | Subsonic/OpenSubsonic Apps | ✅ |
-| Last.fm & ListenBrainz Scrobbling | ✅ |
+| ListenBrainz, Libre.fm & Self-hosted Scrobbling | ✅ |
 | Internet Radio | ✅ |
-| Last.fm Integration | ✅ |
 | Artwork Enrichment | ✅ |
 | Sonic Fingerprint (stem analysis) | ✅ |
 | Local Music Libraries | ✅ |

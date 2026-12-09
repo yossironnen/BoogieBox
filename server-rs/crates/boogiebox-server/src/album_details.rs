@@ -36,6 +36,28 @@ const THROTTLES_BEFORE_BACKOFF: usize = 3;
 /// Most styles kept per album.
 const MAX_STYLES: usize = 8;
 
+static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True while a batch is being looked up (the Activity page shows the pass then).
+pub fn is_running() -> bool {
+    RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct RunningFlag;
+
+impl RunningFlag {
+    fn raise() -> Self {
+        RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for RunningFlag {
+    fn drop(&mut self) {
+        RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn throttle_pause() -> std::time::Duration {
     std::time::Duration::from_millis(if cfg!(test) { 0 } else { 5000 })
 }
@@ -452,6 +474,7 @@ pub async fn run_batch(
     if order.is_empty() || targets.is_empty() {
         return (0, None);
     }
+    let _running = RunningFlag::raise();
     let (mut done, mut errors) = (0, 0);
     'albums: for target in targets {
         if cancel.is_cancelled() {

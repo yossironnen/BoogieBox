@@ -9,6 +9,7 @@ const { apiMock } = vi.hoisted(() => ({
     uploadArtistArtwork: vi.fn(),
     updateAlbumMetadata: vi.fn(),
     updateArtistMetadata: vi.fn(),
+    album: vi.fn(),
   },
 }));
 
@@ -40,6 +41,7 @@ describe('MetadataEditModal', () => {
     apiMock.uploadArtistArtwork.mockResolvedValue({});
     apiMock.updateAlbumMetadata.mockResolvedValue({});
     apiMock.updateArtistMetadata.mockResolvedValue({});
+    apiMock.album.mockResolvedValue({});
   });
 
   it('edits album fields, uploads artwork, and saves normalized metadata', async () => {
@@ -158,6 +160,38 @@ describe('MetadataEditModal', () => {
       description: 'Artist notes',
     });
     expect(onSaved).toHaveBeenCalled();
+  });
+
+  it('says which provider filled a field and keeps an EP an EP', () => {
+    render(
+      <MetadataEditModal
+        mode="album"
+        entityId="album-1"
+        initialData={{
+          ...album,
+          releaseType: 'ep',
+          label: 'Virgin',
+          detailSources: { releaseType: 'musicbrainz', label: 'discogs', year: 'legacy' },
+        }}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByDisplayValue('EP')).toBeInTheDocument();
+    expect(screen.getByText('From MusicBrainz')).toBeInTheDocument();
+    expect(screen.getByText('From Discogs')).toBeInTheDocument();
+    expect(screen.queryByText(/From legacy/i)).not.toBeInTheDocument();
+    expect(apiMock.album).not.toHaveBeenCalled();
+  });
+
+  it('fetches the sources when it was given the list version of the album', async () => {
+    apiMock.album.mockResolvedValue({ detailSources: { releaseType: 'musicbrainz', label: null, year: null } });
+    render(
+      <MetadataEditModal mode="album" entityId="album-1" initialData={album} onClose={vi.fn()} onSaved={vi.fn()} />,
+    );
+    expect(await screen.findByText('From MusicBrainz')).toBeInTheDocument();
+    expect(apiMock.album).toHaveBeenCalledWith('album-1');
   });
 
   it('closes from the header, footer, and backdrop without treating inner clicks as backdrop clicks', () => {

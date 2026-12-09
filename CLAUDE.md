@@ -91,7 +91,10 @@ shutdown_event.rs — lets the Windows tray launcher stop the server
 bin/boogiebox.rs — Windows tray launcher (`boogiebox.exe`)  
 activity.rs — admin Activity page: live transfer tracking (byte-counted responses), download sessions, web player heartbeats, persisted 7-day history, snapshot builder  
 scrobbling/ — Libre.fm, ListenBrainz and own-server (Maloja, Koito) scrobble forwarder (encrypted per-user accounts, queued delivery with retries, Libre.fm sign-in)  
-providers.rs — Discogs, Deezer, Spotify, LRCLIB, lyrics.ovh  
+providers.rs — Discogs, Deezer, Spotify, Cover Art Archive, LRCLIB, lyrics.ovh  
+provider_order.rs — metadata source order per data kind (built-in or the admin's custom order; ADR-0016)  
+album_art_sources.rs / artist_photo_sources.rs — album cover and artist photo chains (local first, then providers in order)  
+album_details.rs — album release type, label, styles, year from providers in order (radio metadata scheduler)  
 artwork_cache.rs — SHA-1 cache-key shards, UUID v7 markers, folder.jpg discovery  
 image_thumb.rs — JPEG thumbnail generation (pure Rust `image` crate)  
 deep_analysis.rs — Python/Demucs/Torch capability detection and job orchestration  

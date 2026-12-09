@@ -72,11 +72,15 @@ export default function ProviderOrderSetting({ compact = false }: { compact?: bo
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState<{ kind: ProviderOrderKindKey; index: number } | null>(null);
+  const [albumProgress, setAlbumProgress] = useState<{ checked: number; total: number } | null>(null);
 
   const refresh = useCallback(() => {
     api.integrations.providerOrder()
       .then((next) => { setStatus(next); setError(null); })
       .catch(() => setError('Sources unavailable.'));
+    api.radioMetadataStatus()
+      .then((s) => setAlbumProgress(s.albumDetailsTotal ? { checked: s.albumDetailsChecked ?? 0, total: s.albumDetailsTotal } : null))
+      .catch(() => setAlbumProgress(null));
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
@@ -165,6 +169,14 @@ export default function ProviderOrderSetting({ compact = false }: { compact?: bo
           );
         })}
       </div>
+
+      {albumProgress ? (
+        <div style={{ ...styles.muted, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ color: 'var(--accent)', opacity: 0.85, display: 'inline-flex' }}><Icon.albumDetails /></span>
+          Album details: {albumProgress.checked.toLocaleString()} of {albumProgress.total.toLocaleString()} albums looked up
+          ({Math.floor((100 * albumProgress.checked) / albumProgress.total)}%).
+        </div>
+      ) : null}
 
       {custom ? (
         <div>

@@ -800,7 +800,7 @@ pub struct ServerJobs {
     pub post_scan_queued: Vec<(String, i64)>,
     pub deep_analysis_queued: i64,
     pub deep_analysis_running: i64,
-    /// Library passes running right now (`loudness`, `bpm`, `waveforms`, `sound_profiles`).
+    /// Library passes running right now (`loudness`, `bpm`, `waveforms`, `album_details`, `sound_profiles`).
     pub background: Vec<BackgroundLaneRow>,
 }
 
@@ -845,6 +845,14 @@ fn background_lanes(conn: &rusqlite::Connection) -> Vec<BackgroundLaneRow> {
             boogiebox_db::playback::get_waveform_map_status(conn)
                 .ok()
                 .map(|s| s.missing_tracks),
+        );
+    }
+    if crate::album_details::is_running() {
+        push(
+            "album_details",
+            boogiebox_db::album_details::album_details_progress(conn)
+                .ok()
+                .map(|(checked, total)| (total - checked).max(0)),
         );
     }
     if crate::sound_profiles::is_running() {

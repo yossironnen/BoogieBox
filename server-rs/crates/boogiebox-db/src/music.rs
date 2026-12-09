@@ -1848,6 +1848,19 @@ pub struct AlbumRow {
     /// The edition group's original year; on the grid, artist page and album detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_year: Option<i64>,
+    /// Which provider filled the release type, label and year (album detail only; ADR-0016).
+    #[serde(rename = "detailSources", skip_serializing_if = "Option::is_none")]
+    pub detail_sources: Option<AlbumDetailSources>,
+}
+
+/// The provider each album detail came from: `musicbrainz`, `discogs`, `spotify`; `legacy` for a value from
+/// before sources were kept; `None` when the files or a person set it.
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumDetailSources {
+    pub release_type: Option<String>,
+    pub label: Option<String>,
+    pub year: Option<String>,
 }
 
 /// Extra `GROUP BY` term for queries that fold album rows by title and album artist: rows split into editions
@@ -2006,6 +2019,7 @@ pub fn list_albums(conn: &Connection, p: ListAlbumsParams<'_>) -> rusqlite::Resu
                 latest_scanned_at: None,
                 edition_label: row.get(13)?,
                 original_year: row.get(14)?,
+                detail_sources: None,
             })
         })?
         .collect()
@@ -2129,6 +2143,7 @@ pub fn list_albums_latest(
                 edition_label: None,
                 original_year: None,
                 label: row.get(12)?,
+                detail_sources: None,
             })
         })?
         .collect()
@@ -2193,10 +2208,28 @@ pub fn get_album(
                 latest_scanned_at: None,
                 edition_label: row.get(13)?,
                 original_year: row.get(14)?,
+                detail_sources: None,
             })
         },
     )
     .optional()
+    .and_then(|album| match album {
+        Some(mut album) if column_exists_local(conn, "albums", "release_type_source")? => {
+            album.detail_sources = Some(conn.query_row(
+                "SELECT release_type_source, label_source, year_source FROM albums WHERE id = ?1",
+                rusqlite::params![album_id],
+                |r| {
+                    Ok(AlbumDetailSources {
+                        release_type: r.get(0)?,
+                        label: r.get(1)?,
+                        year: r.get(2)?,
+                    })
+                },
+            )?);
+            Ok(Some(album))
+        }
+        other => Ok(other),
+    })
 }
 
 /// Documents the List Artist Albums public API surface.
@@ -2263,6 +2296,7 @@ pub fn list_artist_albums(
                 latest_scanned_at: None,
                 edition_label: row.get(13)?,
                 original_year: row.get(14)?,
+                detail_sources: None,
             })
         })?
         .collect()
@@ -2337,6 +2371,7 @@ pub fn list_artist_appears_on(
                 latest_scanned_at: None,
                 edition_label: None,
                 original_year: None,
+                detail_sources: None,
             })
         })?
         .collect()
@@ -3025,6 +3060,7 @@ pub fn get_home_top_rated(
                 latest_scanned_at: None,
                 edition_label: None,
                 original_year: None,
+                detail_sources: None,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

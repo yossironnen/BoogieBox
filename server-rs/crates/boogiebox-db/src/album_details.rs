@@ -289,6 +289,24 @@ pub fn queue_album_cover_refresh(
     Ok(queued)
 }
 
+/// Albums looked up so far, of those that can be (not locked, with a title and tracks): for Settings and the
+/// Activity page.
+pub fn album_details_progress(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
+    if !crate::table_exists(conn, "album_details_sync") {
+        return Ok((0, 0));
+    }
+    conn.query_row(
+        "SELECT COUNT(sy.album_id), COUNT(*)
+           FROM albums al
+           LEFT JOIN album_details_sync sy ON sy.album_id = al.id
+          WHERE COALESCE(al.metadata_locked, 0) = 0
+            AND TRIM(COALESCE(al.title, '')) <> ''
+            AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 /// Release type, its source, label, its source, year, its source.
 pub type AlbumDetailsRow = (
     Option<String>,
@@ -392,6 +410,39 @@ mod tests {
             due.iter().all(|t| t.album_id != coerce_entity_id("a1")),
             "nothing missing any more"
         );
+    }
+
+    #[test]
+    fn the_album_detail_says_where_each_filled_value_came_from() {
+        let conn = db();
+        let answer = AlbumDetailsAnswer {
+            release_type: Some("album".into()),
+            label: Some("Reprise".into()),
+            ..Default::default()
+        };
+        apply_album_details(&conn, &coerce_entity_id("a1"), "musicbrainz", &answer).unwrap();
+        let album = crate::music::get_album(&conn, "u", &coerce_entity_id("a1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            album.detail_sources,
+            Some(crate::music::AlbumDetailSources {
+                release_type: Some("musicbrainz".into()),
+                label: Some("musicbrainz".into()),
+                year: None,
+            })
+        );
+    }
+
+    #[test]
+    fn progress_counts_checked_albums_of_those_that_can_be() {
+        let conn = db();
+        assert_eq!(album_details_progress(&conn).unwrap(), (0, 2));
+        mark_album_details_checked(&conn, &coerce_entity_id("a1"), false).unwrap();
+        assert_eq!(album_details_progress(&conn).unwrap(), (1, 2));
+        conn.execute("UPDATE albums SET metadata_locked = 1 WHERE id = 'a2'", [])
+            .unwrap();
+        assert_eq!(album_details_progress(&conn).unwrap(), (1, 1));
     }
 
     #[test]

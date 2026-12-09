@@ -289,6 +289,9 @@ export interface RadioMetadataStatus {
   /** Albums looked up on Discogs for credits. */
   creditAlbumsChecked?: number;
   creditAlbumsTotal?: number;
+  /** Albums whose details (release type, label, styles) were looked up, of those that can be. */
+  albumDetailsChecked?: number;
+  albumDetailsTotal?: number;
 }
 
 /** Artist is part of this module's public API. */
@@ -357,7 +360,7 @@ export interface Album {
   album_artist: string | null;
   year: number | null;
   genre: string | null;
-  releaseType?: 'album' | 'single' | 'compilation';
+  releaseType?: 'album' | 'single' | 'ep' | 'compilation';
   track_count: number;
   total_duration?: number | null;
   metadata_locked?: number;
@@ -370,6 +373,9 @@ export interface Album {
   original_year?: number | null;
   /** Set by `groupAlbumVersions`: how many versions this card stands for (2 or more). */
   version_count?: number;
+  /** Album detail only: the provider that filled each field (`musicbrainz`, `discogs`, `spotify`), `legacy`
+   *  for a value from before sources were kept, null when the files or a person set it. */
+  detailSources?: { releaseType: string | null; label: string | null; year: string | null };
 }
 
 /** One album of an edition group that holds more than one album (`/api/album-versions`). */

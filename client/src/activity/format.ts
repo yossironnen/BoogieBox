@@ -115,17 +115,19 @@ export function postScanLabel(jobs: ServerJobs): string | null {
   return `Queued after scan: ${[...new Set(names)].join(', ')}`;
 }
 
-const BACKGROUND_LANE: Record<string, { name: string; state: string }> = {
+const BACKGROUND_LANE: Record<string, { name: string; state: string; unit?: [string, string] }> = {
   loudness: { name: 'Volume levelling', state: 'measuring' },
   bpm: { name: 'BPM analysis', state: 'running' },
   waveforms: { name: 'Waveforms', state: 'running' },
+  album_details: { name: 'Album details', state: 'looking up', unit: ['album', 'albums'] },
   sound_profiles: { name: 'Sound profiles', state: 'running' },
 };
 
 /** `Volume levelling · measuring, 1,234 tracks waiting`. */
 export function backgroundLaneLabel(row: BackgroundLaneRow): string {
   const lane = BACKGROUND_LANE[row.lane] ?? { name: row.lane, state: 'running' };
-  const waiting = `${row.waiting.toLocaleString()} ${row.waiting === 1 ? 'track' : 'tracks'} waiting`;
+  const [one, many] = lane.unit ?? ['track', 'tracks'];
+  const waiting = `${row.waiting.toLocaleString()} ${row.waiting === 1 ? one : many} waiting`;
   return `${lane.name} · ${lane.state}, ${waiting}`;
 }
 
