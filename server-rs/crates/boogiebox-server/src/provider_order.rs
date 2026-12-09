@@ -16,6 +16,8 @@ pub enum Provider {
     CoverArtArchive,
     /// Deezer public API (keyless).
     Deezer,
+    /// TheAudioDB with its free key (keyless; artist photos by MusicBrainz id).
+    TheAudioDb,
     /// Discogs (needs the admin's personal access token).
     Discogs,
     /// Spotify (needs the admin's app client id and secret).
@@ -29,6 +31,7 @@ impl Provider {
             Self::MusicBrainz => "musicbrainz",
             Self::CoverArtArchive => "coverartarchive",
             Self::Deezer => "deezer",
+            Self::TheAudioDb => "theaudiodb",
             Self::Discogs => "discogs",
             Self::Spotify => "spotify",
         }
@@ -47,6 +50,8 @@ pub enum DataKind {
     AlbumCovers,
     /// Album release type, record label, year (when tags have none) and styles.
     AlbumDetails,
+    /// Artist photos.
+    ArtistPhotos,
 }
 
 /// The built-in order for `kind`. Phase 0 of the plan measured it: for covers, Cover Art Archive answers
@@ -54,6 +59,8 @@ pub enum DataKind {
 /// part of the rest. For album details, MusicBrainz agrees with Discogs/Spotify on 89 % of the albums they
 /// typed and classifies far more (61 of 103 albums they had left as plain "album" on the dev library), so it
 /// leads even when keys are set; Deezer is left out (its types and labels disagree, see the plan's phase 0).
+/// Artist photos keep the order they always had (Deezer, Discogs, Spotify), with TheAudioDB added after Deezer
+/// for artists with a MusicBrainz id.
 pub fn default_order(kind: DataKind) -> &'static [Provider] {
     match kind {
         DataKind::AlbumCovers => &[
@@ -62,6 +69,12 @@ pub fn default_order(kind: DataKind) -> &'static [Provider] {
             Provider::Discogs,
         ],
         DataKind::AlbumDetails => &[Provider::MusicBrainz, Provider::Discogs, Provider::Spotify],
+        DataKind::ArtistPhotos => &[
+            Provider::Deezer,
+            Provider::TheAudioDb,
+            Provider::Discogs,
+            Provider::Spotify,
+        ],
     }
 }
 
@@ -96,7 +109,10 @@ impl Availability {
         match provider {
             Provider::Discogs => self.discogs_token.is_some(),
             Provider::Spotify => self.spotify.is_some(),
-            Provider::MusicBrainz | Provider::CoverArtArchive | Provider::Deezer => self.keyless_on,
+            Provider::MusicBrainz
+            | Provider::CoverArtArchive
+            | Provider::Deezer
+            | Provider::TheAudioDb => self.keyless_on,
         }
     }
 }
@@ -165,6 +181,26 @@ mod tests {
             !half.can_use(Provider::Spotify),
             "both id and secret are needed"
         );
+    }
+
+    #[test]
+    fn artist_photos_add_theaudiodb_after_deezer() {
+        let keyed = Availability::load(&conn_with(&[
+            ("discogsToken", "tok"),
+            ("spotifyClientId", "id"),
+            ("spotifyClientSecret", "secret"),
+        ]));
+        assert_eq!(
+            effective_order(DataKind::ArtistPhotos, &keyed),
+            [
+                Provider::Deezer,
+                Provider::TheAudioDb,
+                Provider::Discogs,
+                Provider::Spotify
+            ]
+        );
+        let off = Availability::load(&conn_with(&[("radioKeylessProviders", "false")]));
+        assert!(effective_order(DataKind::ArtistPhotos, &off).is_empty());
     }
 
     #[test]

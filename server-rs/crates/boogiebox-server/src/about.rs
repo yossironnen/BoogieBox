@@ -396,6 +396,21 @@ async fn theaudiodb_json(
     Ok(response.json().await.unwrap_or(Value::Null))
 }
 
+/// An artist's photo on TheAudioDB, by MusicBrainz id only (a name search can land on a namesake).
+pub(crate) async fn theaudiodb_artist_thumb(
+    client: &Client,
+    mbid: &str,
+) -> Result<Option<String>, ProviderFetchError> {
+    if !is_valid_mbid(mbid) {
+        return Ok(None);
+    }
+    let data = theaudiodb_json(client, &format!("artist-mb.php?i={mbid}")).await?;
+    Ok(data["artists"]
+        .as_array()
+        .and_then(|artists| artists.first())
+        .and_then(|artist| optional_nonempty_json_string(&artist["strArtistThumb"])))
+}
+
 /// TheAudioDB's English text: `<field>EN` where an entry still has it, else `<field>` (where the API now puts the
 /// English text; `<field>FR`, `<field>ES`… hold the other languages).
 fn english_text(entry: &Value, field: &str) -> Option<String> {

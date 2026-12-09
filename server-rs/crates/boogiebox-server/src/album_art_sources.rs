@@ -152,7 +152,7 @@ pub async fn cache_album_cover(
                     .collect()
             }
             // Not cover sources (`default_order(AlbumCovers)` never lists them).
-            Provider::MusicBrainz | Provider::Spotify => Vec::new(),
+            Provider::MusicBrainz | Provider::Spotify | Provider::TheAudioDb => Vec::new(),
             Provider::Discogs => {
                 outcome.asked_online = true;
                 let token = availability.discogs_token.as_deref().unwrap_or_default();

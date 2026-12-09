@@ -8,7 +8,7 @@ use crate::{
     image_thumb::generate_thumbnail,
     providers::{
         download_image, fetch_lrclib_lyrics, fetch_lyricsovh, get_spotify_access_token,
-        search_deezer_artist_match, search_discogs_artist_match, search_spotify_artist_match,
+        search_deezer_artist_match, search_discogs_artist_match,
         search_spotify_artist_match_with_token, ArtistProviderMatch,
     },
     tag_taxonomy::normalize_tag,
@@ -367,8 +367,6 @@ async fn run_cache_artist_images(
         artist_ids
     };
 
-    let discogs_token = get_setting_value(&state.db, "discogsToken").await;
-
     for artist_id in &artist_ids {
         let cache_key = build_artist_art_cache_key(artist_id);
         let art_root = art_original_root(&db_folder, "artist");
@@ -408,57 +406,25 @@ async fn run_cache_artist_images(
             continue;
         }
 
-        // Try providers in priority order. Persist each validated identity
-        // from the same response that supplied the selected image.
-        let mut image_url = None;
-        if let Some(matched) = search_deezer_artist_match(&state.http_client, &artist.name).await {
-            persist_artist_provider_match(
-                &state.db,
-                artist_id,
-                ArtistIdentityProvider::Deezer,
-                &matched,
-            )
-            .await;
-            image_url = matched.image_url;
+        // The online providers in order (artist_photo_sources). Every validated artist match on the way is
+        // kept, also from a provider that had no photo.
+        let found = crate::artist_photo_sources::find_artist_photo(
+            &state.db,
+            &state.http_client,
+            artist_id,
+            &artist.name,
+        )
+        .await;
+        for (provider, matched) in &found.identities {
+            persist_artist_provider_match(&state.db, artist_id, *provider, matched).await;
+        }
+        // Conservative against provider rate limits during a full-library sweep — see
+        // provider_sweep_delay(). Only once a provider was actually asked.
+        if found.asked_online {
+            tokio::time::sleep(provider_sweep_delay()).await;
         }
 
-        if image_url.is_none() {
-            if let Some(token) = &discogs_token {
-                if let Some(matched) =
-                    search_discogs_artist_match(&state.http_client, token, &artist.name).await
-                {
-                    persist_artist_provider_match(
-                        &state.db,
-                        artist_id,
-                        ArtistIdentityProvider::Discogs,
-                        &matched,
-                    )
-                    .await;
-                    image_url = matched.image_url;
-                }
-            }
-        }
-
-        if image_url.is_none() {
-            if let Some(matched) = try_spotify_artist_match(state, &artist.name).await {
-                persist_artist_provider_match(
-                    &state.db,
-                    artist_id,
-                    ArtistIdentityProvider::Spotify,
-                    &matched,
-                )
-                .await;
-                image_url = matched.image_url;
-            }
-        }
-
-        // Conservative against provider rate limits during a full-library
-        // sweep — see provider_sweep_delay(). Only applied once at least one
-        // provider call was actually attempted this iteration (cache-hit/
-        // locked/missing-artist `continue`s above never reach here).
-        tokio::time::sleep(provider_sweep_delay()).await;
-
-        let Some(url) = image_url else { continue };
+        let Some(url) = found.url else { continue };
 
         if let Some((bytes, content_type)) = download_image(&state.http_client, &url).await {
             let ext = ext_from_content_type(&content_type);
@@ -484,15 +450,6 @@ async fn run_cache_artist_images(
         }
     }
     Ok(())
-}
-
-async fn try_spotify_artist_match(
-    state: &PostScanState,
-    artist_name: &str,
-) -> Option<ArtistProviderMatch> {
-    let client_id = get_setting_value(&state.db, "spotifyClientId").await?;
-    let client_secret = get_setting_value(&state.db, "spotifyClientSecret").await?;
-    search_spotify_artist_match(&state.http_client, &client_id, &client_secret, artist_name).await
 }
 
 // -- cache_album_images --------------------------------------------------------

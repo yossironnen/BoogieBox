@@ -32,6 +32,7 @@ pub mod about;
 pub mod activity;
 pub mod album_art_sources;
 pub mod album_details;
+pub mod artist_photo_sources;
 pub mod artist_radio;
 pub mod artwork_cache;
 pub mod auth;

@@ -22,10 +22,7 @@ use crate::{
     },
     auth::{AdminUser, AuthenticatedUser},
     image_thumb::generate_thumbnail,
-    providers::{
-        album_cover_urls_for_result, download_image, search_deezer_artist_image,
-        search_discogs_artist_image, search_spotify_artist_image, CoverKeys,
-    },
+    providers::{album_cover_urls_for_result, download_image, CoverKeys},
     DbPool, ErrorResponse, OkResponse, SharedState,
 };
 
@@ -557,62 +554,14 @@ pub(crate) async fn artist_photo_handler(
             .await;
     }
 
-    // Fetch from providers: Deezer -> Discogs -> Spotify
-    let settings = {
-        let db2 = match get_db(&state) {
-            Some(d) => d,
-            None => return internal_error(),
-        };
-        tokio::task::spawn_blocking(move || {
-            let conn = db2.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                boogiebox_db::artwork::get_setting(&conn, "discogsToken"),
-                boogiebox_db::artwork::get_setting(&conn, "spotifyClientId"),
-                boogiebox_db::artwork::get_setting(&conn, "spotifyClientSecret"),
-            )
-        })
-        .await
-        .ok()
+    // The online providers in order (artist_photo_sources).
+    let Some(db) = get_db(&state) else {
+        return internal_error();
     };
-
-    let (discogs_token, spotify_id, spotify_secret) = match settings {
-        Some(t) => t,
-        None => return internal_error(),
-    };
-
-    let mut image_url: Option<String> = None;
-    let mut provider_used: Option<&str> = None;
-
-    // 1. Deezer
-    if image_url.is_none() {
-        if let Some(url) = search_deezer_artist_image(&http_client, &artist.name).await {
-            image_url = Some(url);
-            provider_used = Some("deezer");
-        }
-    }
-
-    // 2. Discogs
-    if image_url.is_none() {
-        if let Some(token) = &discogs_token {
-            if let Some(url) = search_discogs_artist_image(&http_client, token, &artist.name).await
-            {
-                image_url = Some(url);
-                provider_used = Some("discogs");
-            }
-        }
-    }
-
-    // 3. Spotify
-    if image_url.is_none() {
-        if let (Some(cid), Some(csecret)) = (&spotify_id, &spotify_secret) {
-            if let Some(url) =
-                search_spotify_artist_image(&http_client, cid, csecret, &artist.name).await
-            {
-                image_url = Some(url);
-                provider_used = Some("spotify");
-            }
-        }
-    }
+    let found =
+        crate::artist_photo_sources::find_artist_photo(&db, &http_client, &id, &artist.name).await;
+    let provider_used = found.provider.map(|p| p.id());
+    let image_url = found.url;
 
     let Some(url) = image_url else {
         return (
@@ -736,9 +685,8 @@ struct PhotoCandidatesResponse {
     candidates: Vec<PhotoCandidate>,
 }
 
-/// Searches Deezer, Discogs, and Spotify concurrently for an artist photo and
-/// returns every match found, instead of `artist_photo_handler`'s first-hit-wins
-/// behavior — lets the caller offer a picker across all configured providers.
+/// Asks every usable photo provider at once and returns each photo found, in the provider order, instead of
+/// `artist_photo_handler`'s first-hit-wins behaviour — lets the caller offer a picker across all of them.
 async fn artist_photo_candidates_handler(
     State(state): State<SharedState>,
     user: AuthenticatedUser,
@@ -774,54 +722,15 @@ async fn artist_photo_candidates_handler(
         _ => return internal_error(),
     };
 
-    let settings = {
-        let db2 = match get_db(&state) {
-            Some(d) => d,
-            None => return internal_error(),
-        };
-        tokio::task::spawn_blocking(move || {
-            let conn = db2.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                boogiebox_db::artwork::get_setting(&conn, "discogsToken"),
-                boogiebox_db::artwork::get_setting(&conn, "spotifyClientId"),
-                boogiebox_db::artwork::get_setting(&conn, "spotifyClientSecret"),
-            )
-        })
-        .await
-        .ok()
+    let Some(db) = get_db(&state) else {
+        return internal_error();
     };
-
-    let (discogs_token, spotify_id, spotify_secret) = match settings {
-        Some(t) => t,
-        None => return internal_error(),
-    };
-
-    let deezer_fut = search_deezer_artist_image(&http_client, &artist.name);
-    let discogs_fut = async {
-        match &discogs_token {
-            Some(token) => search_discogs_artist_image(&http_client, token, &artist.name).await,
-            None => None,
-        }
-    };
-    let spotify_fut = async {
-        match (&spotify_id, &spotify_secret) {
-            (Some(cid), Some(csecret)) => {
-                search_spotify_artist_image(&http_client, cid, csecret, &artist.name).await
-            }
-            _ => None,
-        }
-    };
-
-    let (deezer, discogs, spotify) = tokio::join!(deezer_fut, discogs_fut, spotify_fut);
-
-    let candidates = [
-        ("deezer", deezer),
-        ("discogs", discogs),
-        ("spotify", spotify),
-    ]
-    .into_iter()
-    .filter_map(|(provider, url)| url.map(|url| PhotoCandidate { provider, url }))
-    .collect();
+    let candidates =
+        crate::artist_photo_sources::artist_photo_candidates(&db, &http_client, &id, &artist.name)
+            .await
+            .into_iter()
+            .map(|(provider, url)| PhotoCandidate { provider, url })
+            .collect();
 
     (StatusCode::OK, Json(PhotoCandidatesResponse { candidates })).into_response()
 }

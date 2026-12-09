@@ -425,7 +425,9 @@ async fn ask(
             None => Ok(AlbumDetailsAnswer::default()),
         },
         // Not album-details sources (`default_order(AlbumDetails)` never lists them).
-        Provider::CoverArtArchive | Provider::Deezer => Ok(AlbumDetailsAnswer::default()),
+        Provider::CoverArtArchive | Provider::Deezer | Provider::TheAudioDb => {
+            Ok(AlbumDetailsAnswer::default())
+        }
     }
 }
 
