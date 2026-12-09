@@ -164,7 +164,7 @@ where
 }
 
 /// One bounded pass: a batch of MusicBrainz artist work, then (when the mode is
-/// `full`) ListenBrainz popularity and MusicBrainz track tags.
+/// `full`) ListenBrainz popularity and MusicBrainz track tags, then credits. Album details go first.
 pub async fn run_one_pass(db: &DbPool, http: &Client, cancel: &CancellationToken) -> Outcome {
     if cancel.is_cancelled() {
         return Outcome::Idle;
@@ -175,6 +175,31 @@ pub async fn run_one_pass(db: &DbPool, http: &Client, cancel: &CancellationToken
     let Some(settings) = blocking(db, read_settings).await else {
         return Outcome::Idle;
     };
+    // Album details first (release type, label, year, styles): MusicBrainz, then Discogs/Spotify when set
+    // up, in the order `provider_order` gives; each provider checks its own key or the keyless switch. Albums
+    // are few and each is checked once, so a long artist or track backlog can't hold them back: while a full
+    // batch of albums was done (more are likely waiting), a later step's backoff only ends this pass instead
+    // of pausing the scheduler for ten minutes. Those steps still run every pass, paced by the MusicBrainz queue.
+    let (albums_done, stop) = crate::album_details::run_batch(db, http, cancel).await;
+    if let Some(outcome) = stop {
+        return outcome;
+    }
+    let albums_waiting = albums_done >= crate::album_details::ALBUM_BATCH;
+    match run_other_steps(db, http, cancel, &settings).await {
+        Outcome::Backoff if albums_waiting => Outcome::Progress,
+        Outcome::Idle if albums_done > 0 => Outcome::Progress,
+        other => other,
+    }
+}
+
+/// The steps after album details: MusicBrainz artist work, ListenBrainz popularity and MusicBrainz track tags
+/// (mode `full`), then credits.
+async fn run_other_steps(
+    db: &DbPool,
+    http: &Client,
+    cancel: &CancellationToken,
+    settings: &MetadataSettings,
+) -> Outcome {
     let mut progressed = false;
 
     if settings.keyless {

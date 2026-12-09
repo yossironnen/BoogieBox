@@ -238,7 +238,7 @@ fn title_without_brackets(title: &str) -> String {
 
 /// A title as release groups are compared: `normalize_title`, without a trailing "EP" ("Rainmaker Ep" is
 /// MusicBrainz's "Rainmaker").
-fn album_title_key(title: &str) -> String {
+pub(crate) fn album_title_key(title: &str) -> String {
     let trimmed = title.trim_end();
     let lower = trimmed.to_lowercase();
     let without_ep = [" ep", " e.p.", " e.p"]

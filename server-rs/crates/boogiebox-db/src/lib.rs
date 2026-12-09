@@ -1,6 +1,7 @@
 //! SQLite initialization, migration, and shared database helpers for BoogieBox.
 
 pub mod activity;
+pub mod album_details;
 pub mod artwork;
 pub mod backup;
 pub mod credits;
@@ -950,6 +951,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-16-retry-missing-album-art",
             apply: clear_album_art_misses,
+        },
+        Migration {
+            id: "2026-12-17-album-detail-sources",
+            apply: album_details::ensure_album_detail_sources_schema,
         },
     ]
 }

@@ -232,6 +232,7 @@ const MUSIC_POST_SCAN_JOB_TYPES: &[&str] = &[
     "cache_artist_images",
     "enrich_artist_external_ids",
     "warm_track_lyrics",
+    // No longer queued (album details run in the metadata scheduler); kept so jobs from older builds finish.
     "sync_discogs_album_metadata",
 ];
 
@@ -1198,7 +1199,6 @@ pub fn enqueue_default_music_post_scan_jobs(
         "cache_artist_images",
         "enrich_artist_external_ids",
         "warm_track_lyrics",
-        "sync_discogs_album_metadata",
     ] {
         ids.push(enqueue_post_scan_job_for_id(
             conn, library_id, job_type, None,
@@ -2751,7 +2751,11 @@ mod tests {
     fn post_scan_job_lifecycle_enqueue_claim_touch_and_complete() {
         let f = fixture("post-scan-lifecycle");
         let job_ids = enqueue_default_music_post_scan_jobs(&f.conn, &f.library_id).unwrap();
-        assert_eq!(job_ids.len(), 6);
+        assert_eq!(
+            job_ids.len(),
+            5,
+            "album details run in the metadata scheduler, not here"
+        );
 
         let claimed = claim_next_post_scan_job(&f.conn, PostScanLane::Music)
             .unwrap()

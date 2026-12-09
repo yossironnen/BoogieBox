@@ -10,27 +10,33 @@ use rusqlite::Connection;
 /// An online metadata source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Provider {
+    /// MusicBrainz (keyless; through the shared request queue).
+    MusicBrainz,
     /// Cover Art Archive (keyless, by MusicBrainz release or release-group id).
     CoverArtArchive,
     /// Deezer public API (keyless).
     Deezer,
     /// Discogs (needs the admin's personal access token).
     Discogs,
+    /// Spotify (needs the admin's app client id and secret).
+    Spotify,
 }
 
 impl Provider {
     /// Stable id, as stored in settings and provider usage stats.
     pub fn id(self) -> &'static str {
         match self {
+            Self::MusicBrainz => "musicbrainz",
             Self::CoverArtArchive => "coverartarchive",
             Self::Deezer => "deezer",
             Self::Discogs => "discogs",
+            Self::Spotify => "spotify",
         }
     }
 
     /// True when the provider only works once the admin has set up a key.
     pub fn needs_key(self) -> bool {
-        matches!(self, Self::Discogs)
+        matches!(self, Self::Discogs | Self::Spotify)
     }
 }
 
@@ -39,11 +45,15 @@ impl Provider {
 pub enum DataKind {
     /// Album front covers.
     AlbumCovers,
+    /// Album release type, record label, year (when tags have none) and styles.
+    AlbumDetails,
 }
 
 /// The built-in order for `kind`. Phase 0 of the plan measured it: for covers, Cover Art Archive answers
 /// most often and is curated; Deezer fills a further 12 % of coverless albums; Discogs, when set up, catches
-/// part of the rest.
+/// part of the rest. For album details, MusicBrainz agrees with Discogs/Spotify on 89 % of the albums they
+/// typed and classifies far more (61 of 103 albums they had left as plain "album" on the dev library), so it
+/// leads even when keys are set; Deezer is left out (its types and labels disagree, see the plan's phase 0).
 pub fn default_order(kind: DataKind) -> &'static [Provider] {
     match kind {
         DataKind::AlbumCovers => &[
@@ -51,6 +61,7 @@ pub fn default_order(kind: DataKind) -> &'static [Provider] {
             Provider::Deezer,
             Provider::Discogs,
         ],
+        DataKind::AlbumDetails => &[Provider::MusicBrainz, Provider::Discogs, Provider::Spotify],
     }
 }
 
@@ -61,6 +72,8 @@ pub struct Availability {
     pub keyless_on: bool,
     /// The Discogs token, when one is set.
     pub discogs_token: Option<String>,
+    /// The Spotify app's client id and secret, when both are set.
+    pub spotify: Option<(String, String)>,
 }
 
 impl Availability {
@@ -74,6 +87,7 @@ impl Availability {
         Self {
             keyless_on: get("radioKeylessProviders").is_none_or(|v| v != "false"),
             discogs_token: get("discogsToken"),
+            spotify: get("spotifyClientId").zip(get("spotifyClientSecret")),
         }
     }
 
@@ -81,7 +95,8 @@ impl Availability {
     pub fn can_use(&self, provider: Provider) -> bool {
         match provider {
             Provider::Discogs => self.discogs_token.is_some(),
-            Provider::CoverArtArchive | Provider::Deezer => self.keyless_on,
+            Provider::Spotify => self.spotify.is_some(),
+            Provider::MusicBrainz | Provider::CoverArtArchive | Provider::Deezer => self.keyless_on,
         }
     }
 }
@@ -126,6 +141,29 @@ mod tests {
                 Provider::Deezer,
                 Provider::Discogs
             ]
+        );
+    }
+
+    #[test]
+    fn album_details_ask_musicbrainz_first_and_keyed_providers_only_when_set_up() {
+        let none = Availability::load(&conn_with(&[]));
+        assert_eq!(
+            effective_order(DataKind::AlbumDetails, &none),
+            [Provider::MusicBrainz]
+        );
+        let keyed = Availability::load(&conn_with(&[
+            ("discogsToken", "tok"),
+            ("spotifyClientId", "id"),
+            ("spotifyClientSecret", "secret"),
+        ]));
+        assert_eq!(
+            effective_order(DataKind::AlbumDetails, &keyed),
+            [Provider::MusicBrainz, Provider::Discogs, Provider::Spotify]
+        );
+        let half = Availability::load(&conn_with(&[("spotifyClientId", "id")]));
+        assert!(
+            !half.can_use(Provider::Spotify),
+            "both id and secret are needed"
         );
     }
 

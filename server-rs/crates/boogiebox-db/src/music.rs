@@ -3133,7 +3133,7 @@ pub fn normalize_artist_release_types(
            AND (
              release_type IS NULL
              OR TRIM(release_type) = ''
-             OR LOWER(TRIM(release_type)) NOT IN ('album', 'single', 'compilation')
+             OR LOWER(TRIM(release_type)) NOT IN ('album', 'single', 'ep', 'compilation')
            )",
         rusqlite::params![artist_id],
     )

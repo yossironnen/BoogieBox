@@ -616,13 +616,8 @@ pub struct MetadataSearchResult {
     pub extra: Option<Value>,
 }
 
-/// Combines every configured provider's results without stopping early —
-/// used by `post_scan::run_sync_discogs_album_metadata`'s cross-provider
-/// agreement check (label/release-type/year are only applied when every
-/// matched provider agrees), which needs to see all of them, not just
-/// whichever answered first. Behaviorally
-/// identical to the pre-failover `search_metadata`, since that job's
-/// agreement logic wasn't part of this change.
+/// Combines the results of every provider it is given keys for, without stopping early. The album-details
+/// pass (`album_details`) calls it with one provider's keys at a time, in the order `provider_order` gives.
 pub async fn search_metadata_combined(
     client: &Client,
     discogs_token: Option<&str>,
@@ -1012,7 +1007,7 @@ async fn search_musicbrainz_metadata(
     Ok(results)
 }
 
-async fn search_discogs_metadata(
+pub(crate) async fn search_discogs_metadata(
     client: &Client,
     token: &str,
     artist: &str,
@@ -1103,7 +1098,7 @@ async fn search_discogs_metadata(
     Ok(results)
 }
 
-async fn search_spotify_metadata(
+pub(crate) async fn search_spotify_metadata(
     client: &Client,
     client_id: &str,
     client_secret: &str,
@@ -1930,6 +1925,44 @@ pub async fn fetch_musicbrainz_artist_tags(
     mbid: &str,
 ) -> Result<Vec<(String, u64)>, ProviderFetchError> {
     fetch_musicbrainz_entity_tags(client, "artist", mbid).await
+}
+
+/// A MusicBrainz web-service GET from a background pass (`path_and_query` after `/ws/2/`, `fmt=json` added),
+/// through the shared queue. `Ok(None)` for 404; a 429/503 is [`ProviderFetchError::RateLimited`].
+pub(crate) async fn musicbrainz_background_json(
+    client: &Client,
+    path_and_query: &str,
+    what: &str,
+) -> Result<Option<Value>, ProviderFetchError> {
+    let separator = if path_and_query.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    let url = format!(
+        "{}/{path_and_query}{separator}fmt=json",
+        musicbrainz_api_base()
+    );
+    let t0 = log_request("musicbrainz", what, path_and_query);
+    let response = crate::musicbrainz_gate::send(
+        client
+            .get(&url)
+            .header("User-Agent", MUSICBRAINZ_USER_AGENT)
+            .timeout(PROVIDER_TIMEOUT),
+        crate::musicbrainz_gate::Priority::Background,
+    )
+    .await
+    .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
+    log_response("musicbrainz", what, t0, response.status());
+    if response.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    check_metabrainz_status(&response)?;
+    response
+        .json()
+        .await
+        .map(Some)
+        .map_err(|error| ProviderFetchError::Failed(error.to_string()))
 }
 
 async fn fetch_musicbrainz_entity_tags(

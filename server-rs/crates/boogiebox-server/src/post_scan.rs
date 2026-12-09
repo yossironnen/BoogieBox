@@ -8,18 +8,15 @@ use crate::{
     image_thumb::generate_thumbnail,
     providers::{
         download_image, fetch_lrclib_lyrics, fetch_lyricsovh, get_spotify_access_token,
-        search_deezer_artist_match, search_discogs_artist_match, search_metadata_combined,
-        search_spotify_artist_match, search_spotify_artist_match_with_token, ArtistProviderMatch,
-        MetadataSearchResult,
+        search_deezer_artist_match, search_discogs_artist_match, search_spotify_artist_match,
+        search_spotify_artist_match_with_token, ArtistProviderMatch,
     },
     tag_taxonomy::normalize_tag,
     DbPool,
 };
 use boogiebox_db::{
     artwork::{
-        get_album_for_art, get_album_label, get_album_release_type, get_album_year,
-        get_artist_for_art, get_lastfm_cached, get_setting, get_track_for_lyrics,
-        save_lastfm_cache, set_album_label, set_album_release_type, set_album_year,
+        get_album_for_art, get_artist_for_art, get_setting, get_track_for_lyrics,
         upsert_cached_lyrics,
     },
     jobs::{ClaimedPostScanJob, JobError, PostScanLane},
@@ -28,8 +25,6 @@ use boogiebox_db::{
         persist_artist_identity_if_missing, ArtistExternalIdentity, ArtistIdentityProvider,
         EntityId,
     },
-    playlists::normalize_release_type,
-    radio::replace_album_styles,
 };
 use reqwest::Client;
 use rusqlite::OptionalExtension;
@@ -49,9 +44,7 @@ const ALBUM_THUMB_SIZES: &[u32] = &[300, 800];
 /// library. A rate-limited miss isn't a dead end (these lanes only stamp
 /// their "last checked" timestamp on an actual persisted match, so a miss
 /// stays eligible for the next scan/sweep) but it's still wasted requests
-/// and a needless wall of "not found" results. `run_sync_discogs_album_metadata`
-/// uses its own slower `discogs_album_metadata_sync_delay` instead, since it
-/// can call up to two providers per album. Overridable (mirrors the
+/// and a needless wall of "not found" results. Overridable (mirrors the
 /// `BOOGIEBOX_*_API_BASE` pattern) so tests don't eat real wall-clock time —
 /// see `fixture()`, which sets it to 0.
 fn provider_sweep_delay() -> Duration {
@@ -202,9 +195,9 @@ async fn process_post_scan_job(
         "warm_track_lyrics" => {
             run_warm_track_lyrics(state, &job.library_id, job.payload.as_deref()).await
         }
-        "sync_discogs_album_metadata" => {
-            run_sync_discogs_album_metadata(state, &job.library_id, job.payload.as_deref()).await
-        }
+        // Album details moved to the metadata scheduler (`album_details`, ADR-0016); jobs queued by older builds
+        // finish here without work.
+        "sync_discogs_album_metadata" => Ok(()),
         other => Err(JobError::UnsupportedPostScanJob(other.to_owned())),
     }
 }
@@ -820,20 +813,12 @@ async fn run_warm_track_lyrics(
     Ok(())
 }
 
-// -- sync_discogs_album_metadata (release type + record label) ------------------
-
-/// Between-album delay for this lane. Deliberately slower than other post-scan
-/// lanes since it can call both Discogs and Spotify per album and needs to stay
-/// conservative against provider rate limits during a full-library backfill.
-/// Overridable — see `provider_sweep_delay()`.
-fn discogs_album_metadata_sync_delay() -> Duration {
-    delay_from_env_or("BOOGIEBOX_DISCOGS_ALBUM_SYNC_DELAY_MS", 1500)
-}
+// -- album detail parsing (used by `album_details`) ------------------------------
 
 /// Discogs' search results list the label credit inline (no release-detail
 /// fetch needed) but mix in pressing/distribution/mastering credits after the
 /// releasing label itself, so this takes the first entry as a heuristic.
-fn extract_discogs_label(extra: &serde_json::Value) -> Option<String> {
+pub(crate) fn extract_discogs_label(extra: &serde_json::Value) -> Option<String> {
     extra["label"].as_array()?.iter().find_map(|l| {
         let name = l.as_str()?.trim();
         if name.is_empty() || name.eq_ignore_ascii_case("not on label") {
@@ -848,7 +833,7 @@ fn extract_discogs_label(extra: &serde_json::Value) -> Option<String> {
 /// ("1995") while Spotify sends a full release date ("1995-06-12"), so take the
 /// leading four digits of either. Values outside the era of recorded music are
 /// provider junk rather than real metadata.
-fn parse_provider_year(value: &str) -> Option<i64> {
+pub(crate) fn parse_provider_year(value: &str) -> Option<i64> {
     let digits: String = value
         .trim()
         .chars()
@@ -886,217 +871,9 @@ fn regex_strip_parens(s: &str) -> String {
     out
 }
 
-async fn run_sync_discogs_album_metadata(
-    state: &PostScanState,
-    library_id: &EntityId,
-    payload: Option<&str>,
-) -> Result<(), JobError> {
-    let discogs_token = get_setting_value(&state.db, "discogsToken").await;
-    let spotify_client_id = get_setting_value(&state.db, "spotifyClientId").await;
-    let spotify_client_secret = get_setting_value(&state.db, "spotifyClientSecret").await;
-    if discogs_token.is_none() && (spotify_client_id.is_none() || spotify_client_secret.is_none()) {
-        return Ok(());
-    }
-
-    let album_ids = parse_entity_ids_from_payload(payload, "albumIds");
-    let album_ids = if album_ids.is_empty() {
-        get_library_entity_ids(
-            &state.db,
-            "SELECT DISTINCT album_id FROM tracks WHERE library_id=?1 AND album_id IS NOT NULL",
-            library_id.clone(),
-        )
-        .await
-    } else {
-        album_ids
-    };
-
-    for album_id in &album_ids {
-        let album = {
-            let db = state.db.clone();
-            let id = album_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                get_album_for_art(&conn, &id)
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        let Some(album) = album else { continue };
-        if album.title.is_empty() || album.artist.is_empty() || album.metadata_locked {
-            continue;
-        }
-
-        let (needs_release_type, needs_label, needs_year, needs_styles) = {
-            let db = state.db.clone();
-            let id = album_id.clone();
-            let has_discogs = discogs_token.is_some();
-            tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                (
-                    get_album_release_type(&conn, &id).is_none(),
-                    get_album_label(&conn, &id).is_none(),
-                    get_album_year(&conn, &id).is_none(),
-                    has_discogs && album_needs_styles(&conn, &id),
-                )
-            })
-            .await
-            .unwrap_or((false, false, false, false))
-        };
-        if !needs_release_type && !needs_label && !needs_year && !needs_styles {
-            continue;
-        }
-
-        let results = search_metadata_combined(
-            &state.http_client,
-            discogs_token.as_deref(),
-            spotify_client_id.as_deref(),
-            spotify_client_secret.as_deref(),
-            &album.artist,
-            Some(&album.title),
-        )
-        .await;
-
-        let target_artist = normalize_match_text(&album.artist);
-        let target_title = normalize_match_text(&album.title);
-        let matched: Vec<&MetadataSearchResult> = results
-            .iter()
-            .filter(|r| {
-                let artist_ok = r
-                    .artist
-                    .as_deref()
-                    .map(|a| normalize_match_text(a) == target_artist)
-                    .unwrap_or(false);
-                let title_ok = r
-                    .title
-                    .as_deref()
-                    .map(|t| normalize_match_text(t) == target_title)
-                    .unwrap_or(false);
-                artist_ok && title_ok
-            })
-            .collect();
-
-        // Only act when every confidently-matched result agrees; otherwise
-        // leave the album for manual resolution rather than guess.
-        if needs_release_type {
-            let release_types: Vec<&str> = matched
-                .iter()
-                .filter_map(|r| r.release_type.as_deref())
-                .filter_map(|rt| normalize_release_type(Some(rt)))
-                .collect();
-            let resolved = match release_types.split_first() {
-                Some((first, rest)) if rest.iter().all(|v| v == first) => Some(*first),
-                _ => None,
-            };
-            if let Some(release_type) = resolved {
-                let db = state.db.clone();
-                let id = album_id.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                    set_album_release_type(&conn, &id, release_type);
-                })
-                .await;
-            }
-        }
-
-        if needs_label {
-            let labels: Vec<String> = matched
-                .iter()
-                .filter(|r| r.provider == "discogs")
-                .filter_map(|r| r.extra.as_ref())
-                .filter_map(extract_discogs_label)
-                .collect();
-            // Unlike release type, different pressings of the same album legitimately carry
-            // different labels, so take the top (most relevant per Discogs' own ranking) match
-            // rather than requiring every candidate to agree.
-            if let Some(label) = labels.into_iter().next() {
-                let db = state.db.clone();
-                let id = album_id.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                    set_album_label(&conn, &id, &label);
-                })
-                .await;
-            }
-        }
-
-        // Only reached for albums whose own tracks carry no usable year tag, since
-        // the tag-derived value always wins. Reissues and remasters give the same
-        // album several provider years, so take the earliest to match the original
-        // release year that tag-derived years resolve to.
-        if needs_year {
-            let resolved = matched
-                .iter()
-                .filter_map(|r| r.year.as_deref())
-                .filter_map(parse_provider_year)
-                .min();
-            if let Some(year) = resolved {
-                let db = state.db.clone();
-                let id = album_id.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                    set_album_year(&conn, &id, year);
-                })
-                .await;
-            }
-        }
-
-        // Free-ride on the search response we already have: Discogs releases carry
-        // genre/style arrays. The "already checked" marker is only stamped when a
-        // provider actually answered (non-empty results) — a failed or throttled
-        // search must stay retryable, never be remembered as "no styles".
-        if needs_styles && !results.is_empty() {
-            let styles = matched
-                .iter()
-                .filter(|r| r.provider == "discogs")
-                .filter_map(|r| r.extra.as_ref())
-                .map(extract_discogs_styles)
-                .find(|styles| !styles.is_empty())
-                .unwrap_or_default();
-            let db = state.db.clone();
-            let id = album_id.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                if !styles.is_empty() {
-                    let _ = replace_album_styles(&conn, &coerce_entity_id(&id), "discogs", &styles);
-                }
-                save_lastfm_cache(
-                    &conn,
-                    &album_styles_marker_key(&id),
-                    "1",
-                    ALBUM_STYLES_RECHECK_DAYS,
-                );
-            })
-            .await;
-        }
-
-        tokio::time::sleep(discogs_album_metadata_sync_delay()).await;
-    }
-    Ok(())
-}
-
-/// How long a "checked for Discogs styles" marker suppresses a re-search.
-const ALBUM_STYLES_RECHECK_DAYS: i64 = 180;
-
-fn album_styles_marker_key(album_id: &str) -> String {
-    format!("album-styles-checked:{album_id}")
-}
-
-/// True when the album has no stored styles and no fresh "already checked" marker.
-fn album_needs_styles(conn: &rusqlite::Connection, album_id: &str) -> bool {
-    let has_styles: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM album_styles WHERE album_id = ?1)",
-            [album_id],
-            |row| row.get(0),
-        )
-        .unwrap_or(true);
-    !has_styles && get_lastfm_cached(conn, &album_styles_marker_key(album_id)).is_none()
-}
-
 /// A Discogs release's `genre` and `style` arrays as normalized `(tag, kind)`
 /// pairs (kind = `genre` | `style`), deduplicated and capped.
-fn extract_discogs_styles(extra: &serde_json::Value) -> Vec<(String, String)> {
+pub(crate) fn extract_discogs_styles(extra: &serde_json::Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (field, kind) in [("style", "style"), ("genre", "genre")] {
         let Some(values) = extra[field].as_array() else {
@@ -1208,33 +985,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_sweep_delay_and_discogs_delay_default_and_override_independently() {
-        use super::{discogs_album_metadata_sync_delay, provider_sweep_delay};
+    async fn provider_sweep_delay_defaults_and_overrides() {
+        use super::provider_sweep_delay;
         let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
             .lock()
             .await;
         std::env::remove_var("BOOGIEBOX_PROVIDER_SWEEP_DELAY_MS");
-        std::env::remove_var("BOOGIEBOX_DISCOGS_ALBUM_SYNC_DELAY_MS");
         assert_eq!(
             provider_sweep_delay(),
             std::time::Duration::from_millis(1000)
         );
-        assert_eq!(
-            discogs_album_metadata_sync_delay(),
-            std::time::Duration::from_millis(1500)
-        );
 
         std::env::set_var("BOOGIEBOX_PROVIDER_SWEEP_DELAY_MS", "25");
-        std::env::set_var("BOOGIEBOX_DISCOGS_ALBUM_SYNC_DELAY_MS", "35");
         assert_eq!(provider_sweep_delay(), std::time::Duration::from_millis(25));
-        assert_eq!(
-            discogs_album_metadata_sync_delay(),
-            std::time::Duration::from_millis(35)
-        );
 
         // Restore the "always instant in tests" default every other test relies on.
         std::env::set_var("BOOGIEBOX_PROVIDER_SWEEP_DELAY_MS", "0");
-        std::env::set_var("BOOGIEBOX_DISCOGS_ALBUM_SYNC_DELAY_MS", "0");
     }
 
     #[test]
@@ -2028,151 +1794,6 @@ mod tests {
 
         std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
         std::env::remove_var("BOOGIEBOX_LYRICS_OVH_API_BASE");
-    }
-
-    // -- run_sync_discogs_album_metadata --------------------------------------------
-
-    #[tokio::test]
-    async fn sync_discogs_album_metadata_noop_without_any_provider_creds() {
-        let f = fixture("discogs-meta-nocreds");
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn sync_discogs_album_metadata_skips_album_that_already_has_everything() {
-        let f = fixture("discogs-meta-complete");
-        set_setting(&f, "discogsToken", "tok");
-        {
-            let conn = f.state.db.lock().unwrap();
-            boogiebox_db::artwork::set_album_label(&conn, &f.album_id, "Real Label");
-            boogiebox_db::artwork::set_album_year(&conn, &f.album_id, 2000);
-            boogiebox_db::artwork::set_album_release_type(&conn, &f.album_id, "compilation");
-        }
-        // Styles already captured too, and no mock server mounted — proves the
-        // "nothing needed" branch short-circuits before calling `search_metadata`.
-        {
-            let conn = f.state.db.lock().unwrap();
-            boogiebox_db::radio::replace_album_styles(
-                &conn,
-                &boogiebox_db::music::coerce_entity_id(&f.album_id),
-                "discogs",
-                &[("downtempo".to_string(), "style".to_string())],
-            )
-            .unwrap();
-        }
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn sync_discogs_album_metadata_resolves_label_year_and_release_type() {
-        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
-            .lock()
-            .await;
-        let server = wiremock::MockServer::start().await;
-        std::env::set_var("BOOGIEBOX_DISCOGS_API_BASE", server.uri());
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .and(wiremock::matchers::path("/database/search"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "results": [{
-                        "title": "Test Artist - Test Album",
-                        "year": "1999",
-                        "label": ["Real Records"],
-                        "type": "release"
-                    }]
-                })),
-            )
-            .mount(&server)
-            .await;
-
-        let f = fixture("discogs-meta-resolve");
-        set_setting(&f, "discogsToken", "tok");
-
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-
-        let (label, year): (Option<String>, Option<i64>) = {
-            let conn = f.state.db.lock().unwrap();
-            (
-                boogiebox_db::artwork::get_album_label(&conn, &f.album_id),
-                boogiebox_db::artwork::get_album_year(&conn, &f.album_id),
-            )
-        };
-        assert_eq!(label.as_deref(), Some("Real Records"));
-        assert_eq!(year, Some(1999));
-
-        std::env::remove_var("BOOGIEBOX_DISCOGS_API_BASE");
-    }
-
-    #[tokio::test]
-    async fn sync_discogs_album_metadata_captures_styles_once_and_not_on_a_failed_search() {
-        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
-            .lock()
-            .await;
-        std::env::set_var("BOOGIEBOX_DISCOGS_API_BASE", "http://127.0.0.1:1");
-        let f = fixture("discogs-meta-styles");
-        set_setting(&f, "discogsToken", "tok");
-        {
-            let conn = f.state.db.lock().unwrap();
-            boogiebox_db::artwork::set_album_label(&conn, &f.album_id, "Real Label");
-            boogiebox_db::artwork::set_album_year(&conn, &f.album_id, 2000);
-            boogiebox_db::artwork::set_album_release_type(&conn, &f.album_id, "compilation");
-        }
-        let count = |f: &Fixture| -> (i64, i64) {
-            let conn = f.state.db.lock().unwrap();
-            (
-                conn.query_row("SELECT COUNT(*) FROM album_styles", [], |r| r.get(0))
-                    .unwrap(),
-                conn.query_row(
-                    "SELECT COUNT(*) FROM lastfm_cache WHERE cache_key LIKE 'album-styles-checked:%'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap(),
-            )
-        };
-
-        // Provider unreachable: nothing stored and, crucially, no marker.
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-        assert_eq!(count(&f), (0, 0));
-
-        // Provider answers with genre/style arrays for the matching release.
-        let server = wiremock::MockServer::start().await;
-        std::env::set_var("BOOGIEBOX_DISCOGS_API_BASE", server.uri());
-        wiremock::Mock::given(wiremock::matchers::method("GET"))
-            .and(wiremock::matchers::path("/database/search"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "results": [{
-                        "title": "Test Artist - Test Album",
-                        "genre": ["Electronic"],
-                        "style": ["Trip Hop", "Downtempo"]
-                    }]
-                })),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-        assert_eq!(count(&f), (3, 1));
-
-        // Captured: a second sweep is a no-op (the mock allows exactly one call).
-        let result =
-            super::run_sync_discogs_album_metadata(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
-        assert_eq!(count(&f), (3, 1));
-        server.verify().await;
-
-        std::env::remove_var("BOOGIEBOX_DISCOGS_API_BASE");
     }
 
     impl Fixture {
