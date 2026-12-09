@@ -23,7 +23,7 @@ const EDITION_WORDS: [&str; 8] = [
 
 /// An artist name as credits are compared: lower-case words, "&" read as "and", no leading "The"
 /// ("Smashing Pumpkins" is "The Smashing Pumpkins").
-pub(super) fn artist_key(name: &str) -> String {
+pub(crate) fn artist_key(name: &str) -> String {
     let words = normalize_artist_name(&name.replace('&', " and "));
     words
         .strip_prefix("the ")
@@ -115,7 +115,7 @@ fn part_words(part: &str, artist: &[&str]) -> Vec<String> {
 }
 
 /// The keys `title` can be matched by. `artist` is the album's artist (for an "<artist> presents" prefix).
-pub(super) fn title_keys(title: &str, artist: &str) -> HashSet<String> {
+pub(crate) fn title_keys(title: &str, artist: &str) -> HashSet<String> {
     let text = prepared(title);
     let artist = artist_key(artist);
     let artist: Vec<&str> = artist.split_whitespace().collect();
@@ -145,7 +145,7 @@ pub(super) fn title_keys(title: &str, artist: &str) -> HashSet<String> {
 
 /// The types to prefer, in order, when several release groups fit and disagree on the type: the album's track
 /// count decides (a single often shares its album's title); a title ending in "EP" asks for an EP.
-pub(super) fn type_for_tracks(title: &str, track_count: i64) -> [&'static str; 2] {
+pub(crate) fn type_for_tracks(title: &str, track_count: i64) -> [&'static str; 2] {
     let words = normalize_artist_name(title);
     if words.ends_with(" ep") || words.ends_with(" e p") {
         ["ep", "single"]

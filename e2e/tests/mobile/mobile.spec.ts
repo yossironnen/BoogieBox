@@ -363,10 +363,12 @@ test('admin tools: BoogieMix analysis shows the beat tracking warning', async ({
   }
 })
 
-test('admin tools: Metadata sources lists the sources in order with arrows only in a custom order', async ({ page }) => {
+test('admin tools: Source order lists the sources in order with arrows only in a custom order', async ({ page }) => {
   await playAndOpenNow(page)
   await page.getByRole('button', { name: 'Open settings' }).click()
   await page.getByRole('button', { name: 'Open admin tools' }).click()
+  await expect(page.getByText('Source order', { exact: true })).toBeVisible()
+  await expect(page.getByText('Metadata sources', { exact: true })).toHaveCount(0)
   const covers = page.getByLabel('Album covers')
   await covers.scrollIntoViewIfNeeded()
   await expect(covers.getByRole('listitem').first()).toContainText('Cover Art Archive')

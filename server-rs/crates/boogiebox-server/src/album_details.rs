@@ -539,4 +539,4 @@ pub async fn run_batch(
 
 #[cfg(test)]
 mod tests;
-mod title_match;
+pub(crate) mod title_match;

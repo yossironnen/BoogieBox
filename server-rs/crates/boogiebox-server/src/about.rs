@@ -11,6 +11,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::album_details::title_match::{self, title_keys};
 use crate::musicbrainz_gate::{self, Priority};
 use crate::providers::urlencoding;
 use crate::providers::{
@@ -236,25 +237,8 @@ fn title_without_brackets(title: &str) -> String {
         .collect()
 }
 
-/// A title as release groups are compared: `normalize_title`, without a trailing "EP" ("Rainmaker Ep" is
-/// MusicBrainz's "Rainmaker").
-pub(crate) fn album_title_key(title: &str) -> String {
-    let trimmed = title.trim_end();
-    let lower = trimmed.to_lowercase();
-    let without_ep = [" ep", " e.p.", " e.p"]
-        .iter()
-        .find_map(|suffix| {
-            lower
-                .ends_with(suffix)
-                .then(|| &trimmed[..trimmed.len() - suffix.len()])
-        })
-        .filter(|rest| !rest.trim().is_empty())
-        .unwrap_or(trimmed);
-    boogiebox_db::popularity::normalize_title(without_ep)
-}
-
-/// The release group in a MusicBrainz search answer that is clearly this album: the same title (as
-/// `normalize_title` reduces both), credited to `artist` (unless the search was by artist id), of the album's own
+/// The release group in a MusicBrainz search answer that is clearly this album: a title of the same form (the
+/// album details pass's `title_match` rules: "Disc 1", editions, a trailing "EP"…), credited to `artist` (unless the search was by artist id), of the album's own
 /// type. Of several, the one without secondary types (live, remix…) counts; a compilation must be marked one.
 /// `None` when nothing or more than one fits.
 fn pick_release_group(
@@ -263,8 +247,8 @@ fn pick_release_group(
     artist: Option<&str>,
     release_type: Option<&str>,
 ) -> Option<String> {
-    let wanted_title = album_title_key(title);
-    let wanted_artist = artist.map(normalize_artist_name);
+    let wanted_titles = title_keys(title, artist.unwrap_or_default());
+    let wanted_artist = artist.map(title_match::artist_key);
     let (primary, compilation) = match release_type.map(str::trim) {
         Some("ep") => ("ep", false),
         Some("single") => ("single", false),
@@ -284,19 +268,18 @@ fn pick_release_group(
         .into_iter()
         .flatten()
         .filter(|group| {
-            group["title"]
+            group["title"].as_str().is_some_and(|t| {
+                !title_keys(t, artist.unwrap_or_default()).is_disjoint(&wanted_titles)
+            }) && group["primary-type"]
                 .as_str()
-                .is_some_and(|t| album_title_key(t) == wanted_title)
-                && group["primary-type"]
-                    .as_str()
-                    .is_some_and(|t| t.eq_ignore_ascii_case(primary))
+                .is_some_and(|t| t.eq_ignore_ascii_case(primary))
                 && wanted_artist.as_deref().is_none_or(|wanted| {
                     group["artist-credit"].as_array().is_some_and(|credits| {
                         credits.iter().any(|c| {
                             c["name"]
                                 .as_str()
                                 .or_else(|| c["artist"]["name"].as_str())
-                                .is_some_and(|n| normalize_artist_name(n) == wanted)
+                                .is_some_and(|n| title_match::artist_key(n) == wanted)
                         })
                     })
                 })
@@ -850,12 +833,25 @@ mod tests {
             pick_release_group(&data, "Rainmaker E.P.", None, Some("ep")).as_deref(),
             Some(EP)
         );
+        let only_ep =
+            serde_json::json!({ "release-groups": [group(EP, "EP", "EP", &[], "Recondite")] });
         assert_eq!(
-            album_title_key("Ep"),
-            album_title_key("EP"),
+            pick_release_group(&only_ep, "Ep", None, Some("ep")).as_deref(),
+            Some(EP),
             "a title that is only EP stays"
         );
-        assert_ne!(album_title_key("Deep"), album_title_key("De"));
+        let disc = serde_json::json!({ "release-groups": [group(EP, "Past, Present & Future", "Album", &["Compilation"], "Rob Zombie")] });
+        assert_eq!(
+            pick_release_group(
+                &disc,
+                "Past, Present & Future Disc 1",
+                Some("Rob Zombie"),
+                Some("compilation")
+            )
+            .as_deref(),
+            Some(EP),
+            "the album details pass's title forms apply here too"
+        );
     }
 
     #[test]

@@ -322,7 +322,7 @@ export default function MobileAdminSettingsPanel({ focus = null }: { focus?: 'pl
               ) : null}
 
               <div style={styles.subsection}>
-                <div style={styles.subsectionTitle}>Metadata sources</div>
+                <div style={styles.subsectionTitle}>Source order</div>
                 <ProviderOrderSetting compact />
               </div>
 

@@ -1,6 +1,7 @@
 /**
- * Metadata sources (ADR-0016) against the mock providers (support/providers.ts): the Settings section with its
- * Automatic/Custom order and "Not set up" sources, the album details pass (a label from MusicBrainz, shown as
+ * Metadata sources (ADR-0016) against the mock providers (support/providers.ts): the Integrations tab's Metadata
+ * area (free optional keys, Source order with its Automatic/Custom order and "Not set up" sources, folded provider
+ * usage) above Listening history, a saved key making unfinished albums due again, the album details pass (a label from MusicBrainz, shown as
  * "From MusicBrainz" in the album's Edit view, and the progress line), Refresh Metadata Apply caching the picked
  * result's Cover Art Archive cover, and TheAudioDB in the artist photo picker.
  */
@@ -32,9 +33,32 @@ async function waitForLabel(page: Page, artist: string, album: string, label: st
   }, { timeout: 150_000, intervals: [2_000] }).toBe(label)
 }
 
-test('Settings › Metadata sources: the recommended order, a custom order and back', async ({ page }) => {
+test('Settings › Integrations: Metadata first with free optional keys, Listening history below', async ({ page }) => {
   await openSettingsTab(page, 'Integrations')
-  const section = main(page).getByText('Metadata sources', { exact: true })
+  const metadata = main(page).getByRole('heading', { name: 'Metadata', exact: true })
+  const listening = main(page).getByRole('heading', { name: /^Listening history/ })
+  await expect(metadata).toBeVisible()
+  await expect(listening).toBeVisible()
+  const [top, below] = await Promise.all([metadata.boundingBox(), listening.boundingBox()])
+  expect(top!.y).toBeLessThan(below!.y)
+  await expect(main(page).getByText('Free key', { exact: true })).toHaveCount(2)
+  await expect(main(page).getByText('Free account', { exact: true })).toBeVisible()
+  await expect(main(page).getByRole('link', { name: /Get a free token/ })).toHaveAttribute('href', 'https://www.discogs.com/settings/developers')
+  await expect(main(page).getByRole('link', { name: /Get free keys/ })).toHaveAttribute('href', 'https://developer.spotify.com/dashboard')
+  await expect(main(page).locator('#integration-discogs').getByText('Not set up', { exact: true })).toBeVisible()
+  await expect(main(page).getByText(/Artist Images/)).toHaveCount(0)
+
+  const usage = main(page).getByRole('button', { name: /Provider usage/ })
+  await expect(usage).toHaveAttribute('aria-expanded', 'false')
+  await expect(main(page).getByRole('button', { name: 'Refresh provider usage' })).toHaveCount(0)
+  await usage.click()
+  await expect(usage).toHaveAttribute('aria-expanded', 'true')
+  await expect(main(page).getByRole('button', { name: 'Refresh provider usage' })).toBeVisible()
+})
+
+test('Settings › Source order: the recommended order, a custom order and back', async ({ page }) => {
+  await openSettingsTab(page, 'Integrations')
+  const section = main(page).getByText('Source order', { exact: true })
   await section.scrollIntoViewIfNeeded()
   const covers = main(page).getByLabel('Album covers')
   const rows = covers.getByRole('listitem')
@@ -81,6 +105,23 @@ test('album details: a label from MusicBrainz shows "From MusicBrainz" in Edit, 
 
   await openSettingsTab(page, 'Integrations')
   await expect(main(page).getByText(/^Album details: \d+ of \d+ albums looked up \(\d+%\)\.$/)).toBeVisible()
+})
+
+test('saving a Discogs token makes the albums the pass could not complete due again', async ({ page }) => {
+  test.setTimeout(210_000)
+  type Status = { albumDetailsChecked?: number; albumDetailsTotal?: number }
+  const checked = async () => ((await (await page.request.get('/api/radio/metadata/status')).json()) as Status).albumDetailsChecked ?? 0
+  // The pass has looked at the library (the label test above waits for it; on its own this waits here).
+  await waitForLabel(page, 'Aurora Static', 'Night Signals', MOCK.nightSignalsLabel)
+  await expect.poll(checked, { timeout: 150_000, intervals: [2_000] }).toBeGreaterThan(1)
+  const before = await checked()
+  try {
+    const saved = await page.request.put('/api/settings', { data: { discogsToken: 'e2e-discogs-token' } })
+    expect(saved.ok()).toBeTruthy()
+    expect(await checked()).toBeLessThan(before)
+  } finally {
+    await page.request.put('/api/settings', { data: { discogsToken: '' } })
+  }
 })
 
 test('Refresh Metadata Apply caches the picked result’s cover from Cover Art Archive', async ({ page }) => {
