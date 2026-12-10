@@ -960,6 +960,10 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-18-retry-album-release-groups",
             apply: album_details::retry_albums_without_release_group,
         },
+        Migration {
+            id: "2026-12-19-mix-output-format",
+            apply: boogiemix::ensure_mix_output_format_column,
+        },
     ]
 }
 

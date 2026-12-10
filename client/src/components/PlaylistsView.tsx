@@ -5,7 +5,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api';
-import type { Playlist, PlaylistSnapshot, PlaylistTrack, Track, CrossfadeMode, BoogieMixDeepAnalysisStatus, BoogieMixJob, BoogieMixOutput, ClientEntityId, PlaylistDeepAnalysisProgress } from '../types';
+import type { Playlist, PlaylistSnapshot, PlaylistTrack, Track, CrossfadeMode, BoogieMixDeepAnalysisStatus, BoogieMixFormat, BoogieMixJob, BoogieMixOutput, ClientEntityId, PlaylistDeepAnalysisProgress } from '../types';
 import type { EntityId } from '../entityId';
 import { parseServerDate } from '../utils';
 import { phase2 } from '../uiPhase2';
@@ -893,6 +893,7 @@ function PlaylistDetail({
   const [mixError, setMixError] = useState('');
   const [mixStyle, setMixStyle] = useState<'chill_blend' | 'club_blend' | 'long_build' | 'safe_mix'>('club_blend');
   const [mixQuality, setMixQuality] = useState<'standard' | 'high_quality'>('high_quality');
+  const [mixFormat, setMixFormat] = useState<BoogieMixFormat>('mp3');
   const [mixCrossfade, setMixCrossfade] = useState(16);
   const [mixOrderMode, setMixOrderMode] = useState<'style' | 'playlist'>('style');
   const [mixName, setMixName] = useState(defaultMixName());
@@ -1144,7 +1145,7 @@ function PlaylistDetail({
     try {
       if (!api.boogiemix) return;
       setMixError('');
-      const created = await api.boogiemix.createJob(playlist.id, mixStyle, mixQuality, mixCrossfade, mixOrderMode, mixName);
+      const created = await api.boogiemix.createJob(playlist.id, mixStyle, mixQuality, mixCrossfade, mixOrderMode, mixName, mixFormat);
       setMixJobId(created.jobId);
       setMixJob(await api.boogiemix.getJob(created.jobId));
     } catch (e: any) {
@@ -1366,6 +1367,18 @@ function PlaylistDetail({
             <span id="boogiemix-quality-hint" style={{ fontSize: 12, color: 'var(--text-muted)' }}>Standard won&rsquo;t wait for deep analysis, so unanalyzed tracks skip its extra precision.</span>
           </div>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, color: 'var(--text-muted)' }}>
+            File format
+            <select
+            value={mixFormat}
+            onChange={(e) => setMixFormat(e.target.value as BoogieMixFormat)}
+            style={{ ...PD.select, minWidth: 164 }}
+            title="File format"
+          >
+            <option value="mp3">MP3 (320 kbps)</option>
+            <option value="flac">FLAC (lossless, about 3× larger)</option>
+          </select>
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, color: 'var(--text-muted)' }}>
             Transition length
             <select
             value={mixCrossfade}
@@ -1481,6 +1494,7 @@ function PlaylistDetail({
                     <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                       Quality: {mixJob.mix_quality === 'high_quality' ? 'High Quality (Deep Analysis)' : 'Standard'}
                       {usedDeepAnalysis ? ' · Demucs-enhanced planning used' : ' · Standard analysis path'}
+                      {mixJob.output_format === 'flac' ? ' · FLAC' : ' · MP3'}
                     </div>
                   )}
                   {deepFallbackMessage && (

@@ -100,6 +100,8 @@ pub struct MixJobRow {
     pub mix_style: String,
     /// Documents the Mix Quality public API surface.
     pub mix_quality: String,
+    /// `mp3` or `flac`.
+    pub output_format: String,
     /// Documents the Order Mode public API surface.
     pub order_mode: String,
     /// Documents the Mix Strategy public API surface.
@@ -561,6 +563,7 @@ pub fn enqueue_mix_job(
     crossfade_sec: i64,
     mix_style: &str,
     mix_quality: &str,
+    output_format: &str,
     order_mode: &str,
     requested_name: Option<&str>,
 ) -> Result<EntityId, JobError> {
@@ -582,6 +585,7 @@ pub fn enqueue_mix_job(
             crossfade_sec,
             mix_style,
             mix_quality,
+            output_format,
             order_mode,
             requested_name,
         );
@@ -601,6 +605,7 @@ pub fn enqueue_mix_job(
         crossfade_sec,
         mix_style,
         mix_quality,
+        output_format,
         order_mode,
         requested_name,
     )
@@ -616,6 +621,7 @@ fn enqueue_smart_mix_job(
     crossfade_sec: i64,
     mix_style: &str,
     mix_quality: &str,
+    output_format: &str,
     order_mode: &str,
     requested_name: Option<&str>,
 ) -> Result<EntityId, JobError> {
@@ -643,6 +649,7 @@ fn enqueue_smart_mix_job(
         crossfade_sec,
         mix_style,
         mix_quality,
+        output_format,
         order_mode,
         requested_name,
     )?;
@@ -685,6 +692,7 @@ fn insert_mix_job(
     crossfade_sec: i64,
     mix_style: &str,
     mix_quality: &str,
+    output_format: &str,
     order_mode: &str,
     requested_name: Option<&str>,
 ) -> Result<EntityId, JobError> {
@@ -702,6 +710,7 @@ fn insert_mix_job(
     } else {
         "standard"
     };
+    let format = mix_output_format(output_format);
     let order = if order_mode == "playlist" {
         "playlist"
     } else {
@@ -713,8 +722,9 @@ fn insert_mix_job(
         .map(str::to_owned);
     conn.execute(
         "INSERT INTO mix_jobs(id, playlist_id, user_id, status, progress_percent, current_step,
-          default_crossfade_sec, mix_style, mix_quality, order_mode, cancel_requested, requested_name)
-         VALUES(?1, ?2, ?3, 'pending', 0, 'queued', ?4, ?5, ?6, ?7, 0, ?8)",
+          default_crossfade_sec, mix_style, mix_quality, order_mode, cancel_requested, requested_name,
+          output_format)
+         VALUES(?1, ?2, ?3, 'pending', 0, 'queued', ?4, ?5, ?6, ?7, 0, ?8, ?9)",
         params![
             job_id,
             playlist_id,
@@ -724,9 +734,31 @@ fn insert_mix_job(
             quality,
             order,
             name,
+            format,
         ],
     )?;
     Ok(coerce_entity_id(&job_id))
+}
+
+/// A mix's file format: `flac` (16-bit) when asked for, otherwise `mp3` (320 kbps).
+pub fn mix_output_format(value: &str) -> &'static str {
+    if value.trim().eq_ignore_ascii_case("flac") {
+        "flac"
+    } else {
+        "mp3"
+    }
+}
+
+/// Migration `2026-12-19-mix-output-format`: `mix_jobs.output_format` (`mp3` or `flac`); earlier jobs were MP3.
+pub fn ensure_mix_output_format_column(conn: &Connection) -> rusqlite::Result<()> {
+    if crate::table_exists(conn, "mix_jobs")
+        && !crate::column_exists(conn, "mix_jobs", "output_format")?
+    {
+        conn.execute_batch(
+            "ALTER TABLE mix_jobs ADD COLUMN output_format TEXT NOT NULL DEFAULT 'mp3';",
+        )?;
+    }
+    Ok(())
 }
 
 /// Documents the Claim Next Mix Job public API surface.
@@ -798,7 +830,8 @@ pub fn get_mix_job(
         "SELECT id, playlist_id, user_id, status, progress_percent, current_step, last_message,
                 default_crossfade_sec, mix_style, mix_quality, order_mode, mix_strategy,
                 planner_provider, used_deep_analysis, deep_analysis_status, cancel_requested,
-                output_id, requested_name, started_at, finished_at, created_at, updated_at
+                output_id, requested_name, started_at, finished_at, created_at, updated_at,
+                output_format
          FROM mix_jobs WHERE id=?1 AND user_id=?2",
         params![job_id, user_id],
         |r| {
@@ -827,6 +860,7 @@ pub fn get_mix_job(
                 finished_at: r.get(19)?,
                 created_at: r.get(20)?,
                 updated_at: r.get(21)?,
+                output_format: r.get(22)?,
             })
         },
     )
@@ -846,7 +880,8 @@ pub fn get_latest_mix_job_for_playlist(
         "SELECT id, playlist_id, user_id, status, progress_percent, current_step, last_message,
                 default_crossfade_sec, mix_style, mix_quality, order_mode, mix_strategy,
                 planner_provider, used_deep_analysis, deep_analysis_status, cancel_requested,
-                output_id, requested_name, started_at, finished_at, created_at, updated_at
+                output_id, requested_name, started_at, finished_at, created_at, updated_at,
+                output_format
          FROM mix_jobs WHERE playlist_id=?1 AND user_id=?2
          -- rowid, not created_at: two jobs enqueued within the same second (or
          -- even the same UUIDv7 millisecond, whose low bits aren't guaranteed
@@ -879,6 +914,7 @@ pub fn get_latest_mix_job_for_playlist(
                 finished_at: r.get(19)?,
                 created_at: r.get(20)?,
                 updated_at: r.get(21)?,
+                output_format: r.get(22)?,
             })
         },
     )
@@ -1157,10 +1193,17 @@ pub fn create_mix_output(
     file_size_bytes: u64,
 ) -> Result<EntityId, JobError> {
     let output_id = new_id();
+    // The file's own extension, so the stored format (Subsonic's suffix and content type) can't disagree with it.
+    let format = mix_output_format(
+        std::path::Path::new(file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default(),
+    );
     conn.execute(
         "INSERT INTO mix_outputs(id, job_id, playlist_id, user_id, file_path, file_name,
           name, cover_album_ids, source_playlist_name, duration_sec, file_size_bytes, format)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'mp3')",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             output_id,
             job_id,
@@ -1172,7 +1215,8 @@ pub fn create_mix_output(
             cover_album_ids,
             source_playlist_name,
             duration_sec,
-            file_size_bytes as i64
+            file_size_bytes as i64,
+            format
         ],
     )?;
     Ok(coerce_entity_id(&output_id))
@@ -3825,6 +3869,8 @@ mod tests {
             "#,
         )
         .unwrap();
+        ensure_mix_output_format_column(&conn).unwrap();
+        ensure_mix_output_format_column(&conn).unwrap();
         conn
     }
 
@@ -3841,6 +3887,7 @@ mod tests {
             45,
             "long_build",
             "high_quality",
+            "mp3",
             "style",
             None,
         )
@@ -3865,6 +3912,7 @@ mod tests {
             9999,
             "club_blend",
             "standard",
+            "mp3",
             "playlist",
             None,
         )
@@ -3889,6 +3937,7 @@ mod tests {
             8,
             "club_blend",
             "standard",
+            "mp3",
             "bogus",
             Some("My Mix"),
         )
@@ -3901,6 +3950,90 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored, "style");
+    }
+
+    #[test]
+    fn enqueue_mix_job_stores_flac_when_asked_and_mp3_otherwise() {
+        let conn = setup_mix_jobs_db();
+        for (asked, stored) in [
+            ("flac", "flac"),
+            ("FLAC", "flac"),
+            ("mp3", "mp3"),
+            ("wav", "mp3"),
+            ("", "mp3"),
+        ] {
+            let job_id = enqueue_mix_job(
+                &conn,
+                &EntityId::Str("playlist-1".into()),
+                &EntityId::Str("user-1".into()),
+                8,
+                "club_blend",
+                "standard",
+                asked,
+                "style",
+                None,
+            )
+            .unwrap();
+            let format: String = conn
+                .query_row(
+                    "SELECT output_format FROM mix_jobs WHERE id=?1",
+                    params![job_id.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(format, stored, "{asked}");
+        }
+    }
+
+    /// A fresh database gets `mix_jobs.output_format`, and a mix output's stored format follows its file.
+    #[test]
+    fn mix_outputs_store_the_format_of_their_file() {
+        let dir = std::env::temp_dir().join(format!("mix-output-format-test-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = crate::init_db(&dir).unwrap().connection;
+        assert!(crate::column_exists(&conn, "mix_jobs", "output_format").unwrap());
+        conn.execute_batch(
+            "INSERT INTO users(id, username) VALUES('user-1', 'tester');
+             INSERT INTO playlists(id, name, user_id) VALUES('playlist-1', 'Road Trip', 'user-1');",
+        )
+        .unwrap();
+        let user = EntityId::Str("user-1".into());
+        let playlist = EntityId::Str("playlist-1".into());
+        for (n, (file, expected)) in [("mix.flac", "flac"), ("mix.mp3", "mp3"), ("mix", "mp3")]
+            .into_iter()
+            .enumerate()
+        {
+            let job = EntityId::Str(format!("job-{n}"));
+            conn.execute(
+                "INSERT INTO mix_jobs(id, playlist_id, user_id, status) VALUES(?1, 'playlist-1', 'user-1', 'done')",
+                params![job.to_string()],
+            )
+            .unwrap();
+            let id = create_mix_output(
+                &conn,
+                &job,
+                &playlist,
+                &user,
+                file,
+                file,
+                "Mix",
+                None,
+                "Road Trip",
+                60.0,
+                10,
+            )
+            .unwrap();
+            let format: String = conn
+                .query_row(
+                    "SELECT format FROM mix_outputs WHERE id=?1",
+                    params![id.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(format, expected, "{file}");
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Regression for §4.2.1 (wip/boogiemix-story-timeline-plan.md):

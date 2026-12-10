@@ -686,7 +686,7 @@ async fn run_lane(db: &DbPool, cancel: &CancellationToken, source: &mut impl Wor
             tracing::debug!("[sound-profiles] no BoogieMix Python; waiting");
             break;
         };
-        match profile_batch(db, cancel, cmd, work).await {
+        match profile_batch(db, cancel, cmd, work, true).await.0 {
             BatchEnd::More => {}
             BatchEnd::Stop => break,
         }
@@ -702,13 +702,15 @@ enum BatchEnd {
     Stop,
 }
 
-/// Profiles one batch with one worker process and stores what comes back.
+/// Profiles one batch with one worker process and stores what comes back; returns how many profiles were stored.
+/// A background batch (`follow_hold`) stops when a mix render or a full setup starts; a mix's own pass doesn't.
 async fn profile_batch(
     db: &DbPool,
     cancel: &CancellationToken,
     cmd: Command,
     work: Vec<boogiebox_db::sound_profiles::ProfileWork>,
-) -> BatchEnd {
+    follow_hold: bool,
+) -> (BatchEnd, usize) {
     let (present, missing) = tokio::task::spawn_blocking(move || {
         work.into_iter()
             .partition::<Vec<_>, _>(|w| Path::new(&w.file_path).is_file())
@@ -724,7 +726,7 @@ async fn profile_batch(
             "[sound-profiles] {} files not found; waiting for the next check",
             missing.len()
         );
-        return BatchEnd::Stop;
+        return (BatchEnd::Stop, 0);
     }
     let items: Vec<ProfileRequest> = present
         .into_iter()
@@ -741,7 +743,7 @@ async fn profile_batch(
         let token = batch_cancel.clone();
         tokio::spawn(async move {
             while !token.is_cancelled() {
-                if process_hold().is_some() {
+                if follow_hold && process_hold().is_some() {
                     token.cancel();
                     break;
                 }
@@ -782,11 +784,11 @@ async fn profile_batch(
     WORKING.store(false, Ordering::SeqCst);
     if let Err(error) = write {
         tracing::warn!("[sound-profiles] storing profiles failed: {error}");
-        return BatchEnd::Stop;
+        return (BatchEnd::Stop, 0);
     }
 
     let secs = started.elapsed().as_secs_f64();
-    match result {
+    let end = match result {
         Ok(ready) => {
             tracing::info!(
                 "[sound-profiles] batch: {stored} profiled, {} failed, {} missing, {:.0} s on {} ({} threads)",
@@ -820,7 +822,139 @@ async fn profile_batch(
             *lock(&FATAL_UNTIL) = Some(Instant::now() + FATAL_BACKOFF);
             BatchEnd::Stop
         }
+    };
+    (end, stored)
+}
+
+// ── A mix's own tracks ─────────────────────────────────────────────────────────
+//
+// The counterpart of the priority deep-analysis jobs a mix queues: before the planner asks how alike the tracks
+// sound, the ones without a profile are profiled now instead of waiting for the background lane (which stands
+// down while a mix renders).
+
+/// How long the background lane gets to stop its batch and let go (its watcher looks every second, then the
+/// worker gets its exit grace).
+const LANE_RELEASE_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a mix waits for its own profiles: the worker's start (torch import up to ~5 s) plus about a second a
+/// track on a slow CPU, at most three minutes.
+fn mix_pass_budget(tracks: usize) -> Duration {
+    Duration::from_secs((20 + 2 * tracks as u64).min(180))
+}
+
+/// Holds [`LANE_ACTIVE`] for a mix pass; lets go on drop, also when the pass is dropped half way.
+struct LaneTurn;
+
+impl Drop for LaneTurn {
+    fn drop(&mut self) {
+        LANE_ACTIVE.store(false, Ordering::SeqCst);
     }
+}
+
+/// Takes the lane once the background pass (if any) has let go, waiting up to `wait`.
+async fn take_lane(wait: Duration) -> Option<LaneTurn> {
+    let until = Instant::now() + wait;
+    loop {
+        if LANE_ACTIVE
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return Some(LaneTurn);
+        }
+        if Instant::now() >= until {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// Profiles the tracks of a mix that have no profile yet (copies through their preferred track), within
+/// [`mix_pass_budget`]. Follows deep analysis's on/off switch, not Pause background: someone asked for this mix.
+/// What is profiled by the budget is kept; the rest is left to the background lane. Returns how many tracks were
+/// profiled. Never fails.
+pub async fn profile_mix_tracks(
+    db: &DbPool,
+    track_ids: &[String],
+    cancel: &CancellationToken,
+) -> usize {
+    if lock(&FATAL_UNTIL).is_some_and(|until| Instant::now() < until) {
+        return 0;
+    }
+    let ready = tokio::task::spawn_blocking(|| (installed_model_dir(), worker_script())).await;
+    let Ok((Some(model_dir), Some(script))) = ready else {
+        return 0;
+    };
+    let mut source = RealWorker {
+        python: None,
+        script,
+        model_dir,
+        ffmpeg: crate::ffmpeg::resolve_ffmpeg(),
+    };
+    mix_pass(
+        db,
+        track_ids,
+        cancel,
+        &mut source,
+        mix_pass_budget(track_ids.len()),
+    )
+    .await
+}
+
+/// The mix pass, with the worker command supplied by the caller (tests use a stand-in worker).
+async fn mix_pass(
+    db: &DbPool,
+    track_ids: &[String],
+    cancel: &CancellationToken,
+    source: &mut impl WorkerSource,
+    budget: Duration,
+) -> usize {
+    let ids = track_ids.to_vec();
+    let skip = FAILURES.skipped();
+    let found = blocking(db, move |conn| {
+        let settings = lane_settings(conn);
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let work: Vec<_> = boogiebox_db::sound_profiles::tracks_needing_profiles_among(
+            conn,
+            MODEL_ID,
+            MODEL_VERSION,
+            &ids,
+        )?
+        .into_iter()
+        .filter(|w| !skip.contains(&w.track_id))
+        .take(BATCH)
+        .collect();
+        Ok((!work.is_empty()).then_some((settings, work)))
+    })
+    .await;
+    let (settings, work) = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return 0,
+        Err(error) => {
+            tracing::warn!("[sound-profiles] mix tracks not checked: {error}");
+            return 0;
+        }
+    };
+    let Some(_turn) = take_lane(LANE_RELEASE_WAIT).await else {
+        tracing::info!("[sound-profiles] lane still busy; the mix goes without new profiles");
+        return 0;
+    };
+    let Some(cmd) = source.command(&settings).await else {
+        return 0;
+    };
+    tracing::info!("[sound-profiles] profiling {} mix tracks first", work.len());
+    let pass_cancel = cancel.child_token();
+    let deadline = {
+        let token = pass_cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(budget).await;
+            token.cancel();
+        })
+    };
+    let (_, stored) = profile_batch(db, &pass_cancel, cmd, work, false).await;
+    deadline.abort();
+    stored
 }
 
 async fn blocking<T: Send + 'static>(
@@ -2150,6 +2284,91 @@ mod tests {
         assert_eq!(source.calls, 1);
         drop(priority);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_mix_profiles_its_own_tracks_while_it_holds_the_background_lane() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        FAILURES.clear();
+        *lock(&INDEX) = None;
+        let dir = lane_dir("mix");
+        let db = lane_db(&dir, &[("t1", true), ("t2", true), ("t3", true)]);
+        boogiebox_db::sound_profiles::record_profiles(
+            &db.lock().unwrap(),
+            MODEL_ID,
+            MODEL_VERSION,
+            &[("t2".to_string(), half_profile(&[ONE]))],
+        )
+        .unwrap();
+        let ids: Vec<String> = ["t3", "t2", "t1"].iter().map(|s| s.to_string()).collect();
+        let _mix = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
+        // Pause background doesn't stop a mix's own pass; only the requested tracks without a profile are sent,
+        // in the mix's order.
+        boogiebox_db::upsert_setting(
+            &db.lock().unwrap(),
+            "boogiemixDeepAnalysisPauseBackground",
+            "true",
+        )
+        .unwrap();
+        let mut source = FakeSource {
+            runs: vec![vec![
+                READY.to_string(),
+                one_profile_line("t3"),
+                one_profile_line("t1"),
+            ]],
+            calls: 0,
+        };
+        let cancel = CancellationToken::new();
+        let count = mix_pass(&db, &ids, &cancel, &mut source, Duration::from_secs(30)).await;
+        assert_eq!(count, 2);
+        assert_eq!(stored(&db), ["t1", "t2", "t3"]);
+        assert!(!LANE_ACTIVE.load(Ordering::SeqCst), "the lane is let go");
+
+        // Nothing left to do: no worker is started.
+        assert_eq!(
+            mix_pass(&db, &ids, &cancel, &mut source, Duration::from_secs(30)).await,
+            0
+        );
+        assert_eq!(source.calls, 1);
+
+        // Deep analysis switched off: the mix doesn't profile either.
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM track_sound_profiles", [])
+            .unwrap();
+        boogiebox_db::upsert_setting(&db.lock().unwrap(), "boogiemixDeepAnalysisEnabled", "false")
+            .unwrap();
+        assert_eq!(
+            mix_pass(&db, &ids, &cancel, &mut source, Duration::from_secs(30)).await,
+            0
+        );
+        assert_eq!(source.calls, 1);
+        *lock(&INDEX) = None;
+        FAILURES.clear();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_mix_pass_waits_for_the_background_lane_to_let_go() {
+        let _guard = LANE_TEST_LOCK.lock().await;
+        LANE_ACTIVE.store(true, Ordering::SeqCst);
+        assert!(take_lane(Duration::from_millis(300)).await.is_none());
+        let release = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            LANE_ACTIVE.store(false, Ordering::SeqCst);
+        });
+        let turn = take_lane(Duration::from_secs(5)).await;
+        assert!(turn.is_some() && LANE_ACTIVE.load(Ordering::SeqCst));
+        drop(turn);
+        assert!(!LANE_ACTIVE.load(Ordering::SeqCst));
+        release.await.unwrap();
+    }
+
+    #[test]
+    fn a_mix_pass_budget_grows_with_the_mix_up_to_three_minutes() {
+        assert_eq!(mix_pass_budget(10), Duration::from_secs(40));
+        assert_eq!(mix_pass_budget(500), Duration::from_secs(180));
     }
 
     #[tokio::test]

@@ -57,6 +57,9 @@ struct EnqueueRequest {
     style: Option<String>,
     #[serde(default)]
     quality: Option<String>,
+    /// `mp3` (default) or `flac`.
+    #[serde(default, alias = "output_format")]
+    format: Option<String>,
     #[serde(default, alias = "default_crossfade_sec")]
     default_crossfade_sec: Option<i64>,
     #[serde(default, alias = "order_mode")]
@@ -307,6 +310,7 @@ async fn enqueue_for_playlist_handler(
             crossfade,
             style,
             quality,
+            boogiebox_db::boogiemix::mix_output_format(body.format.as_deref().unwrap_or_default()),
             order_mode,
             body.name.as_deref(),
         ) {
@@ -378,6 +382,7 @@ async fn create_handler(
             crossfade,
             style,
             quality,
+            boogiebox_db::boogiemix::mix_output_format(body.format.as_deref().unwrap_or_default()),
             order_mode,
             body.name.as_deref(),
         ) {
@@ -692,7 +697,10 @@ async fn download_output_handler(
 
     let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(
+            header::CONTENT_TYPE,
+            crate::ffmpeg::audio_mime_type(&file_path),
+        )
         .header(
             header::CONTENT_DISPOSITION,
             format!("attachment; filename=\"{safe_name}\""),
@@ -813,7 +821,10 @@ async fn play_output(
                     )
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(header::CONTENT_LENGTH, len.to_string())
-                    .header(header::CONTENT_TYPE, "audio/mpeg")
+                    .header(
+                        header::CONTENT_TYPE,
+                        crate::ffmpeg::audio_mime_type(&file_path),
+                    )
                     .body(Body::from_stream(ReaderStream::new(reader)))
                     .unwrap_or_else(|_| internal_error("range build failed"))
             }
@@ -826,7 +837,10 @@ async fn play_output(
     };
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(
+            header::CONTENT_TYPE,
+            crate::ffmpeg::audio_mime_type(&file_path),
+        )
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, file_size.to_string())
         .body(Body::from_stream(ReaderStream::new(file)))
@@ -1801,6 +1815,7 @@ mod tests {
             default_crossfade_sec: 8,
             mix_style: "club_blend".to_string(),
             mix_quality: "standard".to_string(),
+            output_format: "mp3".to_string(),
             order_mode: "style".to_string(),
             mix_strategy: None,
             planner_provider: None,
@@ -1851,6 +1866,7 @@ mod tests {
             default_crossfade_sec: 8,
             mix_style: "club_blend".to_string(),
             mix_quality: "high_quality".to_string(),
+            output_format: "mp3".to_string(),
             order_mode: "style".to_string(),
             mix_strategy: None,
             planner_provider: None,

@@ -71,6 +71,7 @@ import type {
   PlaylistSnapshot,
   PlaylistTrack,
   SmartPlaylistPreview,
+  BoogieMixFormat,
   BoogieMixJob,
   BoogieMixOutput,
   BoogieMixDeepAnalysisStatus,
@@ -868,6 +869,7 @@ export const api = {
       crossfadeSec?: number,
       orderMode: 'style' | 'playlist' = 'style',
       name?: string,
+      format: BoogieMixFormat = 'mp3',
     ) =>
       post<{ jobId: ApiEntityId }>(`/playlists/${playlistId}/boogiemix/jobs`, {
         style,
@@ -875,6 +877,7 @@ export const api = {
         default_crossfade_sec: crossfadeSec,
         order_mode: orderMode,
         name,
+        format,
       }),
     getJob: (jobId: ApiEntityId) =>
       get<BoogieMixJob>(`/boogiemix/jobs/${jobId}`),

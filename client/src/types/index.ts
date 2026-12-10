@@ -718,6 +718,9 @@ export interface BoogieMixLog {
 }
 
 /** Boogie Mix Job is part of this module's public API. */
+/** BoogieMix output file format: MP3 320 kbps or 16-bit FLAC. */
+export type BoogieMixFormat = 'mp3' | 'flac';
+
 export interface BoogieMixJob {
   id: ClientEntityId;
   /** `null` once the source playlist has been deleted. */
@@ -733,6 +736,8 @@ export interface BoogieMixJob {
   output_id: ClientEntityId | null;
   mix_style?: 'chill_blend' | 'club_blend' | 'long_build' | 'safe_mix';
   mix_quality?: 'standard' | 'high_quality';
+  /** File format of the finished mix (older jobs: absent, MP3). */
+  output_format?: BoogieMixFormat;
   order_mode?: 'style' | 'playlist';
   used_deep_analysis?: boolean | number;
   deep_analysis_status?: string | null;

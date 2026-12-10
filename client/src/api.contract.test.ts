@@ -109,6 +109,7 @@ describe('API public endpoint contract', () => {
       () => api.playlists.reorder('playlist-1', ['track-2', 'track-1']),
       () => api.playlists.saveTrackProgress('playlist-1', 'track-1', 42),
       () => api.boogiemix.createJob('playlist-1', 'long_build', 'high_quality', 45),
+      () => api.boogiemix.createJob('playlist-1', 'long_build', 'high_quality', 45, 'style', 'Mix', 'flac'),
       () => api.boogiemix.getJob('job-1'),
       () => api.boogiemix.cancelJob('job-1'),
       () => api.boogiemix.deepAnalysisStatus(),

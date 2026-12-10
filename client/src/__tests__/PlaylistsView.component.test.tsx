@@ -532,7 +532,7 @@ describe('PlaylistsView integration flows', () => {
     expect(screen.getByText(/hasn.t been deep-analyzed yet/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue Without Analysis' }));
-    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'style', expect.stringMatching(/^Mix — /)));
+    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'style', expect.stringMatching(/^Mix — /), 'mp3'));
     expect(apiMock.boogiemix.queuePlaylistDeepAnalysis).not.toHaveBeenCalled();
   });
 
@@ -544,7 +544,7 @@ describe('PlaylistsView integration flows', () => {
     openMix();
     fireEvent.click(screen.getByTitle('BoogieMix is experimental'));
     expect(screen.queryByText(/hasn.t been deep-analyzed yet/i)).not.toBeInTheDocument();
-    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'style', expect.stringMatching(/^Mix — /)));
+    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'style', expect.stringMatching(/^Mix — /), 'mp3'));
   });
 
   it('locks the mix to playlist order, disabling the style select and passing order_mode to createJob', async () => {
@@ -561,7 +561,7 @@ describe('PlaylistsView integration flows', () => {
     expect(screen.getByText(/Order locked to playlist/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle('BoogieMix is experimental'));
-    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'playlist', expect.stringMatching(/^Mix — /)));
+    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'club_blend', 'high_quality', 16, 'playlist', expect.stringMatching(/^Mix — /), 'mp3'));
   });
 
   it('searches and adds tracks from the Add Tracks panel', async () => {
@@ -671,8 +671,9 @@ describe('PlaylistsView integration flows', () => {
     fireEvent.change(screen.getByTitle('BoogieMix style'), { target: { value: 'chill_blend' } });
     fireEvent.change(screen.getByTitle('BoogieMix quality'), { target: { value: 'high_quality' } });
     fireEvent.change(screen.getByTitle('Transition length'), { target: { value: '45' } });
+    fireEvent.change(screen.getByTitle('File format'), { target: { value: 'flac' } });
     fireEvent.click(screen.getByTitle('BoogieMix is experimental'));
-    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'chill_blend', 'high_quality', 45, 'style', expect.stringMatching(/^Mix — /)));
+    await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'chill_blend', 'high_quality', 45, 'style', expect.stringMatching(/^Mix — /), 'flac'));
     // The compact status line shows just the step; strategy/energy-curve/anthem detail is hover-only.
     expect(await screen.findByText('BoogieMix — AI plan 50%')).toBeInTheDocument();
     fireEvent.mouseEnter(screen.getByTestId('boogiemix-status'));

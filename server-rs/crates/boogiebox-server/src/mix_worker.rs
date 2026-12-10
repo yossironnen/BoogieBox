@@ -202,6 +202,7 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         mix_quality,
         order_mode,
         requested_name,
+        output_format,
     ) = {
         let conn = lock_db(&state.db)?;
         if is_mix_job_canceled(&conn, job_id).map_err(|e| e.to_string())? {
@@ -211,7 +212,7 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         conn.query_row(
             "SELECT playlist_id, user_id, default_crossfade_sec,
                     COALESCE(mix_style,'club_blend'), COALESCE(mix_quality,'standard'),
-                    COALESCE(order_mode,'style'), requested_name
+                    COALESCE(order_mode,'style'), requested_name, COALESCE(output_format,'mp3')
              FROM mix_jobs WHERE id=?1",
             rusqlite::params![job_id],
             |r| {
@@ -223,6 +224,7 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
                 ))
             },
         )
@@ -255,6 +257,9 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
     if tracks.len() < 2 {
         return Err("Playlist needs at least 2 tracks".into());
     }
+    if cfg!(windows) {
+        check_windows_command_line(tracks.iter().map(|t| t.file_path.as_str()))?;
+    }
 
     // Held for the rest of this build (dropped when this function returns,
     // any path) so the background/library-sweep paths of bpm_analysis,
@@ -276,6 +281,18 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         )
         .ok();
     }
+
+    // Sound profiles (Deep Analysis 2.0) for this mix's unprofiled tracks, alongside the waits below; awaited
+    // before the planner asks how alike the tracks sound. Bounded by its own budget, so it never blocks the build.
+    let track_ids: Vec<String> = tracks.iter().map(|t| t.track_id.to_string()).collect();
+    let profile_pass = {
+        let db = state.db.clone();
+        let ids = track_ids.clone();
+        let cancel = state.cancel.clone();
+        tokio::spawn(
+            async move { crate::sound_profiles::profile_mix_tracks(&db, &ids, &cancel).await },
+        )
+    };
 
     if mix_quality == "high_quality" {
         let wait_ms = {
@@ -409,7 +426,17 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
     adopt_beat_grid_bpm(&mut analyses, &deep_features);
 
     // ── Sound profiles (Deep Analysis 2.0): how alike the tracks sound ───────
-    let track_ids: Vec<String> = tracks.iter().map(|t| t.track_id.to_string()).collect();
+    let profiled = profile_pass.await.unwrap_or(0);
+    if profiled > 0 {
+        let conn = lock_db(&state.db)?;
+        append_mix_job_log(
+            &conn,
+            job_id,
+            "info",
+            &format!("Profiled {profiled} tracks for sound similarity"),
+        )
+        .ok();
+    }
     let sound = crate::sound_profiles::mix_affinity(&state.db, &track_ids).await;
     tracing::info!(
         "[mix_worker] sound profiles for {}/{} tracks",
@@ -590,7 +617,14 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let output_name = format!("playlist-{}-mix-{}-{}.mp3", playlist_id, job_id, ts);
+    let output_format = MixFormat::from_stored(&output_format);
+    let output_name = format!(
+        "playlist-{}-mix-{}-{}.{}",
+        playlist_id,
+        job_id,
+        ts,
+        output_format.extension()
+    );
     let output_path = out_dir.join(&output_name);
 
     if debug_candidates_enabled && !debug_steps.is_empty() {
@@ -659,6 +693,7 @@ async fn do_process_mix_job(state: &PostScanState, job_id: &EntityId) -> Result<
         &output_path,
         &playlist_name,
         &rendered_date,
+        output_format,
     )
     .await
     .map_err(|e| format!("Render failed: {e}"))?;
@@ -4021,6 +4056,90 @@ struct RenderedTrackPlacement {
     crossfade_out_sec: f64,
 }
 
+/// A mix's file format (`mix_jobs.output_format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MixFormat {
+    /// 320 kbps.
+    Mp3,
+    /// 16-bit; the render's 44.1 kHz output.
+    Flac,
+}
+
+impl MixFormat {
+    fn from_stored(value: &str) -> Self {
+        if boogiebox_db::boogiemix::mix_output_format(value) == "flac" {
+            Self::Flac
+        } else {
+            Self::Mp3
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Flac => "flac",
+        }
+    }
+
+    fn codec_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Mp3 => &["-c:a", "libmp3lame", "-b:a", "320k"],
+            Self::Flac => &[
+                "-c:a",
+                "flac",
+                "-sample_fmt",
+                "s16",
+                "-compression_level",
+                "5",
+            ],
+        }
+    }
+}
+
+/// Windows' command-line limit in UTF-16 units, less room for FFmpeg's path, the graph file, tags and output path.
+const WINDOWS_INPUT_ARGS_BUDGET: usize = 32_767 - 4_096;
+
+/// Windows only: the render's input paths go on FFmpeg's command line, so a very long playlist of long paths is
+/// refused with a clear message (checked when the job starts, before any analysis) instead of os error 206 from
+/// the spawn.
+fn check_windows_command_line<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut tracks = 0usize;
+    // `-i` and the path, each possibly quoted and followed by a space.
+    let len: usize = paths
+        .into_iter()
+        .inspect(|_| tracks += 1)
+        .map(|path| path.encode_utf16().count() + 3 + 5)
+        .sum();
+    if len > WINDOWS_INPUT_ARGS_BUDGET {
+        return Err(format!(
+            "The file paths of these {tracks} tracks are too long together for one mix on Windows. \
+             Split the playlist into shorter ones and mix them separately."
+        ));
+    }
+    Ok(())
+}
+
+/// The render's filter graph in a temp file, removed on drop.
+struct FilterGraphFile {
+    path: PathBuf,
+}
+
+impl FilterGraphFile {
+    async fn write(job_id: &EntityId, graph: &str) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("boogiemix-{job_id}.ffgraph"));
+        tokio::fs::write(&path, graph)
+            .await
+            .map_err(|e| format!("Could not write the mix filter graph: {e}"))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for FilterGraphFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn render_mix(
     state: &PostScanState,
@@ -4033,6 +4152,7 @@ async fn render_mix(
     out_path: &Path,
     playlist_name: &str,
     rendered_date: &str,
+    output_format: MixFormat,
 ) -> Result<(u64, Vec<RenderedTrackPlacement>), String> {
     let n = tracks.len();
     let transitions = &plan.transitions;
@@ -4156,6 +4276,19 @@ async fn render_mix(
         input_args.push("-i".into());
         input_args.push(track.file_path.clone());
     }
+    if cfg!(windows) {
+        check_windows_command_line(tracks.iter().take(n).map(|t| t.file_path.as_str()))?;
+    }
+
+    // The graph goes in a file: a long playlist's graph alone passes Windows' command-line limit (os error 206 at
+    // 100 tracks). Removed when this function returns, any path.
+    let graph_file = FilterGraphFile::write(job_id, &filter_complex).await?;
+    let graph_option = {
+        let ffmpeg = ffmpeg.to_path_buf();
+        tokio::task::spawn_blocking(move || crate::ffmpeg::filter_complex_file_option(&ffmpeg))
+            .await
+            .map_err(|e| e.to_string())?
+    };
 
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-hide_banner", "-y"]);
@@ -4163,14 +4296,11 @@ async fn render_mix(
         cmd.arg(arg);
     }
     let metadata_args = render_metadata_args(playlist_name, rendered_date);
-    cmd.args([
-        "-filter_complex",
-        filter_complex.as_str(),
-        "-map",
-        "[mixout]",
-    ]);
+    cmd.arg(graph_option)
+        .arg(&graph_file.path)
+        .args(["-map", "[mixout]"]);
     cmd.args(metadata_args.iter().map(String::as_str));
-    cmd.args(["-c:a", "libmp3lame", "-b:a", "320k"]);
+    cmd.args(output_format.codec_args());
     cmd.arg(out_path);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -4337,6 +4467,53 @@ pub(crate) fn get_mix_output_dir_fn(db: &DbPool, db_folder: Option<&PathBuf>) ->
 mod tests {
     use super::*;
     use boogiebox_db::boogiemix::{KeyNeural, StemSummary, StemWindow};
+
+    fn paths(tracks: usize, path_len: usize) -> Vec<String> {
+        vec!["x".repeat(path_len); tracks]
+    }
+
+    #[test]
+    fn a_long_playlist_fits_windows_until_its_paths_alone_are_too_long() {
+        // The measured failing case: 100 NAS paths, 218 characters at most.
+        assert!(check_windows_command_line(paths(100, 218).iter().map(String::as_str)).is_ok());
+        let err =
+            check_windows_command_line(paths(200, 160).iter().map(String::as_str)).unwrap_err();
+        assert!(err.contains("200 tracks"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_filter_graph_file_is_removed_when_dropped_and_ffmpeg_reads_it() {
+        let job_id = coerce_entity_id("graph-file-test");
+        // A graph longer than Windows' whole command line.
+        let graph = format!(
+            "anullsrc=r=44100:cl=stereo,atrim=duration=0.2{},anull[mixout]",
+            ",anull".repeat(6_000)
+        );
+        let file = FilterGraphFile::write(&job_id, &graph).await.unwrap();
+        let path = file.path.clone();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), graph);
+
+        let ffmpeg = resolve_ffmpeg();
+        if crate::ffmpeg::ffmpeg_available() {
+            let out = std::env::temp_dir().join("boogiemix-graph-file-test.wav");
+            let status = Command::new(&ffmpeg)
+                .args(["-hide_banner", "-y"])
+                .arg(crate::ffmpeg::filter_complex_file_option(&ffmpeg))
+                .arg(&path)
+                .args(["-map", "[mixout]"])
+                .arg(&out)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success(), "ffmpeg read the graph file");
+            let _ = std::fs::remove_file(out);
+        }
+        drop(file);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn unix_millis_to_ymd_formats_known_dates() {
@@ -4552,6 +4729,69 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mix_formats_name_and_encode_as_stored() {
+        assert_eq!(MixFormat::from_stored("flac"), MixFormat::Flac);
+        assert_eq!(MixFormat::from_stored("mp3"), MixFormat::Mp3);
+        assert_eq!(MixFormat::from_stored("bogus"), MixFormat::Mp3);
+        assert_eq!(MixFormat::Flac.extension(), "flac");
+        assert!(MixFormat::Mp3.codec_args().contains(&"libmp3lame"));
+    }
+
+    /// A FLAC mix is 16-bit FLAC at the render's 44.1 kHz and carries the mix's tags (Vorbis comments).
+    #[tokio::test]
+    async fn a_flac_mix_is_16_bit_flac_with_the_mix_tags() {
+        if !crate::ffmpeg::ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not available on this machine");
+            return;
+        }
+        let ffmpeg = crate::ffmpeg::resolve_ffmpeg();
+        let ffprobe = crate::ffmpeg::resolve_ffprobe();
+        let out =
+            std::env::temp_dir().join(format!("boogiemix-flac-test-{}.flac", std::process::id()));
+        let render = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-y", "-f", "lavfi", "-i"])
+            .arg("sine=frequency=440:duration=1,aresample=44100")
+            .args(render_metadata_args("Road Trip", "2026-09-02"))
+            .args(MixFormat::Flac.codec_args())
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            render.status.success(),
+            "{}",
+            String::from_utf8_lossy(&render.stderr)
+        );
+        let probe = Command::new(&ffprobe)
+            .args([
+                "-v",
+                "quiet",
+                "-show_entries",
+                "stream=codec_name,sample_fmt,sample_rate:format_tags=album,artist",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(&out)
+            .output()
+            .await
+            .unwrap();
+        let info = String::from_utf8_lossy(&probe.stdout).to_lowercase();
+        let _ = std::fs::remove_file(&out);
+        for expected in [
+            "codec_name=flac",
+            "sample_fmt=s16",
+            "sample_rate=44100",
+            "album=road trip",
+            "artist=boogiebox boogiemix",
+        ] {
+            assert!(info.contains(expected), "{expected} missing from {info}");
+        }
     }
 
     fn analysis(id: &str, bpm: f64) -> TrackMixAnalysis {

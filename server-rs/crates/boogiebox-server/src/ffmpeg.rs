@@ -44,6 +44,47 @@ fn tool_available(path: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The option that reads a filter graph from a file, for graphs too long for a command line (Windows stops at
+/// 32,767 characters): `-/filter_complex` from FFmpeg 7, where `-filter_complex_script` is deprecated, and
+/// `-filter_complex_script` before it. Asks `ffmpeg -version` once per FFmpeg path.
+pub fn filter_complex_file_option(ffmpeg: &Path) -> &'static str {
+    static CACHE: std::sync::Mutex<Option<(PathBuf, &'static str)>> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((path, option)) = cache.as_ref() {
+        if path == ffmpeg {
+            return option;
+        }
+    }
+    // Path comes from resolve_tool's fixed candidate list, never from user input.
+    // nosemgrep: boogiebox-rust-dynamic-command
+    let banner = Command::new(ffmpeg)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    let option = filter_complex_file_option_for(&banner);
+    *cache = Some((ffmpeg.to_path_buf(), option));
+    option
+}
+
+/// [`filter_complex_file_option`] for a `-version` banner. A version that doesn't read as a number (a git build
+/// such as `N-118000-g…`, or no answer) gets the current form.
+fn filter_complex_file_option_for(banner: &str) -> &'static str {
+    let major = banner
+        .split_whitespace()
+        .skip_while(|word| *word != "version")
+        .nth(1)
+        .map(|v| v.trim_start_matches('n'))
+        .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse::<u32>().ok());
+    match major {
+        Some(major) if major < 7 => "-filter_complex_script",
+        _ => "-/filter_complex",
+    }
+}
+
 /// `PATH` with the folder of BoogieBox's own FFmpeg first, for Python helpers that run `ffmpeg`/`ffprobe` by name
 /// (madmom reads audio files through `ffmpeg`, and the Windows service has no FFmpeg on `PATH`). `None` when FFmpeg
 /// was only found by name, so it is on `PATH` already or nowhere.
@@ -724,6 +765,30 @@ pub fn parse_ebur128_summary(stderr: &str) -> Option<boogiebox_db::loudness::Mea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_graph_files_use_the_option_the_ffmpeg_version_knows() {
+        let cases = [
+            (
+                "ffmpeg version 8.1.2-essentials_build-www.gyan.dev Copyright (c) 2000-2026",
+                "-/filter_complex",
+            ),
+            ("ffmpeg version n7.1 Copyright", "-/filter_complex"),
+            (
+                "ffmpeg version 6.1.1-3ubuntu5 Copyright",
+                "-filter_complex_script",
+            ),
+            (
+                "ffmpeg version 4.4.2-0ubuntu0.22.04.1 Copyright",
+                "-filter_complex_script",
+            ),
+            ("ffmpeg version N-118000-gabc Copyright", "-/filter_complex"),
+            ("", "-/filter_complex"),
+        ];
+        for (banner, option) in cases {
+            assert_eq!(filter_complex_file_option_for(banner), option, "{banner}");
+        }
+    }
 
     #[test]
     fn the_ffmpeg_folder_goes_first_on_path() {

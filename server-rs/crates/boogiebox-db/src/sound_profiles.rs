@@ -85,6 +85,65 @@ pub fn tracks_needing_profiles(
     Ok(out)
 }
 
+/// Of `ids` (a mix's tracks), the ones whose profile is missing or out of date, as the tracks that own the profile
+/// (a copy's preferred track), each once, in the order of `ids`. Unknown ids are left out.
+pub fn tracks_needing_profiles_among(
+    conn: &Connection,
+    model: &str,
+    model_version: i64,
+    ids: &[String],
+) -> rusqlite::Result<Vec<ProfileWork>> {
+    let mut found: HashMap<String, ProfileWork> = HashMap::new();
+    for chunk in ids.chunks(IN_CHUNK) {
+        // Numbered after ?1 and ?2: a bare `?` here would be numbered before them.
+        let slots = (3..chunk.len() + 3)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT s.id, t.id, t.file_path, t.duration FROM tracks s
+             JOIN tracks t ON t.id = COALESCE(s.copy_of, s.id)
+             LEFT JOIN track_sound_profiles p ON p.track_id = t.id
+             WHERE s.id IN ({slots})
+               AND (p.track_id IS NULL OR p.model <> ?1 OR p.model_version <> ?2
+                    OR p.file_fingerprint <> {FINGERPRINT_SQL})"
+        );
+        let values: Vec<rusqlite::types::Value> = [
+            rusqlite::types::Value::from(model.to_string()),
+            rusqlite::types::Value::from(model_version),
+        ]
+        .into_iter()
+        .chain(
+            chunk
+                .iter()
+                .map(|id| rusqlite::types::Value::from(id.clone())),
+        )
+        .collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ProfileWork {
+                    track_id: row.get(1)?,
+                    file_path: row.get(2)?,
+                    duration: row.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (source, work) = row?;
+            found.insert(source, work);
+        }
+    }
+    let mut seen = HashSet::new();
+    Ok(ids
+        .iter()
+        .filter_map(|id| found.get(id))
+        .filter(|work| seen.insert(work.track_id.clone()))
+        .cloned()
+        .collect())
+}
+
 /// Stores profiles in one short transaction. A track deleted meanwhile is skipped; a profile of the wrong size
 /// is refused. Returns how many were written.
 pub fn record_profiles(
@@ -322,6 +381,29 @@ mod tests {
             ids(&tracks_needing_profiles(&conn, MODEL, 1, 1, &skip).unwrap()),
             ["t3"]
         );
+    }
+
+    #[test]
+    fn a_mixs_tracks_needing_profiles_follow_its_order_through_copies() {
+        let conn = db();
+        let mix = |list: &[&str], version: i64| {
+            let list: Vec<String> = list.iter().map(|s| (*s).to_string()).collect();
+            tracks_needing_profiles_among(&conn, MODEL, version, &list).unwrap()
+        };
+        // A copy stands in for its preferred track, once; unknown ids are left out.
+        assert_eq!(
+            ids(&mix(&["t3", "t2b", "gone", "t2", "t1"], 1)),
+            ["t3", "t2", "t1"]
+        );
+        record_profiles(&conn, MODEL, 1, &[("t2".into(), profile(2))]).unwrap();
+        assert_eq!(ids(&mix(&["t2b", "t1"], 1)), ["t1"]);
+        assert_eq!(mix(&["t1"], 1)[0].duration, 200.04);
+        assert_eq!(
+            ids(&mix(&["t2b"], 2)),
+            ["t2"],
+            "an old version counts as missing"
+        );
+        assert!(mix(&[], 1).is_empty());
     }
 
     #[test]

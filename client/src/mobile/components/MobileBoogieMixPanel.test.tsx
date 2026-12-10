@@ -158,6 +158,9 @@ describe('MobileBoogieMixPanel', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'BoogieMix transition length' }), {
       target: { value: '24' },
     });
+    fireEvent.change(screen.getByRole('combobox', { name: 'BoogieMix file format' }), {
+      target: { value: 'flac' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Build Some Electro' }));
 
     await waitFor(() => expect(boogieMixMock.createJob).toHaveBeenCalledWith(
@@ -165,6 +168,9 @@ describe('MobileBoogieMixPanel', () => {
       'long_build',
       'high_quality',
       24,
+      'style',
+      undefined,
+      'flac',
     ));
     expect(await screen.findByText('Mix done')).toBeInTheDocument();
     expect(screen.getByText('Deep analysis used', { exact: false })).toBeInTheDocument();

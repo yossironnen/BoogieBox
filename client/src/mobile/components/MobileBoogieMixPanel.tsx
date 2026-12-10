@@ -17,6 +17,7 @@ import MobileConfirmationSheet from './MobileConfirmationSheet';
 
 type MixStyle = 'chill_blend' | 'club_blend' | 'long_build' | 'safe_mix';
 type MixQuality = 'standard' | 'high_quality';
+type MixFormat = 'mp3' | 'flac';
 
 const ACTIVE_JOB_STATUSES = ['pending', 'analyzing', 'planning', 'rendering'] as const;
 const CANCELABLE_JOB_STATUSES = ['pending', 'analyzing', 'planning'] as const;
@@ -64,6 +65,7 @@ export default function MobileBoogieMixPanel({
   const [loadingReadiness, setLoadingReadiness] = useState(false);
   const [mixStyle, setMixStyle] = useState<MixStyle>('club_blend');
   const [mixQuality, setMixQuality] = useState<MixQuality>('standard');
+  const [mixFormat, setMixFormat] = useState<MixFormat>('mp3');
   const [mixCrossfade, setMixCrossfade] = useState(16);
   const [deepStatus, setDeepStatus] = useState<BoogieMixDeepAnalysisStatus | null>(null);
   const [deepProgress, setDeepProgress] = useState<PlaylistDeepAnalysisProgress | null>(null);
@@ -178,7 +180,7 @@ export default function MobileBoogieMixPanel({
     if (!boogieMix || trackCount < 2 || activeJob) return;
     setMixError('');
     try {
-      const created = await boogieMix.createJob(playlistId, mixStyle, mixQuality, mixCrossfade);
+      const created = await boogieMix.createJob(playlistId, mixStyle, mixQuality, mixCrossfade, 'style', undefined, mixFormat);
       setMixJobId(created.jobId);
       const job = await boogieMix.getJob(created.jobId);
       setMixJob(job);
@@ -281,7 +283,7 @@ export default function MobileBoogieMixPanel({
                     <option value="high_quality">High Quality</option>
                   </select>
                 </label>
-                <label style={{ ...S.fieldLabel, gridColumn: '1 / -1' }}>
+                <label style={S.fieldLabel}>
                   <span>Transition length</span>
                   <select
                     aria-label="BoogieMix transition length"
@@ -292,6 +294,18 @@ export default function MobileBoogieMixPanel({
                     {[8, 12, 16, 24, 32, 45].map((seconds) => (
                       <option key={seconds} value={seconds}>{seconds}s blend</option>
                     ))}
+                  </select>
+                </label>
+                <label style={S.fieldLabel}>
+                  <span>File format</span>
+                  <select
+                    aria-label="BoogieMix file format"
+                    value={mixFormat}
+                    style={S.select}
+                    onChange={(event) => setMixFormat(event.currentTarget.value as MixFormat)}
+                  >
+                    <option value="mp3">MP3</option>
+                    <option value="flac">FLAC</option>
                   </select>
                 </label>
               </div>
@@ -332,6 +346,7 @@ export default function MobileBoogieMixPanel({
                     <div style={S.meta}>
                       {mixJob.mix_quality === 'high_quality' ? 'High Quality' : 'Standard'}
                       {mixJob.used_deep_analysis ? ' · Deep analysis used' : ' · Standard analysis path'}
+                      {mixJob.output_format === 'flac' ? ' · FLAC' : ''}
                     </div>
                   ) : null}
                   {mixJob.status === 'failed' && mixJob.last_message ? <div role="alert" style={S.error}>{mixJob.last_message}</div> : null}

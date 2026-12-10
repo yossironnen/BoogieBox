@@ -296,7 +296,7 @@ the same file; "Analyse all" and library or playlist runs still retry it.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/boogiemix/create` | Create a BoogieMix job (generic). |
-| `POST` | `/api/playlists/{id}/boogiemix/jobs` | Create a BoogieMix job for a specific playlist. A smart playlist's job keeps the tracks picked at request time; if one of them later leaves the library or moves, the job fails instead of mixing something else. |
+| `POST` | `/api/playlists/{id}/boogiemix/jobs` | Create a BoogieMix job for a specific playlist. A smart playlist's job keeps the tracks picked at request time; if one of them later leaves the library or moves, the job fails instead of mixing something else. Body: `style`, `quality` (`standard`/`high_quality`), `default_crossfade_sec`, `order_mode`, `name`, `format` (`mp3` = 320 kbps, default; `flac` = 16-bit 44.1 kHz). The job carries `output_format`. On Windows a playlist whose file paths together pass the command-line limit (~175 long NAS paths) fails at once with a message to split it. |
 | `GET` | `/api/boogiemix/jobs/{jobId}` | Fetch BoogieMix job status, transitions, and logs. |
 | `POST` | `/api/boogiemix/jobs/{jobId}/cancel` | Cancel a running or pending BoogieMix job. |
 | `GET` | `/api/playlists/{id}/boogiemix/outputs` | List rendered mix outputs for a playlist. |

@@ -3658,6 +3658,7 @@ mod tests {
                 8,
                 "club_blend",
                 "standard",
+                "mp3",
                 "playlist",
                 None,
             )
@@ -3843,6 +3844,7 @@ mod tests {
                 8,
                 "club_blend",
                 "standard",
+                "mp3",
                 "playlist",
                 None,
             )
