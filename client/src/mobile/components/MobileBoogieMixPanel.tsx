@@ -55,10 +55,13 @@ export default function MobileBoogieMixPanel({
   playlistId,
   playlistName,
   trackCount,
+  flacHint = '',
 }: {
   playlistId: EntityId;
   playlistName: string;
   trackCount: number;
+  /** The FLAC hint for this playlist's lossy tracks (`flacLossyHint`); empty when all are lossless. */
+  flacHint?: string;
 }) {
   const boogieMix = api.boogiemix;
   const [expanded, setExpanded] = useState(false);
@@ -308,6 +311,9 @@ export default function MobileBoogieMixPanel({
                     <option value="flac">FLAC</option>
                   </select>
                 </label>
+                {mixFormat === 'flac' && flacHint ? (
+                  <div style={{ ...S.meta, gridColumn: '1 / -1' }}>{flacHint}</div>
+                ) : null}
               </div>
 
               {highQualityWarning ? <div role="status" style={S.warning}>{highQualityWarning}</div> : null}

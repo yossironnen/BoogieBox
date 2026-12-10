@@ -2,7 +2,7 @@
  * Defines the Playlists View React component and related UI helpers.
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api';
 import type { Playlist, PlaylistSnapshot, PlaylistTrack, Track, CrossfadeMode, BoogieMixDeepAnalysisStatus, BoogieMixFormat, BoogieMixJob, BoogieMixOutput, ClientEntityId, PlaylistDeepAnalysisProgress } from '../types';
@@ -25,6 +25,7 @@ import SteerPills, { STEER_ADDED_ROW, SteerAddedDot, SteerChangedChip } from './
 import { isQueueFrom } from '../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../hooks/useSmartCardSummaries';
 import { ArtistLinks, WRAP_LINKS } from '../credits/ArtistLinks';
+import { flacLossyHint } from '../boogieMixFormat';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -1097,6 +1098,7 @@ function PlaylistDetail({
   );
   const analyzedTrackCount = tracks.filter(t => t.has_deep_analysis).length;
   const playlistNotAnalyzed = tracks.length > 0 && analyzedTrackCount === 0;
+  const flacHint = useMemo(() => (mixFormat === 'flac' ? flacLossyHint(tracks) : ''), [mixFormat, tracks]);
   const usedDeepAnalysis = Boolean(mixJob?.used_deep_analysis);
   const planSummary = mixJob?.plan_summary;
   const energyCurvePhases = planSummary?.energyCurvePhases ?? [];
@@ -1366,18 +1368,23 @@ function PlaylistDetail({
           </select>
             <span id="boogiemix-quality-hint" style={{ fontSize: 12, color: 'var(--text-muted)' }}>Standard won&rsquo;t wait for deep analysis, so unanalyzed tracks skip its extra precision.</span>
           </div>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, color: 'var(--text-muted)' }}>
-            File format
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, color: 'var(--text-muted)' }}>
+            <label htmlFor="boogiemix-format-select">File format</label>
             <select
+            id="boogiemix-format-select"
             value={mixFormat}
             onChange={(e) => setMixFormat(e.target.value as BoogieMixFormat)}
             style={{ ...PD.select, minWidth: 164 }}
             title="File format"
+            aria-describedby={flacHint ? 'boogiemix-format-hint' : undefined}
           >
             <option value="mp3">MP3 (320 kbps)</option>
             <option value="flac">FLAC (lossless, about 3× larger)</option>
           </select>
-          </label>
+            {flacHint && (
+              <span id="boogiemix-format-hint" style={{ fontSize: 12, color: 'var(--text-muted)' }}>{flacHint}</span>
+            )}
+          </div>
           <label style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 14, color: 'var(--text-muted)' }}>
             Transition length
             <select

@@ -73,6 +73,7 @@ const trackA = {
   album: 'Album A',
   duration: 120,
   file_name: 'alpha-one.mp3',
+  format: 'FLAC',
 };
 
 const trackB = {
@@ -84,6 +85,7 @@ const trackB = {
   album: 'Album A',
   duration: 180,
   file_name: 'alpha-two.mp3',
+  format: 'MP3',
 };
 
 
@@ -671,7 +673,10 @@ describe('PlaylistsView integration flows', () => {
     fireEvent.change(screen.getByTitle('BoogieMix style'), { target: { value: 'chill_blend' } });
     fireEvent.change(screen.getByTitle('BoogieMix quality'), { target: { value: 'high_quality' } });
     fireEvent.change(screen.getByTitle('Transition length'), { target: { value: '45' } });
+    const lossyHint = '1 of 2 tracks are MP3; those parts of the mix keep MP3 quality.';
+    expect(screen.queryByText(lossyHint)).not.toBeInTheDocument();
     fireEvent.change(screen.getByTitle('File format'), { target: { value: 'flac' } });
+    expect(screen.getByText(lossyHint)).toBeInTheDocument();
     fireEvent.click(screen.getByTitle('BoogieMix is experimental'));
     await waitFor(() => expect(apiMock.boogiemix.createJob).toHaveBeenCalledWith('1', 'chill_blend', 'high_quality', 45, 'style', expect.stringMatching(/^Mix — /), 'flac'));
     // The compact status line shows just the step; strategy/energy-curve/anthem detail is hover-only.

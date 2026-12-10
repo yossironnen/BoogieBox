@@ -176,6 +176,17 @@ describe('MobileBoogieMixPanel', () => {
     expect(screen.getByText('Deep analysis used', { exact: false })).toBeInTheDocument();
   });
 
+  it('shows the lossy-tracks hint only once FLAC is chosen', async () => {
+    boogieMixMock.listOutputs.mockResolvedValue([]);
+    const hint = '1 of 3 tracks are MP3; those parts of the mix keep MP3 quality.';
+    render(<MobileBoogieMixPanel playlistId="7" playlistName="Some Electro" trackCount={3} flacHint={hint} />);
+    fireEvent.click(screen.getByRole('button', { name: /Build a BoogieMix/i }));
+    const format = await screen.findByRole('combobox', { name: 'BoogieMix file format' });
+    expect(screen.queryByText(hint)).not.toBeInTheDocument();
+    fireEvent.change(format, { target: { value: 'flac' } });
+    expect(screen.getByText(hint)).toBeInTheDocument();
+  });
+
   it('cancels an active planning job and formats queued readiness states', async () => {
     boogieMixMock.listOutputs.mockResolvedValue([]);
     boogieMixMock.getJob

@@ -27,6 +27,7 @@ import { useSteer } from '../../hooks/useSteer';
 import SteerPills, { STEER_ADDED_ROW, SteerAddedDot, SteerChangedChip } from '../../components/SteerPills';
 import { isQueueFrom } from '../../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../../hooks/useSmartCardSummaries';
+import { flacLossyHint } from '../../boogieMixFormat';
 
 type LoadedPlaylist = { playlist: Playlist; tracks: PlaylistTrack[]; refreshError: boolean };
 
@@ -411,6 +412,7 @@ export default function MobilePlaylistsView({
     return sortPlaylistTracks(visible, sortMode);
   }, [selection.tracks, sortMode, trackFilter]);
   const existingTrackIds = useMemo(() => new Set(selection.tracks.map((track) => track.id)), [selection.tracks]);
+  const flacHint = useMemo(() => flacLossyHint(selection.tracks), [selection.tracks]);
 
   const persistReorder = useCallback(async (from: number, to: number) => {
     if (!selection.playlist || from === to || from < 0 || to < 0 || to >= selection.tracks.length) return;
@@ -795,6 +797,7 @@ export default function MobilePlaylistsView({
           playlistId={selection.playlist.id}
           playlistName={selection.playlist.name}
           trackCount={selection.tracks.length}
+          flacHint={flacHint}
         />
 
         {selectedSmart && selection.playlist ? (
