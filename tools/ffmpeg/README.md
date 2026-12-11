@@ -17,8 +17,10 @@ Download a selected Windows FFmpeg build and place `ffmpeg.exe`, `ffprobe.exe`, 
 Download the pinned FFmpeg 8.1.2 essentials build:
 
 ```text
-https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip
+https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip
 ```
+
+(Gyan's GitHub releases keep every version; gyan.dev itself only hosts the latest, so its versioned links stop working after the next release.)
 
 Verify it against the published SHA-256 before extracting:
 

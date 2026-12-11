@@ -10,6 +10,10 @@ echo Press Enter to accept the default answer for each prompt.
 echo.
 
 call :require_windows
+REM Launched from PowerShell 7, PSModulePath points at PS7 modules that Windows PowerShell 5.1
+REM cannot load (Get-FileHash, Expand-Archive...). Unset, 5.1 rebuilds its own default.
+set "PSModulePath="
+call :refresh_path
 
 call :ensure_git
 if errorlevel 1 exit /b 1
@@ -178,6 +182,16 @@ if errorlevel 1 (
     echo [ERROR] Failed to install %~2.
     exit /b 1
 )
+call :refresh_path
+exit /b 0
+
+:refresh_path
+REM winget installs update the registry PATH, not this session's: reload it so later steps find the new tools.
+set "NEW_PATH="
+for /f "usebackq delims=" %%P in (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')"`) do set "NEW_PATH=%%P"
+if defined NEW_PATH set "PATH=%NEW_PATH%"
+set "NEW_PATH="
+if exist "%USERPROFILE%\.cargo\bin\rustup.exe" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 exit /b 0
 
 :install_build_tools
@@ -192,12 +206,22 @@ if errorlevel 1 (
 exit /b 0
 
 :install_semgrep
-where python >nul 2>&1
-if errorlevel 1 (
+rem Resolve a real interpreter: a fresh winget install is not on this session's PATH,
+rem and "python" may be the Microsoft Store stub in WindowsApps.
+set "PY_EXE="
+for %%V in (314 313 312) do (
+    if not defined PY_EXE if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" set "PY_EXE=%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe"
+    if not defined PY_EXE if exist "%ProgramFiles%\Python%%V\python.exe" set "PY_EXE=%ProgramFiles%\Python%%V\python.exe"
+)
+if not defined PY_EXE (
+    python -c "import sys" >nul 2>&1 && set "PY_EXE=python"
+)
+if not defined PY_EXE (
     echo [ERROR] Python is not available. Install Python first, then rerun this step.
     exit /b 1
 )
-python -m pip install --user --upgrade pip semgrep
+echo Using Python: %PY_EXE%
+"%PY_EXE%" -m pip install --user --upgrade pip semgrep
 if errorlevel 1 (
     echo [ERROR] Failed to install Semgrep.
     exit /b 1
@@ -277,13 +301,14 @@ if errorlevel 1 exit /b 1
 exit /b 0
 
 :download_ffmpeg
-REM Pinned to gyan.dev's versioned FFmpeg 8.1.2 essentials build; verified against
-REM its published SHA-256 so a corrupted/tampered download fails loudly.
+REM Pinned to Gyan's FFmpeg 8.1.2 essentials build; verified against its published
+REM SHA-256 so a corrupted/tampered download fails loudly. Fetched from Gyan's GitHub
+REM release (GyanD/codexffmpeg), which keeps old versions; gyan.dev only hosts the latest.
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop';" ^
   "$dir=Join-Path $PWD 'tools\ffmpeg'; New-Item -ItemType Directory -Force $dir | Out-Null;" ^
   "$zip=Join-Path $env:TEMP 'boogiebox-ffmpeg-8.1.2-essentials.zip';" ^
-  "$url='https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip';" ^
+  "$url='https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip';" ^
   "$expectedSha256='db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec';" ^
   "Invoke-WebRequest -Uri $url -OutFile $zip;" ^
   "$actualSha256=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower();" ^

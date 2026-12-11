@@ -6,6 +6,12 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// Node 25+ defines its own (undefined without --localstorage-file) localStorage global,
+// which hides jsdom's in test workers. Turn it off where the flag exists.
+const noNodeWebStorage = process.allowedNodeEnvironmentFlags.has('--no-experimental-webstorage')
+  ? ['--no-experimental-webstorage']
+  : []
+
 export default defineConfig({
   plugins: [react()],
   server: {
@@ -31,6 +37,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    execArgv: noNodeWebStorage,
     setupFiles: ['./src/test/setup.ts'],
     globals: true,
     coverage: {

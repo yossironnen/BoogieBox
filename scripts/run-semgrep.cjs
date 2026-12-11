@@ -58,7 +58,14 @@ function resolveSemgrepCommand() {
 }
 
 const semgrepCommand = resolveSemgrepCommand()
-const result = spawnSync(semgrepCommand, args, { stdio: 'inherit', shell: false })
+// semgrep.exe starts its sibling `pysemgrep` by name, so the pip Scripts folder must be on PATH
+// even when semgrep itself was found by full path.
+const env = { ...process.env }
+if (path.isAbsolute(semgrepCommand)) {
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') || 'PATH'
+  env[pathKey] = [path.dirname(semgrepCommand), env[pathKey]].filter(Boolean).join(path.delimiter)
+}
+const result = spawnSync(semgrepCommand, args, { stdio: 'inherit', shell: false, env })
 
 if (result.error && result.error.code === 'ENOENT') {
   console.error('[ERROR] Semgrep CLI is required for this local build check. Install Semgrep and ensure semgrep is on PATH.')

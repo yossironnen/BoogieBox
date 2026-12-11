@@ -10,6 +10,7 @@
  *   desktop/src-tauri/Cargo.toml            — version field
  *   desktop/src-tauri/crates/boogiebox-audio/Cargo.toml — version field
  *   server-rs/Cargo.toml                    — [workspace.package] version field
+ *   server-rs/Cargo.lock, desktop/src-tauri/Cargo.lock — the project's own crate entries
  */
 
 import { readFileSync, writeFileSync } from 'fs';
@@ -71,5 +72,12 @@ patchFile('desktop/src-tauri/crates/boogiebox-audio/Cargo.toml', (s) =>
 patchFile('server-rs/Cargo.toml', (s) =>
   s.replace(/(^\[workspace\.package\][^\[]*version\s*=\s*)"[^"]+"/m, `$1"${version}"`)
 );
+
+// Cargo.lock files — the project's own crates (boogiebox*, no `source` line), so
+// `cargo fetch --locked` / `cargo build --locked` do not reject a stale lock after a bump.
+const ownCrateLockEntry = /(\[\[package\]\]\r?\nname = "boogiebox[^"]*"\r?\nversion = )"[^"]+"(?!\r?\nsource)/g;
+for (const lockFile of ['server-rs/Cargo.lock', 'desktop/src-tauri/Cargo.lock']) {
+  patchFile(lockFile, (s) => s.replace(ownCrateLockEntry, `$1"${version}"`));
+}
 
 console.log('[sync-version] Done.');
