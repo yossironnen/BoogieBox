@@ -265,7 +265,7 @@ fn replay_gain_node(values: &boogiebox_db::loudness::TrackLoudness) -> Node {
 /// Id of the per-user read-only "BoogieMix" playlist.
 pub const BOOGIEMIX_PLAYLIST_ID: &str = "bm-mixes";
 /// Song-id prefix for BoogieMix mixes.
-pub const MIX_ID_PREFIX: &str = "mx-";
+pub const MIX_ID_PREFIX: &str = boogiebox_db::play_queue::STORED_MIX_PREFIX;
 
 /// The mix id inside an `mx-…` song id.
 pub fn mix_id(song_id: &str) -> Option<&str> {

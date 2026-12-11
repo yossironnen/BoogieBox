@@ -1473,6 +1473,30 @@ async fn play_queue_round_trips_by_id_and_by_index() {
 }
 
 #[tokio::test]
+async fn a_queue_saved_by_the_web_player_reads_in_apps_without_radio_entries() {
+    let fx = Fixture::new("subsonic-web-queue").await;
+    let ids: Vec<String> = ["t1", "radio:s1", "t2"].map(String::from).to_vec();
+    boogiebox_db::play_queue::save_web_play_queue(
+        &fx.pool.lock().unwrap(),
+        "u1",
+        boogiebox_db::play_queue::WebQueueSave {
+            ids: &ids,
+            current_idx: Some(2),
+            position_ms: 4000,
+            web_state: None,
+            device_id: "dev-a",
+            client: "BoogieBox web",
+        },
+    )
+    .unwrap();
+    let q = fx.rest("getPlayQueueByIndex", "").await["playQueueByIndex"].clone();
+    assert_eq!(list_len(&q["entry"]), 2);
+    assert_eq!(q["currentIndex"], 1);
+    assert_eq!(q["position"], 4000);
+    assert_eq!(q["changedBy"], "BoogieBox web");
+}
+
+#[tokio::test]
 async fn scan_status_and_start_scan_for_library_managers_only() {
     let fx = Fixture::new("subsonic-p3-scan").await;
     let idle = fx.rest("getScanStatus", "").await["scanStatus"].clone();

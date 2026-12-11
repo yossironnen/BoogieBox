@@ -5,7 +5,7 @@
 import { deepStatus, fixtureTrack, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
 import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
-import { captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
+import { audioState, captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
 import type { Page } from '@playwright/test'
 
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Mobile tabs' })
@@ -389,4 +389,51 @@ test('Now Playing artist line offers each credited artist', async ({ page }) => 
   await expect(chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.artist) })).toBeVisible()
   await chooser.getByRole('menuitem', { name: new RegExp(EDITIONS.featured) }).click()
   await expect(page.getByRole('heading', { name: EDITIONS.featured })).toBeVisible()
+})
+
+test('a reload keeps the queue in the mini player, paused where it was', async ({ page }) => {
+  await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
+  await page.getByLabel('Artists').getByRole('button', { name: /^Mira Kestrel/ }).click()
+  await page.getByLabel('Albums').getByRole('button', { name: /^Quiet Hours/ }).click()
+  await page.getByLabel('Album tracks').getByRole('button', { name: /^Window Seat/ }).click()
+  await expectAudioPlaying(page, 1.5)
+  await page.getByRole('button', { name: 'Pause' }).first().click()
+  await expect.poll(async () => (await audioState(page))?.paused).toBe(true)
+  const pausedAt = (await audioState(page))!.currentTime
+  await expect.poll(async () => {
+    const saved = (await (await page.request.get('/api/play-queue')).json()).queue
+    return saved ? Math.abs(saved.positionSec - pausedAt) : 99
+  }).toBeLessThan(0.5)
+  expect((await (await page.request.get('/api/play-queue')).json()).queue.changedBy).toBe('BoogieBox mobile')
+
+  await page.reload()
+  await expect(tabs(page)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Open now playing for Mira Kestrel - Window Seat' })).toBeVisible()
+  await expect.poll(async () => Math.abs(((await audioState(page))?.currentTime ?? -10) - pausedAt)).toBeLessThan(0.5)
+  expect((await audioState(page))!.paused).toBe(true)
+})
+
+test('BoogieMix: FLAC file format warns about the lossy tracks in the playlist', async ({ page }) => {
+  const name = uniqueName('E2E Mobile Mix')
+  const created = await page.request.post('/api/playlists', { data: { name } })
+  expect(created.ok()).toBe(true)
+  const playlist: { id: string } = await created.json()
+  try {
+    for (const title of ['Harbor Lights', 'Antenna Bloom']) {
+      const track = await fixtureTrack(page, title)
+      expect((await page.request.post(`/api/playlists/${playlist.id}/tracks`, { data: { track_id: track.id } })).ok()).toBe(true)
+    }
+    await tabs(page).getByRole('button', { name: 'Playlists', exact: true }).click()
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    await page.getByRole('button', { name: new RegExp(`^${escaped}`) }).first().click()
+    await expect(page.getByRole('heading', { name })).toBeVisible()
+    await page.getByRole('button', { name: /Build a BoogieMix/ }).click()
+    const format = page.getByRole('combobox', { name: 'BoogieMix file format' })
+    await expect(format).toHaveValue('mp3')
+    await expect(page.getByText(/keep MP3 quality/)).toHaveCount(0)
+    await format.selectOption('flac')
+    await expect(page.getByText('1 of 2 tracks are MP3; those parts of the mix keep MP3 quality.')).toBeVisible()
+  } finally {
+    await page.request.delete(`/api/playlists/${playlist.id}`)
+  }
 })

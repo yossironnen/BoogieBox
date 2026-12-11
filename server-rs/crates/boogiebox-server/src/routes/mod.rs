@@ -15,6 +15,7 @@ pub mod log_routes;
 pub mod loudness_routes;
 pub mod music_routes;
 pub mod native_routes;
+pub mod play_queue_routes;
 pub mod playback_routes;
 pub mod playlist_routes;
 pub mod provider_routes;

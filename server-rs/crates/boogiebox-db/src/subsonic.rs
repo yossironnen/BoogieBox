@@ -1995,7 +1995,8 @@ pub struct PlayQueue {
     pub changed_by: Option<String>,
 }
 
-/// Replaces the user's saved queue. An empty `track_ids` deletes it.
+/// Replaces the user's saved queue (shared with the web player, see [`crate::play_queue`]): clears the web
+/// fields and bumps the revision. An empty `track_ids` deletes it.
 pub fn save_play_queue(
     conn: &Connection,
     user_id: &str,
@@ -2016,11 +2017,13 @@ pub fn save_play_queue(
     let current = current_idx.filter(|i| *i < stored.len()).map(|i| i as i64);
     let client: Option<String> = client.map(|c| c.chars().take(MAX_QUEUE_CLIENT_CHARS).collect());
     conn.execute(
-        "INSERT INTO subsonic_play_queues(user_id, track_ids, current_idx, position_ms, changed_at, changed_by)
-         VALUES (?1, ?2, ?3, ?4, datetime('now'), ?5)
+        "INSERT INTO subsonic_play_queues(user_id, track_ids, current_idx, position_ms, changed_at, changed_by,
+                                          device_id, web_state, revision)
+         VALUES (?1, ?2, ?3, ?4, datetime('now'), ?5, NULL, NULL, 1)
          ON CONFLICT(user_id) DO UPDATE SET
            track_ids = excluded.track_ids, current_idx = excluded.current_idx,
-           position_ms = excluded.position_ms, changed_at = excluded.changed_at, changed_by = excluded.changed_by",
+           position_ms = excluded.position_ms, changed_at = excluded.changed_at, changed_by = excluded.changed_by,
+           device_id = NULL, web_state = NULL, revision = subsonic_play_queues.revision + 1",
         params![user_id, ids, current, position_ms.max(0), client],
     )?;
     Ok(())

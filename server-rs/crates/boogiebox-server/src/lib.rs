@@ -711,6 +711,9 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         .merge(routes::playlist_routes::playlist_router(
             shared_state.clone(),
         ))
+        .merge(routes::play_queue_routes::play_queue_router(
+            shared_state.clone(),
+        ))
         .merge(routes::playback_routes::playback_router(
             shared_state.clone(),
         ))

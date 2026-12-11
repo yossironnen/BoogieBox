@@ -25,6 +25,11 @@ import { createScrobbleTracker } from './scrobbling';
 import { isLibraryTrackId, isLiveTrack, isRadioTrackId, radioStationTrack, type RadioStation } from './radioStations';
 import { favouritesStore } from './favourites';
 import { PlayOnContext, usePlayOn } from './remote/usePlayOn';
+import { useQueuePersistence } from './playQueue/useQueuePersistence';
+import { isTauriDesktop } from './platform';
+import { clientName as queueClientName } from './playQueue/queuePersistence';
+import type { RestoredQueue } from './playQueue/queuePersistence';
+import type { RepeatMode } from './playQueue/playQueueTypes';
 import { PlayOnTakeoverModal } from './remote/PlayOnTakeover';
 import type { SettingsSectionRequest } from './components/SettingsPage';
 import BrowseView, { type BrowseSpecial } from './components/BrowseView';
@@ -1194,6 +1199,26 @@ export default function App() {
   });
   // This page (or the desktop app's own engine) plays: it records plays and scrobbles itself.
   const playsHere = playOn.target.kind !== 'renderer';
+  // Shuffle and repeat live here so they are saved and restored with the queue.
+  const [shuffleRepeat, setShuffleRepeat] = useState<{ shuffled: boolean; repeatMode: RepeatMode }>({ shuffled: false, repeatMode: 'off' });
+  const setShuffled = useCallback((shuffled: boolean) => setShuffleRepeat((prev) => ({ ...prev, shuffled })), []);
+  const setRepeatMode = useCallback((repeatMode: RepeatMode) => setShuffleRepeat((prev) => ({ ...prev, repeatMode })), []);
+  const restoreSavedQueue = useCallback((state: PlayerState, restored: RestoredQueue) => {
+    // Restored paused; the track was counted where it played.
+    setLocalPlayerState(state, { alreadyRecorded: true });
+    localPositionRef.current = restored.positionSec;
+    setShuffleRepeat({ shuffled: restored.shuffled, repeatMode: restored.repeatMode });
+  }, [setLocalPlayerState]);
+  useQueuePersistence({
+    userId: currentUser && currentUser !== 'loading' && !setupRequired ? String(currentUser.id) : null,
+    playsHere,
+    playerState,
+    shuffled: shuffleRepeat.shuffled,
+    repeatMode: shuffleRepeat.repeatMode,
+    getPosition: () => localPositionRef.current,
+    clientName: queueClientName({ mobile: isMobileShell, desktopApp: isTauriDesktop() }),
+    onRestore: restoreSavedQueue,
+  });
   const dispatchPlayerState = playOn.dispatch;
   const handlePlaybackSnapshot = useCallback((snapshot: PlaybackSnapshot) => {
     if (playsHere) {
@@ -2147,6 +2172,10 @@ export default function App() {
         onTransportControlsChange={setTransportControls}
         hybridPreview={hybridDesignActive}
         adaptiveAccentEnabled={effectiveAdaptiveAccent}
+        shuffled={shuffleRepeat.shuffled}
+        repeatMode={shuffleRepeat.repeatMode}
+        onShuffledChange={setShuffled}
+        onRepeatModeChange={setRepeatMode}
       />
       <ContextMenuRoot />
       {playOn.takeover && <PlayOnTakeoverModal prompt={playOn.takeover} />}

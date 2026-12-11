@@ -87,6 +87,7 @@ import type { EntityId } from './entityId';
 import type { SubsonicCredentials } from './subsonic';
 import type { FavouriteIds, FavouriteKind, Favourites } from './favourites';
 import type { RadioStation, RadioStationInput } from './radioStations';
+import type { PlayQueuePosition, PlayQueueSave, SavedPlayQueue } from './playQueue/playQueueTypes';
 import type { ScrobbleAccountsResponse, ScrobbleService } from './scrobbling';
 import type { SmartDefinition, SmartDefinitionView } from './smartPlaylistRules';
 import type { SmartSteer, SteerUpdate, SteerView } from './smartSteer';
@@ -1079,6 +1080,22 @@ export const api = {
     update:    (id: string, input: RadioStationInput) => put<RadioStation>(`/radio-stations/${encodeURIComponent(id)}`, input),
     remove:    (id: string) => del<{ ok: boolean }>(`/radio-stations/${encodeURIComponent(id)}`),
     streamUrl: (id: string) => `${BASE}/api/radio-stations/${encodeURIComponent(id)}/stream`,
+  },
+  /** The signed-in user's saved play queue, shared with Subsonic apps. */
+  playQueue: {
+    get:  () => get<{ queue: SavedPlayQueue | null }>('/play-queue'),
+    save: (body: PlayQueueSave) => put<{ revision: number }>('/play-queue', body),
+    /** Current entry + position against `revision`. `saved: false`: another device changed the queue since.
+     *  A closing page sends it as a beacon and gets `null` back. */
+    position: (body: PlayQueuePosition, options: { closing?: boolean } = {}): Promise<{ saved: boolean } | null> => {
+      if (options.closing && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        try {
+          navigator.sendBeacon(`${BASE}/api/play-queue/position`, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+        } catch { /* closing anyway */ }
+        return Promise.resolve(null);
+      }
+      return post<{ saved: boolean }>('/play-queue/position', body);
+    },
   },
   /** The signed-in user's scrobbling accounts. */
   scrobble: {

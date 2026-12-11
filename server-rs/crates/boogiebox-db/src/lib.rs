@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod loudness;
 pub mod maintenance;
 pub mod music;
+pub mod play_queue;
 pub mod playback;
 pub mod playlist_import;
 pub mod playlists;
@@ -963,6 +964,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-19-mix-output-format",
             apply: boogiemix::ensure_mix_output_format_column,
+        },
+        Migration {
+            id: "2026-12-20-play-queue-web-fields",
+            apply: play_queue::ensure_play_queue_web_columns,
         },
     ]
 }

@@ -3,6 +3,7 @@
  */
 
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
+import { fixtureTrack } from '../../support/boogiemix.ts'
 import { dock, expect, expectAudioPlaying, goTo, main, openApp, test, uniqueName } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -316,4 +317,55 @@ test('duplicate playlist names are rejected', async ({ page }) => {
     await dialog.getByRole('button', { name: 'Create' }).click()
   }
   await expect(page.getByRole('dialog', { name: 'New Playlist' }).getByText('A playlist with this name already exists')).toBeVisible()
+})
+
+test('BoogieMix: FLAC file format, the lossy-tracks hint, and the job asks for FLAC', async ({ page }) => {
+  // Rendering needs the analysis worker, so the job itself is answered by the test; the start panel is real.
+  const name = uniqueName('E2E Mix Format')
+  const created = await page.request.post('/api/playlists', { data: { name } })
+  expect(created.ok()).toBe(true)
+  const playlist: { id: string } = await created.json()
+  const job = {
+    id: 'e2e-mix-job', playlist_id: playlist.id, user_id: 'admin', status: 'rendering', progress_percent: 40,
+    current_step: 'Rendering', last_message: null, cancel_requested: 0, default_crossfade_sec: 12, output_id: null,
+    mix_style: 'chill_blend', mix_quality: 'high_quality', output_format: 'flac', order_mode: 'style',
+    started_at: null, finished_at: null, created_at: '2026-12-10 10:00:00', updated_at: '2026-12-10 10:00:00',
+    transitions: [], logs: [],
+  }
+  let requested: Record<string, unknown> | null = null
+  await page.route(`**/api/playlists/${playlist.id}/boogiemix/jobs`, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    requested = route.request().postDataJSON()
+    await route.fulfill({ json: { jobId: job.id } })
+  })
+  await page.route(`**/api/boogiemix/jobs/${job.id}*`, (route) => route.fulfill({ json: job }))
+  try {
+    for (const title of ['Harbor Lights', 'Antenna Bloom']) {
+      const track = await fixtureTrack(page, title)
+      expect((await page.request.post(`/api/playlists/${playlist.id}/tracks`, { data: { track_id: track.id } })).ok()).toBe(true)
+    }
+    await goTo(page, 'Playlists')
+    await main(page).getByText(name, { exact: true }).first().click()
+    await expect(main(page).getByText('2 tracks')).toBeVisible()
+
+    await main(page).getByRole('button', { name: 'BoogieMix (Experimental)' }).first().click()
+    const panel = page.getByRole('dialog', { name: 'BoogieMix (Experimental)' })
+    const format = panel.getByRole('combobox', { name: 'File format' })
+    await expect(format).toHaveValue('mp3')
+    await expect(panel.getByText(/keep MP3 quality/)).toHaveCount(0)
+    await format.selectOption('flac')
+    await expect(panel.getByText('1 of 2 tracks are MP3; those parts of the mix keep MP3 quality.')).toBeVisible()
+
+    await panel.getByRole('button', { name: /BoogieMix \(Experimental\)/ }).click()
+    // Fixture tracks have no deep analysis, so the panel asks first.
+    await page.getByRole('button', { name: 'Continue Without Analysis' }).click()
+    await expect.poll(() => requested?.format).toBe('flac')
+    const status = page.getByTestId('boogiemix-status')
+    await expect(status).toContainText('BoogieMix — Rendering 40%')
+    await status.hover()
+    await expect(status).toContainText('· FLAC')
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.request.delete(`/api/playlists/${playlist.id}`)
+  }
 })

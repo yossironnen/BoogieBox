@@ -169,6 +169,11 @@ interface PlayerProps {
   onSleepTimerChange?: (controls: SleepTimerControls | null) => void;
   hybridPreview?: boolean;
   adaptiveAccentEnabled?: boolean;
+  /** Shuffle and repeat owned by the caller (kept with the saved play queue); local state when left out. */
+  shuffled?: boolean;
+  repeatMode?: 'off' | 'one' | 'all';
+  onShuffledChange?: (shuffled: boolean) => void;
+  onRepeatModeChange?: (mode: 'off' | 'one' | 'all') => void;
 }
 
 export function resolveDesktopPlayerDockHeight(isVinylMode: boolean): number {
@@ -2142,6 +2147,10 @@ export default function Player({
   onSleepTimerChange,
   hybridPreview = false,
   adaptiveAccentEnabled = true,
+  shuffled: shuffledProp,
+  repeatMode: repeatModeProp,
+  onShuffledChange,
+  onRepeatModeChange,
 }: PlayerProps) {
   const audioRef    = useRef<HTMLAudioElement | null>(null);
   const audioBRef   = useRef<HTMLAudioElement | null>(null);
@@ -2174,8 +2183,18 @@ export default function Player({
   const [customParametricProfiles, setCustomParametricProfiles] = useState<ParametricEqProfile[]>([]);
   const [newParametricProfileName, setNewParametricProfileName] = useState('');
   const [showQueue,   setShowQueue]   = useState(false);
-  const [repeatMode,  setRepeatMode]  = useState<'off' | 'one' | 'all'>('off');
-  const [shuffled,    setShuffled]    = useState(false);
+  const [localRepeatMode, setLocalRepeatMode] = useState<'off' | 'one' | 'all'>('off');
+  const [localShuffled,   setLocalShuffled]   = useState(false);
+  const repeatMode = repeatModeProp ?? localRepeatMode;
+  const shuffled = shuffledProp ?? localShuffled;
+  const setRepeatMode = useCallback((mode: 'off' | 'one' | 'all') => {
+    if (onRepeatModeChange) onRepeatModeChange(mode);
+    else setLocalRepeatMode(mode);
+  }, [onRepeatModeChange]);
+  const setShuffled = useCallback((next: boolean) => {
+    if (onShuffledChange) onShuffledChange(next);
+    else setLocalShuffled(next);
+  }, [onShuffledChange]);
   const [lyricsOpen,  setLyricsOpen]  = useState(false);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsText, setLyricsText] = useState('');
@@ -3681,7 +3700,7 @@ export default function Player({
     if (isVinylMode && shuffled) {
       setShuffled(false);
     }
-  }, [isVinylMode, shuffled]);
+  }, [isVinylMode, shuffled, setShuffled]);
 
   const cycleRepeatMode = useCallback(() => {
     const cycle = (mode: 'off' | 'one' | 'all') => (mode === 'off' ? 'one' : mode === 'one' ? 'all' : 'off');
@@ -3689,8 +3708,8 @@ export default function Player({
       remoteActions?.setRepeat(cycle(remote.repeat));
       return;
     }
-    setRepeatMode(cycle);
-  }, [remote, remoteActions]);
+    setRepeatMode(cycle(repeatModeRef.current));
+  }, [remote, remoteActions, setRepeatMode]);
 
   // What the controls show and change: the renderer's state while it is the target.
   const shownShuffle = remote ? remote.shuffle : shuffled;

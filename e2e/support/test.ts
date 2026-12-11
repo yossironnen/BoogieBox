@@ -16,6 +16,9 @@ export const test = base.extend<Guard & { guard: void }>({
   allowConsoleErrors: [[], { option: true }],
   guard: [
     async ({ page, allowServerErrors, allowConsoleErrors }, use, testInfo) => {
+      // Tests share one signed-in admin, and the play queue is kept on the server per user: start each test
+      // without the queue the previous one left (a page load would restore it). Before sign-in this is a 401.
+      await page.request.put('/api/play-queue', { data: { ids: [], currentIndex: null }, failOnStatusCode: false }).catch(() => {})
       const problems: string[] = []
       page.on('pageerror', (error) => problems.push(`Uncaught: ${error.message}`))
       page.on('console', (msg) => {
