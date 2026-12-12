@@ -5,7 +5,7 @@
 import { ALBUMS, CORE_ALBUMS } from '../../support/library.ts'
 import {
   audioState, captureMediaSession, dock, expect, expectAudioPlaying, main, mediaSession, openAlbum, openApp,
-  openSettingsTab, pressMediaKey, test, trackRow,
+  openAdvancedSection, openSettingsTab, pressMediaKey, test, trackRow,
 } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -314,8 +314,7 @@ test('volume levelling settings: mode chips, pre-amp and the admin server card s
     await expect(card).toContainText('+2.5 dB')
     await expect.poll(async () => (await userSettings()).loudnessPreampDb).toBe('2.5')
 
-    await openSettingsTab(page, 'Advanced')
-    await page.getByRole('navigation', { name: 'Advanced settings groups' }).getByRole('link', { name: 'Server levelling' }).click()
+    await openAdvancedSection(page, 'Server levelling')
     const server = page.getByRole('region', { name: 'Server levelling' })
     await expect(server).toBeInViewport()
     // The whole Advanced tab is admin-only, so the card carries no "Admin" badge.

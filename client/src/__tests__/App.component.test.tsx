@@ -3,6 +3,7 @@
  */
 
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { THEME_STORAGE_KEY, sortSearchTracks } from '../App';
@@ -133,6 +134,8 @@ vi.mock('../components/SettingsPage', () => ({
       <button onClick={() => props.onVinylNeedleDropIntensityChange(0.9)}>set-intensity</button>
       <button onClick={() => props.onLibrariesRefresh()}>refresh-libraries</button>
       <button onClick={() => props.onLogout()}>settings-logout</button>
+      <button onClick={() => props.onExitSettings?.()}>settings-exit</button>
+      {props.sidebarSlot ? createPortal(<span>settings-sidebar-list</span>, props.sidebarSlot) : null}
     </div>
   ),
 }));
@@ -485,7 +488,7 @@ describe('App component flows', () => {
     const navLabels = ['Home', 'Search', 'Browse Music', 'Playlists', 'Settings'] as const;
     const homeButton = screen.getByRole('button', { name: 'Home' });
     const searchButton = screen.getByRole('button', { name: 'Search' });
-    const settingsButton = screen.getByRole('button', { name: 'Settings' });
+    const playlistsButton = screen.getByRole('button', { name: 'Playlists' });
 
     expect(homeButton).toHaveAttribute('aria-current', 'page');
     expect(searchButton).not.toHaveAttribute('aria-current');
@@ -494,15 +497,34 @@ describe('App component flows', () => {
     expect(searchButton).toHaveAttribute('aria-current', 'page');
     expect(homeButton).not.toHaveAttribute('aria-current');
 
-    fireEvent.click(settingsButton);
-    expect(settingsButton).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(playlistsButton);
+    expect(playlistsButton).toHaveAttribute('aria-current', 'page');
     expect(searchButton).not.toHaveAttribute('aria-current');
 
     const activeNavButtons = navLabels
       .map((label) => screen.getByRole('button', { name: label }))
       .filter((button) => button.getAttribute('aria-current') === 'page');
     expect(activeNavButtons).toHaveLength(1);
-    expect(activeNavButtons[0]).toBe(settingsButton);
+    expect(activeNavButtons[0]).toBe(playlistsButton);
+  });
+
+  it('hands the left bar to Settings and gets the app menu back from its Home row', async () => {
+    render(<App />);
+    await screen.findByTestId('home-view', {}, { timeout: 5000 });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    const list = await screen.findByText('settings-sidebar-list');
+    expect(list.closest('aside')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: 'Browse Music' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Libraries')).not.toBeInTheDocument();
+    // The status panel (library totals, account) stays at the bottom of the bar.
+    expect(screen.getByTestId('sidebar-library-stats')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('settings-exit'));
+    expect(await screen.findByTestId('home-view')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('button', { name: 'Browse Music' })).toBeInTheDocument();
+    expect(screen.getByText('Libraries')).toBeInTheDocument();
   });
 
   it('plays a smart playlist from Home and opens Playlists from "See all"', async () => {

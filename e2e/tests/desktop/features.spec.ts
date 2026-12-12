@@ -3,7 +3,7 @@
  */
 
 import {
-  dock, expect, expectAudioPlaying, goTo, main, openAlbum, openApp, openSettingsTab, test, trackRow, uniqueName,
+  dock, expect, expectAudioPlaying, goTo, main, openAdvancedSection, openAlbum, openApp, openSettingsTab, test, trackRow, uniqueName,
 } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -68,7 +68,7 @@ test('vintage theme renders the shell', async ({ page }) => {
 test('Subsonic API switch turns /rest on and off', async ({ page }) => {
   const ping = async () => (await (await page.request.get('/rest/ping?u=admin&p=x&v=1.16.1&c=e2e&f=json')).json())['subsonic-response']
   expect((await ping()).error?.message).toMatch(/turned off/)
-  await openSettingsTab(page, 'Advanced')
+  await openAdvancedSection(page, 'Subsonic apps')
   const toggle = page.getByRole('switch', { name: 'Enable Subsonic API' })
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')

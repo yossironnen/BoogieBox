@@ -3,6 +3,7 @@
  */
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { api, getStreamDirect, setStreamDirect } from '../api';
 import type { AppSettings, ScanSchedule, WaveformMappingStatus, BpmAnalysisStatus, BoogieMixDeepAnalysisStatus, AuthUser, AdminQueueEntry, AdminQueueSnapshot, ClientEntityId, Library, AdminPostScanJobType, ProviderUsageSnapshot, ProviderUsageProviderSummary } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
@@ -24,7 +25,22 @@ import BackupSettingsSection from './BackupSettingsSection';
 import ConfirmModal from './ConfirmModal';
 import BoogieMixSetupCard from './BoogieMixSetupCard';
 import CommandBar from './CommandBar';
-import { SettingsNav, SettingsSearch, settingsNavGroups, type SettingsSearchResult, type SettingsTabKey } from './SettingsNav';
+import {
+  AdvancedSectionIcon,
+  advancedNavGroups,
+  advancedSection as advancedSectionDef,
+  advancedSectionForAnchor,
+  FIRST_ADVANCED_SECTION,
+  SettingsDrillNav,
+  SettingsSearch,
+  settingsNavGroups,
+  type AdvancedHint,
+  type AdvancedSectionKey,
+  type SettingsNavLevel,
+  type SettingsSearchResult,
+  type SettingsTabKey,
+  type SidebarRowStyles,
+} from './SettingsNav';
 import RadioMetadataSettings from './RadioMetadataSettings';
 import ArtistCreditSettings from './ArtistCreditSettings';
 import AlbumEditionsReport from './AlbumEditionsReport';
@@ -875,6 +891,88 @@ interface Props {
   sectionRequest?: SettingsSectionRequest | null;
   loudness?: LoudnessPrefs;
   onLoudnessChange?: (change: Partial<LoudnessPrefs>) => void;
+  /**
+   * Where the section list goes: the app's left bar (an element), not yet available (null), or,
+   * when left out, a column of the page itself.
+   */
+  sidebarSlot?: HTMLElement | null;
+  sidebarCollapsed?: boolean;
+  sidebarRowStyles?: SidebarRowStyles;
+  /** The section list's Home row: leaves Settings for the app's Home. */
+  onExitSettings?: () => void;
+}
+
+const LAST_PLACE_KEY = 'boogiebox.settings.last.v1';
+
+/** Where Settings was left this session, and the last outside request it already followed. */
+interface LastPlace { tab: SettingsTabKey; advancedSection: AdvancedSectionKey; requestToken: number | null }
+
+function readLastPlace(): Partial<LastPlace> | null {
+  try {
+    const parsed: unknown = JSON.parse(window.sessionStorage.getItem(LAST_PLACE_KEY) ?? 'null');
+    return parsed && typeof parsed === 'object' ? parsed as Partial<LastPlace> : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastPlace(place: LastPlace) {
+  try {
+    window.sessionStorage.setItem(LAST_PLACE_KEY, JSON.stringify(place));
+  } catch {
+    // Storage can be unavailable (private mode, quota); Settings then opens at Appearance.
+  }
+}
+
+/** The open Advanced section's title, icon and one-line description; carries its anchor id. */
+function AdvancedSectionHeader({ section }: { section: AdvancedSectionKey }) {
+  const def = advancedSectionDef(section);
+  return (
+    <div id={def.anchor} style={P.advancedHeader}>
+      <span style={P.advancedHeaderIcon}><AdvancedSectionIcon section={section} size={22} /></span>
+      <div style={{ minWidth: 0 }}>
+        <h2 style={P.advancedHeaderTitle}>{def.label}</h2>
+        <div style={P.advancedHeaderLead}>{def.description}</div>
+      </div>
+    </div>
+  );
+}
+
+/** Percent done, rounded down so a nearly finished job never reads 100%; null without a total. */
+function percentDone(done: number, total: number): string | null {
+  return total > 0 ? `${Math.floor((done / total) * 100)}%` : null;
+}
+
+/**
+ * The live status shown next to each Advanced section in the list, from what the page has
+ * already loaded. Sections without a meaningful one-word status get none.
+ */
+export function advancedSectionHints(state: {
+  streamDirect: boolean;
+  transcodeQuality: 'low' | 'high';
+  cfMode: string;
+  cfDuration: number;
+  boogiemixDeepStatus: BoogieMixDeepAnalysisStatus | null;
+  waveformStatus: WaveformMappingStatus | null;
+  bpmStatus: BpmAnalysisStatus | null;
+  dlnaStatus: { running: boolean } | null;
+  debugLogging: boolean;
+}): Partial<Record<AdvancedSectionKey, AdvancedHint>> {
+  const hints: Partial<Record<AdvancedSectionKey, AdvancedHint>> = {
+    playback: { text: state.streamDirect ? 'Direct' : `MP3 ${state.transcodeQuality === 'high' ? 320 : 192}` },
+    transitions: {
+      text: state.cfMode === 'crossfade' ? `Crossfade ${state.cfDuration}s` : state.cfMode === 'zerogap' ? 'Zero-gap' : 'Off',
+    },
+    diagnostics: { text: state.debugLogging ? 'On' : 'Off' },
+  };
+  const runtime = state.boogiemixDeepStatus?.runtime;
+  if (runtime) hints.boogiemix = runtime.enabled ? { text: 'Ready' } : { text: 'Setup needed', attention: true };
+  const waveforms = state.waveformStatus && percentDone(state.waveformStatus.mappedTracks, state.waveformStatus.totalTracks);
+  if (waveforms) hints.waveforms = { text: waveforms };
+  const bpm = state.bpmStatus && percentDone(state.bpmStatus.analyzedTracks, state.bpmStatus.totalTracks);
+  if (bpm) hints.bpm = { text: bpm };
+  if (state.dlnaStatus) hints.dlna = { text: state.dlnaStatus.running ? 'Running' : 'Stopped' };
+  return hints;
 }
 
 /** Has Spotify Credentials is part of this module's public API. */
@@ -923,6 +1021,10 @@ export default function SettingsPage({
   sectionRequest = null,
   loudness = DEFAULT_LOUDNESS_PREFS,
   onLoudnessChange,
+  sidebarSlot,
+  sidebarCollapsed = false,
+  sidebarRowStyles,
+  onExitSettings,
 }: Props) {
   const isAdmin = currentUser.role === 'admin';
   const canManageLibraries = isAdmin || currentUser.canManageLibraries;
@@ -931,8 +1033,17 @@ export default function SettingsPage({
   const [local, setLocal] = useState<AppSettings>(settings);
   const access = useMemo(() => ({ isAdmin, canManageLibraries }), [isAdmin, canManageLibraries]);
   const navGroups = useMemo(() => settingsNavGroups(access), [access]);
+  const advancedGroups = useMemo(() => advancedNavGroups(isAdmin), [isAdmin]);
   const pageRef = useRef<HTMLDivElement>(null);
-  const [activeTab, setActiveTabState] = useState<SettingsTabKey>(sectionRequest?.tab ?? 'appearance');
+  // Settings reopens where it was left this session, unless something asks for a section.
+  const [lastPlace] = useState(readLastPlace);
+  const handledRequestToken = useRef(lastPlace?.requestToken ?? null);
+  const newRequest = sectionRequest && sectionRequest.token !== handledRequestToken.current ? sectionRequest : null;
+  const [activeTab, setActiveTabState] = useState<SettingsTabKey>(() => {
+    if (newRequest) return newRequest.tab;
+    const remembered = lastPlace?.tab;
+    return remembered && navGroups.some(g => g.items.some(i => i.tab === remembered)) ? remembered : 'appearance';
+  });
   const activeTabRef = useRef(activeTab);
   // Opening another section starts it at the top, like opening a new page.
   const setActiveTab = useCallback((tab: SettingsTabKey) => {
@@ -940,15 +1051,39 @@ export default function SettingsPage({
     activeTabRef.current = tab;
     setActiveTabState(tab);
   }, []);
+  // The section list drills into Advanced, which shows one of its sections at a time.
+  const [navLevel, setNavLevel] = useState<SettingsNavLevel>(activeTab === 'advanced' ? 'advanced' : 'settings');
+  const [advancedSection, setAdvancedSectionState] = useState<AdvancedSectionKey>(() => {
+    const requested = newRequest?.tab === 'advanced' && newRequest.anchor ? advancedSectionForAnchor(newRequest.anchor) : null;
+    if (requested) return requested;
+    const remembered = lastPlace?.advancedSection;
+    return remembered && advancedGroups.some(g => g.items.some(i => i.key === remembered)) ? remembered : FIRST_ADVANCED_SECTION;
+  });
+  const selectTab = useCallback((tab: SettingsTabKey) => {
+    if (tab === 'advanced') setNavLevel('advanced');
+    setActiveTab(tab);
+  }, [setActiveTab]);
+  const selectAdvancedSection = useCallback((section: AdvancedSectionKey) => {
+    if (section !== advancedSection || activeTabRef.current !== 'advanced') pageRef.current?.scrollTo?.({ top: 0 });
+    setAdvancedSectionState(section);
+    setActiveTab('advanced');
+  }, [advancedSection, setActiveTab]);
   // Outside requests (props) and in-page links (`goToSection`) share one scroll-to-anchor path.
-  const [request, setRequest] = useState<SettingsSectionRequest | null>(sectionRequest);
-  useEffect(() => { if (sectionRequest) setRequest(sectionRequest); }, [sectionRequest]);
+  // A request already handled (App keeps its last one) is not replayed when Settings opens again.
+  const [request, setRequest] = useState<SettingsSectionRequest | null>(newRequest);
+  useEffect(() => {
+    if (sectionRequest && sectionRequest.token !== handledRequestToken.current) setRequest(sectionRequest);
+  }, [sectionRequest]);
   const goToSection = useCallback((tab: SettingsTabKey, anchor: string) => {
     setRequest({ tab, anchor, token: Date.now() });
   }, []);
   useEffect(() => {
     if (!request) return undefined;
+    handledRequestToken.current = request.token;
     setActiveTab(request.tab);
+    setNavLevel(request.tab === 'advanced' ? 'advanced' : 'settings');
+    const section = request.tab === 'advanced' && request.anchor ? advancedSectionForAnchor(request.anchor) : null;
+    if (section) setAdvancedSectionState(section);
     if (!request.anchor) return undefined;
     // The section mounts with the tab (and may load its data first), so look for it for a moment.
     let tries = 0;
@@ -962,10 +1097,13 @@ export default function SettingsPage({
     }, 100);
     return () => window.clearInterval(timer);
   }, [request, setActiveTab]);
+  useEffect(() => {
+    saveLastPlace({ tab: activeTab, advancedSection, requestToken: handledRequestToken.current });
+  }, [activeTab, advancedSection, request]);
   const openSearchResult = useCallback((result: SettingsSearchResult) => {
     if (result.anchor) goToSection(result.tab, result.anchor);
-    else setActiveTab(result.tab);
-  }, [goToSection, setActiveTab]);
+    else selectTab(result.tab);
+  }, [goToSection, selectTab]);
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [schedules, setSchedules] = useState<ScanSchedule[]>([]);
   const [queueSnapshot, setQueueSnapshot] = useState<AdminQueueSnapshot | null>(null);
@@ -1255,11 +1393,11 @@ export default function SettingsPage({
   }, [activeTab, isAdmin, canManageLibraries, refreshLibraries, loadSchedules, loadQueueSnapshot, loadDlnaStatus, loadWaveformStatus, loadBpmStatus, loadBoogieMixDeepStatus, loadProviderUsage]);
 
   useEffect(() => {
-    if (activeTab !== 'advanced') return;
+    if (activeTab !== 'advanced' || advancedSection !== 'boogiemix') return;
     const isRunning = (boogiemixDeepStatus?.queue.running ?? 0) > 0 || (boogiemixDeepStatus?.queue.pending ?? 0) > 0;
     const interval = setInterval(() => { loadBoogieMixDeepStatus(); }, isRunning ? 3000 : 10000);
     return () => clearInterval(interval);
-  }, [activeTab, boogiemixDeepStatus?.queue.running, boogiemixDeepStatus?.queue.pending, loadBoogieMixDeepStatus]);
+  }, [activeTab, advancedSection, boogiemixDeepStatus?.queue.running, boogiemixDeepStatus?.queue.pending, loadBoogieMixDeepStatus]);
 
   const set = (key: keyof AppSettings, value: string) => {
     const next = { ...local, [key]: value };
@@ -1463,6 +1601,27 @@ export default function SettingsPage({
     }
   };
 
+  const advancedHints = useMemo(() => advancedSectionHints({
+    streamDirect, transcodeQuality, cfMode, cfDuration, boogiemixDeepStatus, waveformStatus, bpmStatus, dlnaStatus,
+    debugLogging: scanDebugLoggingEnabled || deepmixDebugLoggingEnabled,
+  }), [streamDirect, transcodeQuality, cfMode, cfDuration, boogiemixDeepStatus, waveformStatus, bpmStatus, dlnaStatus, scanDebugLoggingEnabled, deepmixDebugLoggingEnabled]);
+  const sectionNav = (
+    <SettingsDrillNav
+      level={navLevel}
+      groups={navGroups}
+      active={activeTab}
+      onSelect={selectTab}
+      advancedGroups={advancedGroups}
+      advancedActive={advancedSection}
+      onSelectAdvanced={selectAdvancedSection}
+      hints={advancedHints}
+      onHome={onExitSettings}
+      onBack={() => setNavLevel('settings')}
+      collapsed={sidebarCollapsed}
+      rowStyles={sidebarRowStyles}
+    />
+  );
+
   return (
     <div ref={pageRef} data-ui-design="hybrid" data-ui-region="settings" style={P.page}>
       {/* Header: the shared command bar (watermark, settings search, account), pinned while the page scrolls. */}
@@ -1485,11 +1644,10 @@ export default function SettingsPage({
         </CommandBar>
       </div>
 
-      {/* Two panes: grouped section list on the left, the open section on the right. */}
+      {/* The section list lives in the app's left bar; on its own the page shows it as a column. */}
+      {sidebarSlot && createPortal(sectionNav, sidebarSlot)}
       <div style={P.panes}>
-        <nav aria-label="Settings" style={P.navPane}>
-          <SettingsNav groups={navGroups} active={activeTab} onSelect={setActiveTab} />
-        </nav>
+        {sidebarSlot === undefined && <nav aria-label="Settings" style={P.navPane}>{sectionNav}</nav>}
         <div style={P.contentPane}>
 
       {/* ── Theme Tab ─────────────────────────────────────────────────────── */}
@@ -2012,936 +2170,887 @@ export default function SettingsPage({
       {/* ── Advanced Tab ──────────────────────────────────────────────────── */}
       {activeTab === 'advanced' && (
         <div style={P.section}>
-          <div style={hybridSettingsStyles.advancedIntro}>
-            <div style={P.sectionTitle}>Advanced settings</div>
-            <div style={hybridSettingsStyles.panelDescription}>
-              These controls affect playback behavior, background processing, network access, and server maintenance.
-              Routine appearance and library choices stay in their dedicated sections.
-            </div>
-            <nav aria-label="Advanced settings groups" style={hybridSettingsStyles.advancedNav}>
-              {[
-                ['advanced-playback', 'Playback'],
-                ['advanced-levelling', 'Server levelling'],
-                ['advanced-transitions', 'Transitions'],
-                ['advanced-boogiemix', 'BoogieMix'],
-                ['advanced-waveforms', 'Waveforms'],
-                ['advanced-bpm', 'BPM'],
-                ['advanced-radio', 'Radio'],
-                ['advanced-dlna', 'DLNA'],
-                ...(isAdmin ? [['advanced-play-on', 'Play On'], ['advanced-subsonic', 'Subsonic apps']] : []),
-                ['advanced-debug', 'Diagnostics'],
-                ...(isAdmin ? [['advanced-database', 'Database'], ['advanced-backup', 'Backup']] : []),
-              ].map(([target, label]) => (
-                <a key={target} href={`#${target}`} style={hybridSettingsStyles.advancedNavItem}>{label}</a>
-              ))}
-            </nav>
-          </div>
+          <AdvancedSectionHeader section={advancedSection} />
+          {advancedSection === 'playback' && (
+            <>
+              <div style={{
+                padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+                backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+              }}>
+                <ToggleRow
+                  title="Server-side transcoding"
+                  ariaLabel="Server-side transcoding"
+                  checked={!streamDirect}
+                  onChange={() => {
+                    const next = !streamDirect;
+                    setStreamDirect(next);
+                    setStreamDirectState(next);
+                    onStreamDirectChange?.(next);
+                  }}
+                  description={(
+                    <>
+                      When enabled, the server converts FLAC, M4A, AAC, WMA and other
+                      formats to MP3 before streaming. Disable to stream the raw file
+                      bytes directly — useful when your browser natively supports the
+                      format (e.g. Safari with FLAC/AAC) or when transcoding causes issues.
+                    </>
+                  )}
+                />
+                <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                  <strong style={{ color: 'var(--text)' }}>Note:</strong> This setting is stored as a browser
+                  cookie and applies only to this device/browser. Other browsers or devices accessing the
+                  same server will use their own setting. The change takes effect on the next track played.
+                </div>
+              </div>
 
-          <div id="advanced-playback" style={P.advancedSectionTitle}>Playback</div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <ToggleRow
-              title="Server-side transcoding"
-              ariaLabel="Server-side transcoding"
-              checked={!streamDirect}
-              onChange={() => {
-                const next = !streamDirect;
-                setStreamDirect(next);
-                setStreamDirectState(next);
-                onStreamDirectChange?.(next);
-              }}
-              description={(
-                <>
-                  When enabled, the server converts FLAC, M4A, AAC, WMA and other
-                  formats to MP3 before streaming. Disable to stream the raw file
-                  bytes directly — useful when your browser natively supports the
-                  format (e.g. Safari with FLAC/AAC) or when transcoding causes issues.
-                </>
-              )}
-            />
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-              <strong style={{ color: 'var(--text)' }}>Note:</strong> This setting is stored as a browser
-              cookie and applies only to this device/browser. Other browsers or devices accessing the
-              same server will use their own setting. The change takes effect on the next track played.
-            </div>
-          </div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-              Server transcoding quality
-            </div>
-            <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
-              Select MP3 output quality used when server-side transcoding is enabled.
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <select
-                value={transcodeQuality}
-                onChange={e => { setTranscodeQuality(e.target.value as 'low' | 'high'); setTranscodeQualityResult(null); }}
-                style={hybridControlStyles.select}
-              >
-                <option value="low">Low (192 kbps CBR)</option>
-                <option value="high">High (320 kbps CBR)</option>
-              </select>
-              <button
-                type="button"
-                disabled={transcodeQualitySaving}
-                onClick={async () => {
-                  setTranscodeQualitySaving(true);
-                  setTranscodeQualityResult(null);
-                  try {
-                    await api.settings.update({ transcodeQuality });
-                    setTranscodeQualityResult('Saved');
-                  } catch (e: any) {
-                    setTranscodeQualityResult(`Error: ${e.message}`);
-                  } finally {
-                    setTranscodeQualitySaving(false);
-                  }
-                }}
-                style={{ ...hybridControlStyles.primaryButton, ...(transcodeQualitySaving ? hybridControlStyles.disabled : {}) }}
-              >
-                {transcodeQualitySaving ? 'Saving...' : 'Save Quality'}
-              </button>
-              <InlineStatus busy={false} busyText="" result={transcodeQualityResult} />
-            </div>
-          </div>
-
-          <div id="advanced-levelling" style={{ marginBottom: 12 }}>
-            <ServerLevellingCard />
-          </div>
-
-          {/* ── Track Transitions ──────────────────────────────────────── */}
-          <div id="advanced-transitions" style={P.advancedSectionTitle}>Track Transitions</div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <div style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
-              Control how tracks transition during playback. Override per-album or per-playlist via their context menus.
-            </div>
-            <PureModeNote style={{ marginBottom: 12 }} />
-
-            {/* Mode picker */}
-            <div style={{ marginBottom: 16 }}>
-              <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
-                Transition mode
-              </label>
-              <div style={hybridControlStyles.segmentedGroup}>
-                {([
-                  { value: 'off', label: 'Off' },
-                  { value: 'zerogap', label: 'Zero-gap' },
-                  { value: 'crossfade', label: 'Crossfade' },
-                ] as const).map(opt => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={async () => {
-                      setCfMode(opt.value);
-                      setCfSaving(true);
-                      setCfResult(null);
-                      try {
-                        await api.settings.update({ crossfadeMode: opt.value });
-                        announceCrossfadeSaved();
-                        setCfResult('Saved');
-                      } catch { setCfResult('Error'); }
-                      setCfSaving(false);
-                      setTimeout(() => setCfResult(null), 2000);
-                    }}
-                    style={{
-                      ...hybridControlStyles.segment,
-                      ...(cfMode === opt.value ? hybridControlStyles.segmentActive : {}),
-                    }}
+              <div style={{
+                padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+                backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+              }}>
+                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
+                  Server transcoding quality
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
+                  Select MP3 output quality used when server-side transcoding is enabled.
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    value={transcodeQuality}
+                    onChange={e => { setTranscodeQuality(e.target.value as 'low' | 'high'); setTranscodeQualityResult(null); }}
+                    style={hybridControlStyles.select}
                   >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Duration slider — visible only when crossfade mode */}
-            {cfMode === 'crossfade' && (
-              <div style={{ marginBottom: 8 }}>
-                <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
-                  Crossfade duration: <strong style={{ color: 'var(--text)' }}>{cfDuration}s</strong>
-                </label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>1s</span>
-                  <input
-                    type="range"
-                    min={1}
-                    max={10}
-                    step={1}
-                    value={cfDuration}
-                    onChange={async e => {
-                      const val = Number(e.target.value);
-                      setCfDuration(val);
-                      setCfSaving(true);
-                      setCfResult(null);
+                    <option value="low">Low (192 kbps CBR)</option>
+                    <option value="high">High (320 kbps CBR)</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={transcodeQualitySaving}
+                    onClick={async () => {
+                      setTranscodeQualitySaving(true);
+                      setTranscodeQualityResult(null);
                       try {
-                        await api.settings.update({ crossfadeDuration: String(val) });
-                        announceCrossfadeSaved();
-                        setCfResult('Saved');
-                      } catch { setCfResult('Error'); }
-                      setCfSaving(false);
-                      setTimeout(() => setCfResult(null), 2000);
+                        await api.settings.update({ transcodeQuality });
+                        setTranscodeQualityResult('Saved');
+                      } catch (e: any) {
+                        setTranscodeQualityResult(`Error: ${e.message}`);
+                      } finally {
+                        setTranscodeQualitySaving(false);
+                      }
                     }}
-                    style={{ flex: 1, accentColor: 'var(--accent)' }}
-                  />
-                  <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>10s</span>
+                    style={{ ...hybridControlStyles.primaryButton, ...(transcodeQualitySaving ? hybridControlStyles.disabled : {}) }}
+                  >
+                    {transcodeQualitySaving ? 'Saving...' : 'Save Quality'}
+                  </button>
+                  <InlineStatus busy={false} busyText="" result={transcodeQualityResult} />
                 </div>
               </div>
-            )}
-
-            <InlineStatus busy={cfSaving} busyText="Saving…" result={cfResult} />
-          </div>
-
-          {/* ── BoogieMix ────────────────────────────────────────────────── */}
-          <div id="advanced-boogiemix" style={P.advancedSectionTitle}>BoogieMix</div>
-
-          {isAdmin && (
-            <BoogieMixSetupCard
-              runtime={boogiemixDeepStatus?.runtime ?? null}
-              beatGrid={boogiemixDeepStatus?.beatGrid}
-              onChanged={() => { void loadBoogieMixDeepStatus(); }}
-            />
+            </>
           )}
+          {advancedSection === 'levelling' && <ServerLevellingCard />}
+          {advancedSection === 'transitions' && (
+            <div style={{
+              padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+              backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+            }}>
+              <div style={{ fontSize: 14, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
+                Control how tracks transition during playback. Override per-album or per-playlist via their context menus.
+              </div>
+              <PureModeNote style={{ marginBottom: 12 }} />
 
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-              BoogieMix output folder
-            </div>
-            <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
-              Admin override for rendered mix files. Leave blank to use the default folder inside the active database directory (`mix-outputs`).
-            </div>
-            <div style={{ fontSize: 14, color: 'var(--warning)', lineHeight: 1.6, marginBottom: 10, fontWeight: 600 }}>
-              BoogieMix is experimental and output quality may vary between runs.
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input
-                type="text"
-                value={boogiemixOutputFolder}
-                onChange={(e) => { setBoogiemixOutputFolder(e.target.value); setBoogiemixOutputFolderResult(null); }}
-                placeholder="Blank = <db-folder>\\mix-outputs"
-                style={{ ...hybridControlStyles.field, minWidth: 320, flex: 1, fontFamily: 'monospace' }}
-              />
-              <button
-                type="button"
-                disabled={boogiemixOutputFolderSaving}
-                onClick={async () => {
-                  setBoogiemixOutputFolderSaving(true);
-                  setBoogiemixOutputFolderResult(null);
-                  try {
-                    await api.settings.update({ boogiemixOutputFolder });
-                    setBoogiemixOutputFolderResult('Saved');
-                  } catch (e: any) {
-                    setBoogiemixOutputFolderResult(`Error: ${e.message}`);
-                  } finally {
-                    setBoogiemixOutputFolderSaving(false);
-                  }
-                }}
-                style={{ ...hybridControlStyles.primaryButton, ...(boogiemixOutputFolderSaving ? hybridControlStyles.disabled : {}) }}
-              >
-                {boogiemixOutputFolderSaving ? 'Saving...' : 'Save Folder'}
-              </button>
-              <InlineStatus busy={false} busyText="" result={boogiemixOutputFolderResult} />
-            </div>
-          </div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-              BoogieMix deep analysis
-            </div>
-            <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
-              Torch/Demucs analysis is separate from BPM analysis and is only used by High Quality BoogieMix jobs when the runtime is ready.
-            </div>
-            {boogiemixDeepLoading ? (
-              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Loading deep analysis status...</div>
-            ) : boogiemixDeepStatus ? (
-              <div style={{ display: 'grid', gap: 10, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
-                <div style={{ color: boogiemixDeepStatus.runtime?.enabled ? 'var(--success)' : 'var(--warning)', fontWeight: 600 }}>
-                  {boogiemixDeepStatus.runtime?.summary ?? 'Deep analysis runtime status unavailable.'}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
-                  {(['python', 'torch', 'demucs', 'ffmpeg', 'gpu'] as const).map((name) => {
-                    const component = boogiemixDeepStatus.runtime?.[name];
-                    return (
-                      <div key={name} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', background: 'var(--bg)' }}>
-                        <div style={{ color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase' }}>{name}</div>
-                        <div>{component?.available ? 'Available' : 'Missing'}</div>
-                        {component?.version && <div>{component.version}</div>}
-                        {component?.detail && <div>{component.detail}</div>}
-                      </div>
-                    );
-                  })}
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {boogiemixDeepStatus.queue.running > 0 && (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'color-mix(in srgb, var(--success) 15%, transparent)', border: '1px solid var(--success)', borderRadius: 10, padding: '1px 8px', color: 'var(--success)', fontWeight: 700, fontSize: 13 }}>
-                      <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--success)', display: 'inline-block', animation: 'bm-pulse 1.2s ease-in-out infinite' }} />
-                      ANALYZING
-                    </span>
-                  )}
-                  <span>Queue: {boogiemixDeepStatus.queue.pending} pending / {boogiemixDeepStatus.queue.running} running / {boogiemixDeepStatus.queue.failed} failed / {boogiemixDeepStatus.queue.skipped} skipped / {boogiemixDeepStatus.queue.done} done</span>
-                </div>
-                <div>
-                  Cache: {boogiemixDeepStatus.cache.analyzedTracks} tracks analyzed, about {formatBytes(boogiemixDeepStatus.cache.estimatedBytes)} stored in SQLite
-                  {boogiemixDeepStatus.cache.newestCreatedAt ? ` · newest ${fmtLastRun(boogiemixDeepStatus.cache.newestCreatedAt)}` : ''}
-                </div>
-                <div style={{ display: 'grid', gap: 8, marginTop: 2 }}>
-                  <label style={{ display: 'grid', gap: 4 }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>Background mode</span>
-                    <select
-                      value={boogiemixDeepBackgroundMode}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setBoogiemixDeepBackgroundMode(value);
-                        runBoogieMixDeepAction('background-mode', async () => {
-                          await api.settings.update({ boogiemixDeepAnalysisBackgroundMode: value });
-                          return 'Background mode saved';
-                        });
+              {/* Mode picker */}
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
+                  Transition mode
+                </label>
+                <div style={hybridControlStyles.segmentedGroup}>
+                  {([
+                    { value: 'off', label: 'Off' },
+                    { value: 'zerogap', label: 'Zero-gap' },
+                    { value: 'crossfade', label: 'Crossfade' },
+                  ] as const).map(opt => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={async () => {
+                        setCfMode(opt.value);
+                        setCfSaving(true);
+                        setCfResult(null);
+                        try {
+                          await api.settings.update({ crossfadeMode: opt.value });
+                          announceCrossfadeSaved();
+                          setCfResult('Saved');
+                        } catch { setCfResult('Error'); }
+                        setCfSaving(false);
+                        setTimeout(() => setCfResult(null), 2000);
                       }}
-                      style={{ maxWidth: 360, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
+                      style={{
+                        ...hybridControlStyles.segment,
+                        ...(cfMode === opt.value ? hybridControlStyles.segmentActive : {}),
+                      }}
                     >
-                      <option value="off">Off</option>
-                      <option value="playlists_only">Playlists only</option>
-                      <option value="favorites_and_playlists">Favorites and playlists</option>
-                      <option value="all_music">All music</option>
-                    </select>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Duration slider — visible only when crossfade mode */}
+              {cfMode === 'crossfade' && (
+                <div style={{ marginBottom: 8 }}>
+                  <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 6 }}>
+                    Crossfade duration: <strong style={{ color: 'var(--text)' }}>{cfDuration}s</strong>
                   </label>
-                  {boogiemixDeepBackgroundMode === 'all_music' && (
-                    <div style={{ color: 'var(--warning)', fontWeight: 600 }}>
-                      Full-library deep analysis can take many hours and cause sustained CPU and disk activity.
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>1s</span>
+                    <input
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={1}
+                      value={cfDuration}
+                      onChange={async e => {
+                        const val = Number(e.target.value);
+                        setCfDuration(val);
+                        setCfSaving(true);
+                        setCfResult(null);
+                        try {
+                          await api.settings.update({ crossfadeDuration: String(val) });
+                          announceCrossfadeSaved();
+                          setCfResult('Saved');
+                        } catch { setCfResult('Error'); }
+                        setCfSaving(false);
+                        setTimeout(() => setCfResult(null), 2000);
+                      }}
+                      style={{ flex: 1, accentColor: 'var(--accent)' }}
+                    />
+                    <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>10s</span>
+                  </div>
+                </div>
+              )}
+
+              <InlineStatus busy={cfSaving} busyText="Saving…" result={cfResult} />
+            </div>
+          )}
+          {advancedSection === 'boogiemix' && (
+            <>
+              {isAdmin && (
+                <BoogieMixSetupCard
+                  runtime={boogiemixDeepStatus?.runtime ?? null}
+                  beatGrid={boogiemixDeepStatus?.beatGrid}
+                  onChanged={() => { void loadBoogieMixDeepStatus(); }}
+                />
+              )}
+
+              <div style={{
+                padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+                backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+              }}>
+                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
+                  BoogieMix output folder
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
+                  Admin override for rendered mix files. Leave blank to use the default folder inside the active database directory (`mix-outputs`).
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--warning)', lineHeight: 1.6, marginBottom: 10, fontWeight: 600 }}>
+                  BoogieMix is experimental and output quality may vary between runs.
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    value={boogiemixOutputFolder}
+                    onChange={(e) => { setBoogiemixOutputFolder(e.target.value); setBoogiemixOutputFolderResult(null); }}
+                    placeholder="Blank = <db-folder>\\mix-outputs"
+                    style={{ ...hybridControlStyles.field, minWidth: 320, flex: 1, fontFamily: 'monospace' }}
+                  />
+                  <button
+                    type="button"
+                    disabled={boogiemixOutputFolderSaving}
+                    onClick={async () => {
+                      setBoogiemixOutputFolderSaving(true);
+                      setBoogiemixOutputFolderResult(null);
+                      try {
+                        await api.settings.update({ boogiemixOutputFolder });
+                        setBoogiemixOutputFolderResult('Saved');
+                      } catch (e: any) {
+                        setBoogiemixOutputFolderResult(`Error: ${e.message}`);
+                      } finally {
+                        setBoogiemixOutputFolderSaving(false);
+                      }
+                    }}
+                    style={{ ...hybridControlStyles.primaryButton, ...(boogiemixOutputFolderSaving ? hybridControlStyles.disabled : {}) }}
+                  >
+                    {boogiemixOutputFolderSaving ? 'Saving...' : 'Save Folder'}
+                  </button>
+                  <InlineStatus busy={false} busyText="" result={boogiemixOutputFolderResult} />
+                </div>
+              </div>
+
+              <div style={{
+                padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+                backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+              }}>
+                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
+                  BoogieMix deep analysis
+                </div>
+                <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: 10 }}>
+                  Torch/Demucs analysis is separate from BPM analysis and is only used by High Quality BoogieMix jobs when the runtime is ready.
+                </div>
+                {boogiemixDeepLoading ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Loading deep analysis status...</div>
+                ) : boogiemixDeepStatus ? (
+                  <div style={{ display: 'grid', gap: 10, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                    <div style={{ color: boogiemixDeepStatus.runtime?.enabled ? 'var(--success)' : 'var(--warning)', fontWeight: 600 }}>
+                      {boogiemixDeepStatus.runtime?.summary ?? 'Deep analysis runtime status unavailable.'}
                     </div>
-                  )}
-                  {(() => {
-                    const totalTracks = libraries.reduce((sum, lib) => sum + (lib.track_count || 0), 0);
-                    const analyzedTracks = boogiemixDeepStatus?.cache.analyzedTracks ?? 0;
-                    return (
-                      <div style={{ display: 'grid', gap: 6, paddingTop: 2 }}>
-                        <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                          {totalTracks.toLocaleString()} tracks in your collection · {analyzedTracks.toLocaleString()} already analyzed
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                      {(['python', 'torch', 'demucs', 'ffmpeg', 'gpu'] as const).map((name) => {
+                        const component = boogiemixDeepStatus.runtime?.[name];
+                        return (
+                          <div key={name} style={{ border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px', background: 'var(--bg)' }}>
+                            <div style={{ color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase' }}>{name}</div>
+                            <div>{component?.available ? 'Available' : 'Missing'}</div>
+                            {component?.version && <div>{component.version}</div>}
+                            {component?.detail && <div>{component.detail}</div>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {boogiemixDeepStatus.queue.running > 0 && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'color-mix(in srgb, var(--success) 15%, transparent)', border: '1px solid var(--success)', borderRadius: 10, padding: '1px 8px', color: 'var(--success)', fontWeight: 700, fontSize: 13 }}>
+                          <span style={{ width: 7, height: 7, borderRadius: '50%', background: 'var(--success)', display: 'inline-block', animation: 'bm-pulse 1.2s ease-in-out infinite' }} />
+                          ANALYZING
+                        </span>
+                      )}
+                      <span>Queue: {boogiemixDeepStatus.queue.pending} pending / {boogiemixDeepStatus.queue.running} running / {boogiemixDeepStatus.queue.failed} failed / {boogiemixDeepStatus.queue.skipped} skipped / {boogiemixDeepStatus.queue.done} done</span>
+                    </div>
+                    <div>
+                      Cache: {boogiemixDeepStatus.cache.analyzedTracks} tracks analyzed, about {formatBytes(boogiemixDeepStatus.cache.estimatedBytes)} stored in SQLite
+                      {boogiemixDeepStatus.cache.newestCreatedAt ? ` · newest ${fmtLastRun(boogiemixDeepStatus.cache.newestCreatedAt)}` : ''}
+                    </div>
+                    <div style={{ display: 'grid', gap: 8, marginTop: 2 }}>
+                      <label style={{ display: 'grid', gap: 4 }}>
+                        <span style={{ color: 'var(--text)', fontWeight: 600 }}>Background mode</span>
+                        <select
+                          value={boogiemixDeepBackgroundMode}
+                          onChange={(e) => {
+                            const value = e.target.value;
+                            setBoogiemixDeepBackgroundMode(value);
+                            runBoogieMixDeepAction('background-mode', async () => {
+                              await api.settings.update({ boogiemixDeepAnalysisBackgroundMode: value });
+                              return 'Background mode saved';
+                            });
+                          }}
+                          style={{ maxWidth: 360, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
+                        >
+                          <option value="off">Off</option>
+                          <option value="playlists_only">Playlists only</option>
+                          <option value="favorites_and_playlists">Favorites and playlists</option>
+                          <option value="all_music">All music</option>
+                        </select>
+                      </label>
+                      {boogiemixDeepBackgroundMode === 'all_music' && (
+                        <div style={{ color: 'var(--warning)', fontWeight: 600 }}>
+                          Full-library deep analysis can take many hours and cause sustained CPU and disk activity.
                         </div>
+                      )}
+                      {(() => {
+                        const totalTracks = libraries.reduce((sum, lib) => sum + (lib.track_count || 0), 0);
+                        const analyzedTracks = boogiemixDeepStatus?.cache.analyzedTracks ?? 0;
+                        return (
+                          <div style={{ display: 'grid', gap: 6, paddingTop: 2 }}>
+                            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                              {totalTracks.toLocaleString()} tracks in your collection · {analyzedTracks.toLocaleString()} already analyzed
+                            </div>
+                            <button
+                              disabled={totalTracks === 0 || boogiemixDeepActionBusy === 'reanalyze-all'}
+                              onClick={() => setPendingConfirm({
+                                title: 'Re-analyze your entire collection?',
+                                message: `This queues all ${totalTracks.toLocaleString()} tracks, including the ${analyzedTracks.toLocaleString()} `
+                                  + 'already analyzed. Nothing is deleted or lost — every one is just re-processed from the audio file.\n\n'
+                                  + 'Deep analysis takes around a minute per track, so a collection this size can run for days, using '
+                                  + 'sustained CPU/GPU and disk activity the whole time. It runs through the same background queue as '
+                                  + 'routine analysis, so Pause Background stops and resumes it.',
+                                confirmLabel: 'Force Re-analyze Entire Collection',
+                                tone: 'danger',
+                                onConfirm: () => runBoogieMixDeepAction('reanalyze-all', async () => {
+                                  const result = await api.boogiemix.queueAllDeepAnalysis(true);
+                                  return `Queued ${result.queued} tracks`;
+                                }),
+                              })}
+                              title="Queue every track in every library, not just the ones missing an analysis"
+                              style={{
+                                ...hybridControlStyles.dangerButton,
+                                alignSelf: 'flex-start',
+                                ...(totalTracks === 0 ? hybridControlStyles.disabled : {}),
+                              }}
+                            >
+                              Force Re-analyze Entire Collection
+                            </button>
+                          </div>
+                        );
+                      })()}
+                      <label style={{ display: 'grid', gap: 4 }}>
+                        <span style={{ color: 'var(--text)', fontWeight: 600 }}>Max track length</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="number"
+                            min={0}
+                            max={480}
+                            value={boogiemixDeepMaxDurationMins}
+                            onChange={(e) => setBoogiemixDeepMaxDurationMins(Math.max(0, Number(e.target.value) || 0))}
+                            onBlur={() => {
+                              const value = String(boogiemixDeepMaxDurationMins);
+                              runBoogieMixDeepAction('max-duration', async () => {
+                                await api.settings.update({ boogiemixDeepAnalysisMaxDurationMins: value });
+                                return 'Max track length saved';
+                              });
+                            }}
+                            style={{ width: 80, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
+                          />
+                          <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>
+                            minutes — tracks longer than this are skipped (0 = no limit). Timeout scales automatically at 5 s per track-second.
+                          </span>
+                        </div>
+                      </label>
+                      <div style={{ display: 'grid', gap: 6, paddingTop: 2 }}>
+                        <span style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                          Analysis wait defaults
+                        </span>
+                        <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>
+                          Only applies if a mix's tracks weren't already deep, BPM, or waveform analyzed — BoogieBox waits
+                          up to these limits for that analysis to finish before continuing anyway (0–60000 ms).
+                        </span>
+                        {([
+                          { key: 'boogiemixHighQualityWaitMs', label: 'Deep analysis (high quality)', value: boogiemixHighQualityWaitMs, setValue: setBoogiemixHighQualityWaitMs, defaultMs: 20000 },
+                          { key: 'boogiemixBpmWaitMs', label: 'BPM analysis', value: boogiemixBpmWaitMs, setValue: setBoogiemixBpmWaitMs, defaultMs: 15000 },
+                          { key: 'boogiemixWaveformWaitMs', label: 'Waveform analysis', value: boogiemixWaveformWaitMs, setValue: setBoogiemixWaveformWaitMs, defaultMs: 15000 },
+                        ] as const).map(({ key, label, value, setValue, defaultMs }) => (
+                          <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ color: 'var(--text)', minWidth: 200 }}>{label}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={60000}
+                              step={500}
+                              value={value}
+                              onChange={(e) => setValue(Math.min(60000, Math.max(0, Number(e.target.value) || 0)))}
+                              onBlur={() => {
+                                const saveValue = String(value);
+                                runBoogieMixDeepAction(`${key}-wait`, async () => {
+                                  await api.settings.update({ [key]: saveValue });
+                                  return `${label} wait saved`;
+                                });
+                              }}
+                              style={{ width: 90, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
+                            />
+                            <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>ms (default {defaultMs.toLocaleString()})</span>
+                          </label>
+                        ))}
+                      </div>
+                      {/* Analysis model selector */}
+                      {(() => {
+                        const gpuAvailable = boogiemixDeepStatus?.runtime?.gpuAvailable ?? false;
+                        const effectiveModel = gpuAvailable ? boogiemixDeepModel : 'hpss';
+                        const models: { value: string; label: string; desc: string }[] = [
+                          { value: 'mdx_extra_q', label: 'Full (mdx_extra_q)', desc: 'Best accuracy, GPU recommended' },
+                          { value: 'htdemucs', label: 'Light (htdemucs)', desc: 'Faster, still accurate, GPU recommended' },
+                          { value: 'hpss', label: 'Ultralight (HPSS)', desc: 'Seconds per track, CPU-native, less precise stems' },
+                        ];
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            <span style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Analysis model</span>
+                            <div style={hybridControlStyles.segmentedGroup}>
+                              {models.map(({ value, label, desc }) => {
+                                const forced = !gpuAvailable;
+                                const active = effectiveModel === value;
+                                const disabled = forced && value !== 'hpss';
+                                return (
+                                  <button
+                                    key={value}
+                                    type="button"
+                                    disabled={disabled}
+                                    title={desc}
+                                    onClick={() => {
+                                      if (disabled || forced) return;
+                                      setBoogiemixDeepModel(value);
+                                      runBoogieMixDeepAction('model-select', async () => {
+                                        await api.settings.update({ boogiemixDeepAnalysisModel: value });
+                                        return `Model set to ${label}`;
+                                      });
+                                    }}
+                                    style={{
+                                      ...hybridControlStyles.segment,
+                                      ...(active ? hybridControlStyles.segmentActive : {}),
+                                      ...(disabled ? hybridControlStyles.disabled : {}),
+                                    }}
+                                  >
+                                    {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {!gpuAvailable && (
+                              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>HPSS forced — no GPU detected on the server</span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <select
+                          value={boogiemixDeepSelectedLibrary}
+                          onChange={(e) => setBoogiemixDeepSelectedLibrary(e.target.value as ClientEntityId)}
+                          aria-label="BoogieMix deep-analysis library"
+                          style={{ ...hybridControlStyles.select, minWidth: 220 }}
+                        >
+                          <option value="">Select library</option>
+                          {libraries.map((library) => (
+                            <option key={String(library.id)} value={String(library.id)}>{library.name}</option>
+                          ))}
+                        </select>
                         <button
-                          disabled={totalTracks === 0 || boogiemixDeepActionBusy === 'reanalyze-all'}
+                          type="button"
+                          disabled={!boogiemixDeepSelectedLibrary || boogiemixDeepActionBusy === 'queue-library'}
+                          onClick={() => runBoogieMixDeepAction('queue-library', async () => {
+                            const result = await api.boogiemix.queueLibraryDeepAnalysis(boogiemixDeepSelectedLibrary);
+                            return `Queued ${result.queued} tracks`;
+                          })}
+                          style={{ ...hybridControlStyles.secondaryButton, ...(!boogiemixDeepSelectedLibrary ? hybridControlStyles.disabled : {}) }}
+                        >
+                          Analyze Library
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!boogiemixDeepSelectedLibrary || boogiemixDeepActionBusy === 'reanalyze-library'}
                           onClick={() => setPendingConfirm({
-                            title: 'Re-analyze your entire collection?',
-                            message: `This queues all ${totalTracks.toLocaleString()} tracks, including the ${analyzedTracks.toLocaleString()} `
-                              + 'already analyzed. Nothing is deleted or lost — every one is just re-processed from the audio file.\n\n'
-                              + 'Deep analysis takes around a minute per track, so a collection this size can run for days, using '
-                              + 'sustained CPU/GPU and disk activity the whole time. It runs through the same background queue as '
-                              + 'routine analysis, so Pause Background stops and resumes it.',
-                            confirmLabel: 'Force Re-analyze Entire Collection',
-                            tone: 'danger',
-                            onConfirm: () => runBoogieMixDeepAction('reanalyze-all', async () => {
-                              const result = await api.boogiemix.queueAllDeepAnalysis(true);
+                            title: 'Re-analyze every track in this library?',
+                            message: 'Including ones already analyzed.\n\n'
+                              + 'This discards nothing, but deep analysis takes around a minute per track, '
+                              + 'so a large library can run for many hours.',
+                            confirmLabel: 'Re-analyze All',
+                            onConfirm: () => runBoogieMixDeepAction('reanalyze-library', async () => {
+                              const result = await api.boogiemix.queueLibraryDeepAnalysis(boogiemixDeepSelectedLibrary, true);
                               return `Queued ${result.queued} tracks`;
                             }),
                           })}
-                          title="Queue every track in every library, not just the ones missing an analysis"
-                          style={{
-                            ...hybridControlStyles.dangerButton,
-                            alignSelf: 'flex-start',
-                            ...(totalTracks === 0 ? hybridControlStyles.disabled : {}),
-                          }}
+                          title="Queue every track, not just the ones missing an analysis"
+                          style={{ ...hybridControlStyles.secondaryButton, ...(!boogiemixDeepSelectedLibrary ? hybridControlStyles.disabled : {}) }}
                         >
-                          Force Re-analyze Entire Collection
+                          Re-analyze All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => runBoogieMixDeepAction('pause', async () => {
+                            if (boogiemixDeepPauseBackground) {
+                              await api.boogiemix.resumeDeepAnalysisBackground();
+                              setBoogiemixDeepPauseBackground(false);
+                              return 'Background analysis resumed';
+                            }
+                            await api.boogiemix.pauseDeepAnalysisBackground();
+                            setBoogiemixDeepPauseBackground(true);
+                            return 'Background analysis paused';
+                          })}
+                          disabled={boogiemixDeepActionBusy === 'pause'}
+                          style={hybridControlStyles.secondaryButton}
+                        >
+                          {boogiemixDeepPauseBackground ? 'Resume Background' : 'Pause Background'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirm({
+                            title: 'Clear stored BoogieMix deep-analysis cache?',
+                            message: 'Every track will need to be re-analyzed before its next BoogieMix.',
+                            confirmLabel: 'Clear Cache',
+                            tone: 'danger',
+                            onConfirm: () => runBoogieMixDeepAction('clear-cache', async () => {
+                              const result = await api.boogiemix.clearDeepAnalysisCache();
+                              return `Cleared ${result.deletedCacheRows} cached rows`;
+                            }),
+                          })}
+                          disabled={boogiemixDeepActionBusy === 'clear-cache'}
+                          style={hybridControlStyles.dangerButton}
+                        >
+                          Clear Cache
                         </button>
                       </div>
-                    );
-                  })()}
-                  <label style={{ display: 'grid', gap: 4 }}>
-                    <span style={{ color: 'var(--text)', fontWeight: 600 }}>Max track length</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <input
-                        type="number"
-                        min={0}
-                        max={480}
-                        value={boogiemixDeepMaxDurationMins}
-                        onChange={(e) => setBoogiemixDeepMaxDurationMins(Math.max(0, Number(e.target.value) || 0))}
-                        onBlur={() => {
-                          const value = String(boogiemixDeepMaxDurationMins);
-                          runBoogieMixDeepAction('max-duration', async () => {
-                            await api.settings.update({ boogiemixDeepAnalysisMaxDurationMins: value });
-                            return 'Max track length saved';
-                          });
-                        }}
-                        style={{ width: 80, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
-                      />
-                      <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>
-                        minutes — tracks longer than this are skipped (0 = no limit). Timeout scales automatically at 5 s per track-second.
-                      </span>
+                      <InlineStatus busy={false} busyText="" result={boogiemixDeepActionResult} />
                     </div>
-                  </label>
-                  <div style={{ display: 'grid', gap: 6, paddingTop: 2 }}>
-                    <span style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                      Analysis wait defaults
-                    </span>
-                    <span style={{ color: 'var(--text-muted)', fontSize: 14 }}>
-                      Only applies if a mix's tracks weren't already deep, BPM, or waveform analyzed — BoogieBox waits
-                      up to these limits for that analysis to finish before continuing anyway (0–60000 ms).
-                    </span>
-                    {([
-                      { key: 'boogiemixHighQualityWaitMs', label: 'Deep analysis (high quality)', value: boogiemixHighQualityWaitMs, setValue: setBoogiemixHighQualityWaitMs, defaultMs: 20000 },
-                      { key: 'boogiemixBpmWaitMs', label: 'BPM analysis', value: boogiemixBpmWaitMs, setValue: setBoogiemixBpmWaitMs, defaultMs: 15000 },
-                      { key: 'boogiemixWaveformWaitMs', label: 'Waveform analysis', value: boogiemixWaveformWaitMs, setValue: setBoogiemixWaveformWaitMs, defaultMs: 15000 },
-                    ] as const).map(({ key, label, value, setValue, defaultMs }) => (
-                      <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ color: 'var(--text)', minWidth: 200 }}>{label}</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60000}
-                          step={500}
-                          value={value}
-                          onChange={(e) => setValue(Math.min(60000, Math.max(0, Number(e.target.value) || 0)))}
-                          onBlur={() => {
-                            const saveValue = String(value);
-                            runBoogieMixDeepAction(`${key}-wait`, async () => {
-                              await api.settings.update({ [key]: saveValue });
-                              return `${label} wait saved`;
-                            });
-                          }}
-                          style={{ width: 90, background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 6, padding: '7px 10px', fontSize: 14 }}
-                        />
-                        <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>ms (default {defaultMs.toLocaleString()})</span>
-                      </label>
-                    ))}
                   </div>
-                  {/* Analysis model selector */}
-                  {(() => {
-                    const gpuAvailable = boogiemixDeepStatus?.runtime?.gpuAvailable ?? false;
-                    const effectiveModel = gpuAvailable ? boogiemixDeepModel : 'hpss';
-                    const models: { value: string; label: string; desc: string }[] = [
-                      { value: 'mdx_extra_q', label: 'Full (mdx_extra_q)', desc: 'Best accuracy, GPU recommended' },
-                      { value: 'htdemucs', label: 'Light (htdemucs)', desc: 'Faster, still accurate, GPU recommended' },
-                      { value: 'hpss', label: 'Ultralight (HPSS)', desc: 'Seconds per track, CPU-native, less precise stems' },
-                    ];
-                    return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        <span style={{ fontSize: 13, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Analysis model</span>
-                        <div style={hybridControlStyles.segmentedGroup}>
-                          {models.map(({ value, label, desc }) => {
-                            const forced = !gpuAvailable;
-                            const active = effectiveModel === value;
-                            const disabled = forced && value !== 'hpss';
-                            return (
-                              <button
-                                key={value}
-                                type="button"
-                                disabled={disabled}
-                                title={desc}
-                                onClick={() => {
-                                  if (disabled || forced) return;
-                                  setBoogiemixDeepModel(value);
-                                  runBoogieMixDeepAction('model-select', async () => {
-                                    await api.settings.update({ boogiemixDeepAnalysisModel: value });
-                                    return `Model set to ${label}`;
-                                  });
-                                }}
-                                style={{
-                                  ...hybridControlStyles.segment,
-                                  ...(active ? hybridControlStyles.segmentActive : {}),
-                                  ...(disabled ? hybridControlStyles.disabled : {}),
-                                }}
-                              >
-                                {label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        {!gpuAvailable && (
-                          <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>HPSS forced — no GPU detected on the server</span>
-                        )}
-                      </div>
-                    );
-                  })()}
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select
-                      value={boogiemixDeepSelectedLibrary}
-                      onChange={(e) => setBoogiemixDeepSelectedLibrary(e.target.value as ClientEntityId)}
-                      aria-label="BoogieMix deep-analysis library"
-                      style={{ ...hybridControlStyles.select, minWidth: 220 }}
-                    >
-                      <option value="">Select library</option>
-                      {libraries.map((library) => (
-                        <option key={String(library.id)} value={String(library.id)}>{library.name}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!boogiemixDeepSelectedLibrary || boogiemixDeepActionBusy === 'queue-library'}
-                      onClick={() => runBoogieMixDeepAction('queue-library', async () => {
-                        const result = await api.boogiemix.queueLibraryDeepAnalysis(boogiemixDeepSelectedLibrary);
-                        return `Queued ${result.queued} tracks`;
-                      })}
-                      style={{ ...hybridControlStyles.secondaryButton, ...(!boogiemixDeepSelectedLibrary ? hybridControlStyles.disabled : {}) }}
-                    >
-                      Analyze Library
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!boogiemixDeepSelectedLibrary || boogiemixDeepActionBusy === 'reanalyze-library'}
-                      onClick={() => setPendingConfirm({
-                        title: 'Re-analyze every track in this library?',
-                        message: 'Including ones already analyzed.\n\n'
-                          + 'This discards nothing, but deep analysis takes around a minute per track, '
-                          + 'so a large library can run for many hours.',
-                        confirmLabel: 'Re-analyze All',
-                        onConfirm: () => runBoogieMixDeepAction('reanalyze-library', async () => {
-                          const result = await api.boogiemix.queueLibraryDeepAnalysis(boogiemixDeepSelectedLibrary, true);
-                          return `Queued ${result.queued} tracks`;
-                        }),
-                      })}
-                      title="Queue every track, not just the ones missing an analysis"
-                      style={{ ...hybridControlStyles.secondaryButton, ...(!boogiemixDeepSelectedLibrary ? hybridControlStyles.disabled : {}) }}
-                    >
-                      Re-analyze All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runBoogieMixDeepAction('pause', async () => {
-                        if (boogiemixDeepPauseBackground) {
-                          await api.boogiemix.resumeDeepAnalysisBackground();
-                          setBoogiemixDeepPauseBackground(false);
-                          return 'Background analysis resumed';
-                        }
-                        await api.boogiemix.pauseDeepAnalysisBackground();
-                        setBoogiemixDeepPauseBackground(true);
-                        return 'Background analysis paused';
-                      })}
-                      disabled={boogiemixDeepActionBusy === 'pause'}
-                      style={hybridControlStyles.secondaryButton}
-                    >
-                      {boogiemixDeepPauseBackground ? 'Resume Background' : 'Pause Background'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPendingConfirm({
-                        title: 'Clear stored BoogieMix deep-analysis cache?',
-                        message: 'Every track will need to be re-analyzed before its next BoogieMix.',
-                        confirmLabel: 'Clear Cache',
-                        tone: 'danger',
-                        onConfirm: () => runBoogieMixDeepAction('clear-cache', async () => {
-                          const result = await api.boogiemix.clearDeepAnalysisCache();
-                          return `Cleared ${result.deletedCacheRows} cached rows`;
-                        }),
-                      })}
-                      disabled={boogiemixDeepActionBusy === 'clear-cache'}
-                      style={hybridControlStyles.dangerButton}
-                    >
-                      Clear Cache
-                    </button>
+                ) : (
+                  <div style={{ fontSize: 13, color: 'var(--warning)' }}>
+                    Deep analysis status unavailable. High Quality mixes will report fallback details when created.
                   </div>
-                  <InlineStatus busy={false} busyText="" result={boogiemixDeepActionResult} />
-                </div>
+                )}
               </div>
-            ) : (
-              <div style={{ fontSize: 13, color: 'var(--warning)' }}>
-                Deep analysis status unavailable. High Quality mixes will report fallback details when created.
-              </div>
-            )}
-          </div>
-
-          {/* ── Waveforms ───────────────────────────────────────────────── */}
-          <div id="advanced-waveforms" style={P.advancedSectionTitle}>Waveforms</div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <ToggleRow
-              title="Generate waveform when missing"
-              ariaLabel="Generate waveform when missing"
-              checked={waveformGenerateOnMissing}
-              onChange={async () => {
-                const next = !waveformGenerateOnMissing;
-                setWaveformGenerateOnMissing(next);
-                await saveWaveformSettings({ waveformGenerateOnMissing: next ? 'true' : 'false' });
-              }}
-              description="If enabled, BoogieBox starts waveform generation on playback for tracks that do not already have cached waveform data."
-            />
-
-            <ToggleRow
-              title="Enable waveform background mapping"
-              ariaLabel="Enable waveform background mapping"
-              checked={waveformBackgroundEnabled}
-              onChange={async () => {
-                const next = !waveformBackgroundEnabled;
-                setWaveformBackgroundEnabled(next);
-                await saveWaveformSettings({ waveformBackgroundEnabled: next ? 'true' : 'false' });
-              }}
-              description="Runs a scheduled background task that maps waveform data for tracks that are still missing it."
-            />
-
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Mapping frequency</label>
-                <select
-                  value={waveformFrequencyHours}
-                  onChange={async (e) => {
-                    const next = Number(e.target.value);
-                    setWaveformFrequencyHours(next);
-                    await saveWaveformSettings({ waveformBackgroundFrequencyHours: String(next) });
-                  }}
-                  disabled={!waveformBackgroundEnabled}
-                  style={{ ...hybridControlStyles.select, ...(waveformBackgroundEnabled ? {} : hybridControlStyles.disabled) }}
-                >
-                  {FREQ_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Batch size per run</label>
-                <select
-                  value={waveformBatchSize}
-                  onChange={async (e) => {
-                    const next = Number(e.target.value);
-                    setWaveformBatchSize(next);
-                    await saveWaveformSettings({ waveformBackgroundBatchSize: String(next) });
-                  }}
-                  style={hybridControlStyles.select}
-                >
-                  {WAVEFORM_BATCH_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>{opt} tracks</option>
-                  ))}
-                </select>
-              </div>
-
-              <button type="button" onClick={runWaveformMappingNow} style={{ ...hybridControlStyles.secondaryButton, marginTop: 18 }}>
-                Run Mapping Now
-              </button>
-            </div>
-
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
-              {waveformLoading ? 'Loading waveform status...' : (
-                waveformStatus
-                  ? <>
-                      <div>Coverage: {waveformStatus.mappedTracks} mapped / {waveformStatus.totalTracks} total ({waveformStatus.missingTracks} missing)</div>
-                      <div>Last run: {fmtLastRun(waveformStatus.lastRun)}</div>
-                      <div>Next run: {waveformStatus.enabled ? fmtNextRun(waveformStatus.nextRun) : 'Disabled'}</div>
-                      {waveformStatus.inProgress && waveformStatus.activeRun && (
-                        <div>
-                          In progress: {waveformStatus.activeRun.processed}/{waveformStatus.activeRun.totalMissing} processed
-                        </div>
-                      )}
-                    </>
-                  : <div>Waveform mapping status unavailable.</div>
-              )}
-            </div>
-
-            {(waveformSaving || waveformSettingsResult || waveformRunResult) && (
-              <div style={{ fontSize: 13, marginTop: 10, color: 'var(--text-muted)' }}>
-                {waveformSaving ? 'Saving waveform settings...' : waveformSettingsResult}
-                {waveformRunResult ? <div style={{ marginTop: 4 }}>{waveformRunResult}</div> : null}
-              </div>
-            )}
-          </div>
-
-          {/* ── BPM Analysis ────────────────────────────────────────────── */}
-          <div id="advanced-bpm" style={P.advancedSectionTitle}>BPM Analysis</div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <ToggleRow
-              title="Enable BPM background analysis"
-              ariaLabel="Enable BPM background analysis"
-              checked={bpmBackgroundEnabled}
-              onChange={async () => {
-                const next = !bpmBackgroundEnabled;
-                setBpmBackgroundEnabled(next);
-                await saveBpmSettings({ bpmBackgroundEnabled: next ? 'true' : 'false' });
-              }}
-              description="Runs BPM analysis on a schedule for tracks that are still missing BPM data."
-            />
-
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Analysis frequency</label>
-                <select
-                  value={bpmFrequencyHours}
-                  onChange={async (e) => {
-                    const next = Number(e.target.value);
-                    setBpmFrequencyHours(next);
-                    await saveBpmSettings({ bpmBackgroundFrequencyHours: String(next) });
-                  }}
-                  disabled={!bpmBackgroundEnabled}
-                  style={{ ...hybridControlStyles.select, ...(bpmBackgroundEnabled ? {} : hybridControlStyles.disabled) }}
-                >
-                  {FREQ_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
-                  BPM Detection
-                </div>
-                <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>
-                  Detect BPM for tracks using local FFmpeg audio analysis.
-                  Results are used by BoogieMix for better tempo matching and transitions.
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  setBpmRunResult('Running...');
-                  try {
-                    const result = await api.bpm.run();
-                    setBpmRunResult(`Done: ${result.analyzed} analyzed, ${result.skipped} skipped, ${result.errors} errors`);
-                    loadBpmStatus();
-                  } catch (e: any) {
-                    setBpmRunResult(`Error: ${e.message}`);
-                  }
-                }}
-                style={{ ...hybridControlStyles.secondaryButton, whiteSpace: 'nowrap' }}
-              >
-                Run BPM Analysis
-              </button>
-            </div>
-
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
-              {bpmLoading ? 'Loading BPM status...' : (
-                bpmStatus
-                  ? <>
-                      <div>Coverage: {bpmStatus.analyzedTracks} analyzed / {bpmStatus.totalTracks} total ({bpmStatus.missingTracks} pending)</div>
-                      <div>Spotify fallback: {bpmStatus.spotifyFallbackEnabled ? 'Enabled' : 'Disabled'}</div>
-                      <div>Next run: {bpmStatus.backgroundEnabled ? fmtNextRun(bpmStatus.nextRun) : 'Disabled'}</div>
-                      <div>Last run: {fmtLastRun(bpmStatus.lastRun)}</div>
-                      {bpmStatus.inProgress && bpmStatus.activeRun && (
-                        <div>In progress: {bpmStatus.activeRun.processed} processed, {bpmStatus.activeRun.analyzed} analyzed</div>
-                      )}
-                    </>
-                  : <div>BPM analysis status unavailable.</div>
-              )}
-            </div>
-
-            {(bpmSaving || bpmSettingsResult || bpmRunResult) && (
-              <div style={{ fontSize: 13, marginTop: 10, color: 'var(--text-muted)' }}>
-                {bpmSaving ? 'Saving BPM settings...' : bpmSettingsResult}
-                {bpmRunResult ? <div style={{ marginTop: 4 }}>{bpmRunResult}</div> : null}
-              </div>
-            )}
-          </div>
-
-          {/* ── Artist Radio ────────────────────────────────────────────── */}
-          <div id="advanced-radio" style={P.advancedSectionTitle}>Artist Radio</div>
-          <RadioMetadataSettings disabled={!isAdmin} />
-
-          {/* ── DLNA Server ─────────────────────────────────────────────── */}
-          <div id="advanced-dlna" style={P.advancedSectionTitle}>DLNA Server</div>
-
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            <ToggleRow
-              title="Enable DLNA server"
-              ariaLabel="Enable DLNA server"
-              checked={dlnaEnabled}
-              onChange={() => setDlnaEnabled(!dlnaEnabled)}
-              description="Broadcast your music libraries on the local network so DLNA-compatible devices can discover and stream audio."
-            />
-
-            {/* Friendly name */}
-            <div style={{ marginBottom: 12 }}>
-              <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-                Device name (shown on network)
-              </label>
-              <input
-                type="text"
-                value={dlnaFriendlyName}
-                onChange={e => setDlnaFriendlyName(e.target.value)}
-                placeholder="BoogieBox"
-                style={{
-                  width: '100%', maxWidth: 280, background: 'var(--bg)', border: '1px solid var(--border)',
-                  color: 'var(--text)', borderRadius: 6, padding: '7px 10px', fontSize: 14,
-                  fontFamily: 'monospace', outline: 'none', boxSizing: 'border-box',
-                }}
-              />
-            </div>
-
-            {/* Port */}
-            <div style={{ marginBottom: 16 }}>
-              <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-                DLNA HTTP port
-              </label>
-              <input
-                type="number"
-                value={dlnaPort}
-                onChange={e => setDlnaPort(e.target.value)}
-                placeholder="8200"
-                min={1024}
-                max={65535}
-                style={{
-                  width: 120, background: 'var(--bg)', border: '1px solid var(--border)',
-                  color: 'var(--text)', borderRadius: 6, padding: '7px 10px', fontSize: 14,
-                  fontFamily: 'monospace', outline: 'none',
-                }}
-              />
-            </div>
-
-            {/* Status indicator */}
-            {dlnaStatus && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
-                <div style={{
-                  width: 8, height: 8, borderRadius: '50%',
-                  backgroundColor: dlnaStatus.running ? 'var(--success)' : 'var(--border)',
-                }} />
-                <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>
-                  {dlnaStatus.running
-                    ? `Running on port ${dlnaStatus.port} as "${dlnaStatus.friendlyName}"`
-                    : 'Stopped'}
-                </span>
-              </div>
-            )}
-
-            {/* Save button */}
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <button
-                type="button"
-                disabled={dlnaSaving}
-                onClick={async () => {
-                  setDlnaSaving(true);
-                  setDlnaResult(null);
-                  try {
-                    if (!isValidDlnaPort(dlnaPort)) {
-                      setDlnaResult('Error: Port must be an integer between 1024 and 65535');
-                      return;
-                    }
-                    const parsedPort = Number(dlnaPort.trim());
-                    await api.settings.update({
-                      dlnaEnabled: dlnaEnabled ? 'true' : 'false',
-                      dlnaFriendlyName: dlnaFriendlyName.trim() || 'BoogieBox',
-                      dlnaPort: String(parsedPort),
-                    });
-                    setDlnaResult('Saved');
-                    // Refresh status after a brief delay for the worker to restart
-                    setTimeout(() => loadDlnaStatus(), 1500);
-                  } catch (e: any) {
-                    setDlnaResult(`Error: ${e.message}`);
-                  } finally {
-                    setDlnaSaving(false);
-                  }
-                }}
-                style={{ ...hybridControlStyles.primaryButton, ...(dlnaSaving ? hybridControlStyles.disabled : {}) }}
-              >
-                {dlnaSaving ? 'Saving…' : 'Save DLNA Settings'}
-              </button>
-              <InlineStatus busy={false} busyText="" result={dlnaResult} />
-            </div>
-          </div>
-
-          {/* ── Play On ─────────────────────────────────────────────────── */}
-          {isAdmin && (
-            <>
-              <div id="advanced-play-on" style={P.advancedSectionTitle}>Play On</div>
-              <PlayOnSettings />
-              <div id="advanced-subsonic" style={P.advancedSectionTitle}>Subsonic apps</div>
-              <SubsonicSettings />
             </>
           )}
+          {advancedSection === 'waveforms' && (
+            <div style={{
+              padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+              backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+            }}>
+              <ToggleRow
+                title="Generate waveform when missing"
+                ariaLabel="Generate waveform when missing"
+                checked={waveformGenerateOnMissing}
+                onChange={async () => {
+                  const next = !waveformGenerateOnMissing;
+                  setWaveformGenerateOnMissing(next);
+                  await saveWaveformSettings({ waveformGenerateOnMissing: next ? 'true' : 'false' });
+                }}
+                description="If enabled, BoogieBox starts waveform generation on playback for tracks that do not already have cached waveform data."
+              />
 
-          {/* ── Debug Logging ───────────────────────────────────────────── */}
-          <div id="advanced-debug" style={P.advancedSectionTitle}>Debug Logging</div>
+              <ToggleRow
+                title="Enable waveform background mapping"
+                ariaLabel="Enable waveform background mapping"
+                checked={waveformBackgroundEnabled}
+                onChange={async () => {
+                  const next = !waveformBackgroundEnabled;
+                  setWaveformBackgroundEnabled(next);
+                  await saveWaveformSettings({ waveformBackgroundEnabled: next ? 'true' : 'false' });
+                }}
+                description="Runs a scheduled background task that maps waveform data for tracks that are still missing it."
+              />
 
-          <div style={{
-            padding: '16px 20px', borderRadius: 8, marginBottom: 12,
-            backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
-          }}>
-            {/* Scan debug */}
-            <ToggleRow
-              title="Scan debug logging"
-              ariaLabel="Scan debug logging"
-              checked={scanDebugLoggingEnabled}
-              disabled={scanDebugSaving}
-              onChange={async () => {
-                if (scanDebugSaving) return;
-                const next = !scanDebugLoggingEnabled;
-                setScanDebugLoggingEnabled(next);
-                await saveScanDebugSettings(next);
-              }}
-              description={(
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Mapping frequency</label>
+                  <select
+                    value={waveformFrequencyHours}
+                    onChange={async (e) => {
+                      const next = Number(e.target.value);
+                      setWaveformFrequencyHours(next);
+                      await saveWaveformSettings({ waveformBackgroundFrequencyHours: String(next) });
+                    }}
+                    disabled={!waveformBackgroundEnabled}
+                    style={{ ...hybridControlStyles.select, ...(waveformBackgroundEnabled ? {} : hybridControlStyles.disabled) }}
+                  >
+                    {FREQ_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Batch size per run</label>
+                  <select
+                    value={waveformBatchSize}
+                    onChange={async (e) => {
+                      const next = Number(e.target.value);
+                      setWaveformBatchSize(next);
+                      await saveWaveformSettings({ waveformBackgroundBatchSize: String(next) });
+                    }}
+                    style={hybridControlStyles.select}
+                  >
+                    {WAVEFORM_BATCH_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>{opt} tracks</option>
+                    ))}
+                  </select>
+                </div>
+
+                <button type="button" onClick={runWaveformMappingNow} style={{ ...hybridControlStyles.secondaryButton, marginTop: 18 }}>
+                  Run Mapping Now
+                </button>
+              </div>
+
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                {waveformLoading ? 'Loading waveform status...' : (
+                  waveformStatus
+                    ? <>
+                        <div>Coverage: {waveformStatus.mappedTracks} mapped / {waveformStatus.totalTracks} total ({waveformStatus.missingTracks} missing)</div>
+                        <div>Last run: {fmtLastRun(waveformStatus.lastRun)}</div>
+                        <div>Next run: {waveformStatus.enabled ? fmtNextRun(waveformStatus.nextRun) : 'Disabled'}</div>
+                        {waveformStatus.inProgress && waveformStatus.activeRun && (
+                          <div>
+                            In progress: {waveformStatus.activeRun.processed}/{waveformStatus.activeRun.totalMissing} processed
+                          </div>
+                        )}
+                      </>
+                    : <div>Waveform mapping status unavailable.</div>
+                )}
+              </div>
+
+              {(waveformSaving || waveformSettingsResult || waveformRunResult) && (
+                <div style={{ fontSize: 13, marginTop: 10, color: 'var(--text-muted)' }}>
+                  {waveformSaving ? 'Saving waveform settings...' : waveformSettingsResult}
+                  {waveformRunResult ? <div style={{ marginTop: 4 }}>{waveformRunResult}</div> : null}
+                </div>
+              )}
+            </div>
+          )}
+          {advancedSection === 'bpm' && (
+            <div style={{
+              padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+              backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+            }}>
+              <ToggleRow
+                title="Enable BPM background analysis"
+                ariaLabel="Enable BPM background analysis"
+                checked={bpmBackgroundEnabled}
+                onChange={async () => {
+                  const next = !bpmBackgroundEnabled;
+                  setBpmBackgroundEnabled(next);
+                  await saveBpmSettings({ bpmBackgroundEnabled: next ? 'true' : 'false' });
+                }}
+                description="Runs BPM analysis on a schedule for tracks that are still missing BPM data."
+              />
+
+              <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label style={{ fontSize: 13, color: 'var(--text-muted)' }}>Analysis frequency</label>
+                  <select
+                    value={bpmFrequencyHours}
+                    onChange={async (e) => {
+                      const next = Number(e.target.value);
+                      setBpmFrequencyHours(next);
+                      await saveBpmSettings({ bpmBackgroundFrequencyHours: String(next) });
+                    }}
+                    disabled={!bpmBackgroundEnabled}
+                    style={{ ...hybridControlStyles.select, ...(bpmBackgroundEnabled ? {} : hybridControlStyles.disabled) }}
+                  >
+                    {FREQ_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>
+                    BPM Detection
+                  </div>
+                  <div style={{ fontSize: 14, color: 'var(--text-muted)', lineHeight: 1.6 }}>
+                    Detect BPM for tracks using local FFmpeg audio analysis.
+                    Results are used by BoogieMix for better tempo matching and transitions.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setBpmRunResult('Running...');
+                    try {
+                      const result = await api.bpm.run();
+                      setBpmRunResult(`Done: ${result.analyzed} analyzed, ${result.skipped} skipped, ${result.errors} errors`);
+                      loadBpmStatus();
+                    } catch (e: any) {
+                      setBpmRunResult(`Error: ${e.message}`);
+                    }
+                  }}
+                  style={{ ...hybridControlStyles.secondaryButton, whiteSpace: 'nowrap' }}
+                >
+                  Run BPM Analysis
+                </button>
+              </div>
+
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7 }}>
+                {bpmLoading ? 'Loading BPM status...' : (
+                  bpmStatus
+                    ? <>
+                        <div>Coverage: {bpmStatus.analyzedTracks} analyzed / {bpmStatus.totalTracks} total ({bpmStatus.missingTracks} pending)</div>
+                        <div>Spotify fallback: {bpmStatus.spotifyFallbackEnabled ? 'Enabled' : 'Disabled'}</div>
+                        <div>Next run: {bpmStatus.backgroundEnabled ? fmtNextRun(bpmStatus.nextRun) : 'Disabled'}</div>
+                        <div>Last run: {fmtLastRun(bpmStatus.lastRun)}</div>
+                        {bpmStatus.inProgress && bpmStatus.activeRun && (
+                          <div>In progress: {bpmStatus.activeRun.processed} processed, {bpmStatus.activeRun.analyzed} analyzed</div>
+                        )}
+                      </>
+                    : <div>BPM analysis status unavailable.</div>
+                )}
+              </div>
+
+              {(bpmSaving || bpmSettingsResult || bpmRunResult) && (
+                <div style={{ fontSize: 13, marginTop: 10, color: 'var(--text-muted)' }}>
+                  {bpmSaving ? 'Saving BPM settings...' : bpmSettingsResult}
+                  {bpmRunResult ? <div style={{ marginTop: 4 }}>{bpmRunResult}</div> : null}
+                </div>
+              )}
+            </div>
+          )}
+          {advancedSection === 'radio' && <RadioMetadataSettings disabled={!isAdmin} />}
+          {advancedSection === 'dlna' && (
+            <div style={{
+              padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+              backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+            }}>
+              <ToggleRow
+                title="Enable DLNA server"
+                ariaLabel="Enable DLNA server"
+                checked={dlnaEnabled}
+                onChange={() => setDlnaEnabled(!dlnaEnabled)}
+                description="Broadcast your music libraries on the local network so DLNA-compatible devices can discover and stream audio."
+              />
+
+              {/* Friendly name */}
+              <div style={{ marginBottom: 12 }}>
+                <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
+                  Device name (shown on network)
+                </label>
+                <input
+                  type="text"
+                  value={dlnaFriendlyName}
+                  onChange={e => setDlnaFriendlyName(e.target.value)}
+                  placeholder="BoogieBox"
+                  style={{
+                    width: '100%', maxWidth: 280, background: 'var(--bg)', border: '1px solid var(--border)',
+                    color: 'var(--text)', borderRadius: 6, padding: '7px 10px', fontSize: 14,
+                    fontFamily: 'monospace', outline: 'none', boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+
+              {/* Port */}
+              <div style={{ marginBottom: 16 }}>
+                <label style={{ fontSize: 14, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
+                  DLNA HTTP port
+                </label>
+                <input
+                  type="number"
+                  value={dlnaPort}
+                  onChange={e => setDlnaPort(e.target.value)}
+                  placeholder="8200"
+                  min={1024}
+                  max={65535}
+                  style={{
+                    width: 120, background: 'var(--bg)', border: '1px solid var(--border)',
+                    color: 'var(--text)', borderRadius: 6, padding: '7px 10px', fontSize: 14,
+                    fontFamily: 'monospace', outline: 'none',
+                  }}
+                />
+              </div>
+
+              {/* Status indicator */}
+              {dlnaStatus && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+                  <div style={{
+                    width: 8, height: 8, borderRadius: '50%',
+                    backgroundColor: dlnaStatus.running ? 'var(--success)' : 'var(--border)',
+                  }} />
+                  <span style={{ fontSize: 14, color: 'var(--text-muted)' }}>
+                    {dlnaStatus.running
+                      ? `Running on port ${dlnaStatus.port} as "${dlnaStatus.friendlyName}"`
+                      : 'Stopped'}
+                  </span>
+                </div>
+              )}
+
+              {/* Save button */}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  disabled={dlnaSaving}
+                  onClick={async () => {
+                    setDlnaSaving(true);
+                    setDlnaResult(null);
+                    try {
+                      if (!isValidDlnaPort(dlnaPort)) {
+                        setDlnaResult('Error: Port must be an integer between 1024 and 65535');
+                        return;
+                      }
+                      const parsedPort = Number(dlnaPort.trim());
+                      await api.settings.update({
+                        dlnaEnabled: dlnaEnabled ? 'true' : 'false',
+                        dlnaFriendlyName: dlnaFriendlyName.trim() || 'BoogieBox',
+                        dlnaPort: String(parsedPort),
+                      });
+                      setDlnaResult('Saved');
+                      // Refresh status after a brief delay for the worker to restart
+                      setTimeout(() => loadDlnaStatus(), 1500);
+                    } catch (e: any) {
+                      setDlnaResult(`Error: ${e.message}`);
+                    } finally {
+                      setDlnaSaving(false);
+                    }
+                  }}
+                  style={{ ...hybridControlStyles.primaryButton, ...(dlnaSaving ? hybridControlStyles.disabled : {}) }}
+                >
+                  {dlnaSaving ? 'Saving…' : 'Save DLNA Settings'}
+                </button>
+                <InlineStatus busy={false} busyText="" result={dlnaResult} />
+              </div>
+            </div>
+          )}
+          {isAdmin && advancedSection === 'play-on' && <PlayOnSettings />}
+          {isAdmin && advancedSection === 'subsonic' && <SubsonicSettings />}
+          {advancedSection === 'diagnostics' && (
+            <div style={{
+              padding: '16px 20px', borderRadius: 8, marginBottom: 12,
+              backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
+            }}>
+              {/* Scan debug */}
+              <ToggleRow
+                title="Scan debug logging"
+                ariaLabel="Scan debug logging"
+                checked={scanDebugLoggingEnabled}
+                disabled={scanDebugSaving}
+                onChange={async () => {
+                  if (scanDebugSaving) return;
+                  const next = !scanDebugLoggingEnabled;
+                  setScanDebugLoggingEnabled(next);
+                  await saveScanDebugSettings(next);
+                }}
+                description={(
+                  <>
+                    Writes detailed scan and post-scan diagnostics — including metadata provider requests
+                    (MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Discogs, Deezer, Spotify, LRCLIB, lyrics.ovh) and their results — to{' '}
+                    <code style={{ color: 'var(--accent)' }}>scan-debug.log</code>. Takes effect immediately, no restart
+                    needed. Leave this disabled unless you are troubleshooting large-library scans or stuck post-scan work.
+                  </>
+                )}
+              />
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 4 }}>
+                Debug mode is <strong style={{ color: 'var(--text)' }}>{scanDebugLoggingEnabled ? 'enabled' : 'disabled'}</strong>.
+                When enabled, scan queueing, file and batch checkpoints, follow-up job dispatch, worker progress, failures, and completion events are appended to the shared debug log.
+              </div>
+              <InlineStatus busy={scanDebugSaving} busyText="Saving…" result={scanDebugResult} />
+
+              <div style={{ height: 1, backgroundColor: 'var(--border)', margin: '16px 0' }} />
+
+              {/* Deep analysis debug */}
+              <ToggleRow
+                title="BoogieMix deep analysis debug logging"
+                ariaLabel="BoogieMix deep analysis debug logging"
+                checked={deepmixDebugLoggingEnabled}
+                disabled={deepmixDebugSaving}
+                onChange={async () => {
+                  if (deepmixDebugSaving) return;
+                  const next = !deepmixDebugLoggingEnabled;
+                  setDeepmixDebugLoggingEnabled(next);
+                  await saveDeepmixDebugSettings(next);
+                }}
+                description={(
+                  <>
+                    Writes verbose deep analysis diagnostics to <code style={{ color: 'var(--accent)' }}>deep-analysis-debug.log</code>.
+                    Logs every tick decision, Python runtime detection step (candidates, venv paths, version checks,
+                    demucs/torch/CUDA probes), job claim, worker spawn, stdin write, process exit status, stdout/stderr,
+                    JSON parse result, DB upsert outcome, and completion. Takes effect immediately, no restart needed.
+                    Enable when deep analysis jobs are timing out or producing no output.
+                  </>
+                )}
+              />
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 4 }}>
+                Deep analysis debug is <strong style={{ color: 'var(--text)' }}>{deepmixDebugLoggingEnabled ? 'enabled' : 'disabled'}</strong>.
+                Logs appear in <code style={{ color: 'var(--accent)' }}>deep-analysis-debug.log</code> under the <code style={{ color: 'var(--accent)'}}>[boogiemix:deep]</code> prefix.
+                Disable after investigation — the server's main log stays clean regardless.
+              </div>
+              <InlineStatus busy={deepmixDebugSaving} busyText="Saving…" result={deepmixDebugResult} />
+
+              {logFolder && (
                 <>
-                  Writes detailed scan and post-scan diagnostics — including metadata provider requests
-                  (MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Discogs, Deezer, Spotify, LRCLIB, lyrics.ovh) and their results — to{' '}
-                  <code style={{ color: 'var(--accent)' }}>scan-debug.log</code>. Takes effect immediately, no restart
-                  needed. Leave this disabled unless you are troubleshooting large-library scans or stuck post-scan work.
+                  <div style={{ height: 1, backgroundColor: 'var(--border)', margin: '16px 0' }} />
+                  <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>
+                    Log folder
+                  </div>
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.9, fontFamily: 'monospace', wordBreak: 'break-all' }}>
+                    {logFolder}
+                  </div>
                 </>
               )}
-            />
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 4 }}>
-              Debug mode is <strong style={{ color: 'var(--text)' }}>{scanDebugLoggingEnabled ? 'enabled' : 'disabled'}</strong>.
-              When enabled, scan queueing, file and batch checkpoints, follow-up job dispatch, worker progress, failures, and completion events are appended to the shared debug log.
             </div>
-            <InlineStatus busy={scanDebugSaving} busyText="Saving…" result={scanDebugResult} />
-
-            <div style={{ height: 1, backgroundColor: 'var(--border)', margin: '16px 0' }} />
-
-            {/* Deep analysis debug */}
-            <ToggleRow
-              title="BoogieMix deep analysis debug logging"
-              ariaLabel="BoogieMix deep analysis debug logging"
-              checked={deepmixDebugLoggingEnabled}
-              disabled={deepmixDebugSaving}
-              onChange={async () => {
-                if (deepmixDebugSaving) return;
-                const next = !deepmixDebugLoggingEnabled;
-                setDeepmixDebugLoggingEnabled(next);
-                await saveDeepmixDebugSettings(next);
-              }}
-              description={(
-                <>
-                  Writes verbose deep analysis diagnostics to <code style={{ color: 'var(--accent)' }}>deep-analysis-debug.log</code>.
-                  Logs every tick decision, Python runtime detection step (candidates, venv paths, version checks,
-                  demucs/torch/CUDA probes), job claim, worker spawn, stdin write, process exit status, stdout/stderr,
-                  JSON parse result, DB upsert outcome, and completion. Takes effect immediately, no restart needed.
-                  Enable when deep analysis jobs are timing out or producing no output.
-                </>
-              )}
-            />
-            <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 4 }}>
-              Deep analysis debug is <strong style={{ color: 'var(--text)' }}>{deepmixDebugLoggingEnabled ? 'enabled' : 'disabled'}</strong>.
-              Logs appear in <code style={{ color: 'var(--accent)' }}>deep-analysis-debug.log</code> under the <code style={{ color: 'var(--accent)'}}>[boogiemix:deep]</code> prefix.
-              Disable after investigation — the server's main log stays clean regardless.
-            </div>
-            <InlineStatus busy={deepmixDebugSaving} busyText="Saving…" result={deepmixDebugResult} />
-
-            {logFolder && (
-              <>
-                <div style={{ height: 1, backgroundColor: 'var(--border)', margin: '16px 0' }} />
-                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>
-                  Log folder
-                </div>
-                <div style={{ fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.9, fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                  {logFolder}
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* ── Database (admin only) ─────────────────────────────────────── */}
-          {isAdmin && (
+          )}
+          {isAdmin && advancedSection === 'database' && (
             <>
-              <div id="advanced-database" style={P.advancedSectionTitle}>Database</div>
               <div style={{
                 padding: '16px 20px', borderRadius: 8, marginBottom: 12,
                 backgroundColor: 'var(--surface)', border: '1px solid var(--border)',
@@ -3018,10 +3127,9 @@ export default function SettingsPage({
                   onClose={() => setShowDbFolderPicker(false)}
                 />
               )}
-
-              <BackupSettingsSection titleStyle={P.advancedSectionTitle} />
             </>
           )}
+          {isAdmin && advancedSection === 'backup' && <BackupSettingsSection />}
         </div>
       )}
 
@@ -3411,6 +3519,15 @@ const P: Record<string, React.CSSProperties> = {
     ...hybridSettingsStyles.sectionTitle,
     marginTop: 28,
   },
+  advancedHeader: { display: 'flex', alignItems: 'flex-start', gap: 14, marginBottom: 20 },
+  advancedHeaderIcon: {
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+    width: 44, height: 44, borderRadius: 12,
+    border: '1px solid var(--divider-subtle)', background: 'var(--surface-subtle)',
+    color: 'var(--accent)', opacity: 0.85,
+  },
+  advancedHeaderTitle: { margin: 0, fontSize: 22, fontWeight: 750, color: 'var(--text)', letterSpacing: '-0.3px' },
+  advancedHeaderLead: { marginTop: 4, fontSize: 14, lineHeight: 1.5, color: 'var(--text-muted)' },
   btnPrimary: hybridControlStyles.primaryButton,
   btnSecondary: hybridControlStyles.secondaryButton,
   aboutPanel: {

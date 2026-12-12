@@ -46,14 +46,39 @@ export function main(page: Page): Locator {
   return page.getByRole('main')
 }
 
-/** Desktop sidebar navigation. */
+/**
+ * Desktop sidebar navigation. While Settings is open it has the left bar to itself (no app menu,
+ * so no "Settings" button); its Home row, after "Back to Settings" when inside Advanced, gives the menu back.
+ */
 export async function goTo(page: Page, view: 'Home' | 'Search' | 'Browse Music' | 'Playlists' | 'Mixes' | 'Activity' | 'Settings') {
-  await page.getByRole('navigation').getByRole('button', { name: view, exact: true }).click()
+  const nav = page.getByRole('navigation')
+  const inSettings = (await nav.getByRole('button', { name: 'Settings', exact: true }).count()) === 0
+  if (inSettings) {
+    if (view === 'Settings') return
+    const back = nav.getByRole('button', { name: 'Back to Settings' })
+    if (await back.count()) await back.click()
+    await nav.getByRole('button', { name: 'Home', exact: true }).click()
+    await expect(nav.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
+    if (view === 'Home') return
+  }
+  await nav.getByRole('button', { name: view, exact: true }).click()
 }
 
 export async function openSettingsTab(page: Page, tab: string) {
   await goTo(page, 'Settings')
-  await page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab', { name: tab, exact: true }).click()
+  const nav = page.getByRole('navigation')
+  const tabs = nav.getByRole('tablist', { name: 'Settings sections' })
+  const back = nav.getByRole('button', { name: 'Back to Settings' })
+  // Settings reopens where it was left this session, which can be inside Advanced.
+  await expect(tabs.or(back)).toBeVisible()
+  if (await back.isVisible()) await back.click()
+  await tabs.getByRole('tab', { name: tab, exact: true }).click()
+}
+
+/** Opens one section of Settings › Advanced (the list drills into Advanced, one section at a time). */
+export async function openAdvancedSection(page: Page, section: string) {
+  await openSettingsTab(page, 'Advanced')
+  await page.getByRole('tablist', { name: 'Advanced sections' }).getByRole('tab', { name: section, exact: true }).click()
 }
 
 /** Loads the app and waits for the signed-in desktop shell. */

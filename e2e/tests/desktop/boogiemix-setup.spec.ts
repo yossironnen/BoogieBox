@@ -6,7 +6,7 @@
 
 import type { Page, Route } from '@playwright/test'
 import { deepStatus, type DeepRuntime } from '../../support/boogiemix.ts'
-import { expect, openApp, openSettingsTab, test } from '../../support/test.ts'
+import { expect, openAdvancedSection, openApp, test } from '../../support/test.ts'
 
 type Snapshot = {
   supported: boolean
@@ -79,7 +79,7 @@ const status = (page: Page) => card(page).getByRole('status').first()
 const soundRow = (page: Page) => card(page).getByTestId('boogiemix-sound-model')
 
 async function openCard(page: Page) {
-  await openSettingsTab(page, 'Advanced')
+  await openAdvancedSection(page, 'BoogieMix')
   await card(page).scrollIntoViewIfNeeded()
   await expect(card(page).getByText('Deep Analysis 2.0', { exact: true })).toBeVisible()
 }

@@ -10,14 +10,13 @@ import path from 'node:path'
 import type { Page } from '@playwright/test'
 import { MUSIC_DIR, RUN_DIR, resolveServerBuild } from '../../support/paths.ts'
 import { extraLayout, startServer, stopServer } from '../../support/server.ts'
-import { expect, main, openApp, openSettingsTab, test, uniqueName } from '../../support/test.ts'
+import { expect, main, openAdvancedSection, openApp, test, uniqueName } from '../../support/test.ts'
 
 // The restore swap answers 503 `restoring` to anything that asks meanwhile.
 test.use({ allowServerErrors: true })
 
 async function openBackup(page: Page) {
-  await openSettingsTab(page, 'Advanced')
-  await main(page).getByRole('navigation', { name: 'Advanced settings groups' }).getByRole('link', { name: 'Backup' }).click()
+  await openAdvancedSection(page, 'Backup')
   await expect(main(page).getByText('Backups kept')).toBeVisible()
 }
 

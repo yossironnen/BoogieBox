@@ -5,14 +5,13 @@
 
 import type { Page } from '@playwright/test'
 import { ALBUMS, TRACK_COUNT } from '../../support/library.ts'
-import { expect, main, openApp, openSettingsTab, test } from '../../support/test.ts'
+import { expect, main, openAdvancedSection, openApp, test } from '../../support/test.ts'
 
 /** 1×1 PNG. */
 const PIXEL_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
 async function openBackup(page: Page) {
-  await openSettingsTab(page, 'Advanced')
-  await main(page).getByRole('navigation', { name: 'Advanced settings groups' }).getByRole('link', { name: 'Backup' }).click()
+  await openAdvancedSection(page, 'Backup')
   await expect(main(page).getByText('Backups kept')).toBeVisible()
 }
 

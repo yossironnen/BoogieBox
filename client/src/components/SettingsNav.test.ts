@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { searchSettings, settingsNavGroups } from './SettingsNav';
+import { advancedNavGroups, advancedSectionForAnchor, searchSettings, settingsNavGroups } from './SettingsNav';
 
 const listener = { isAdmin: false, canManageLibraries: false };
 const manager = { isAdmin: false, canManageLibraries: true };
@@ -56,5 +56,37 @@ describe('searchSettings', () => {
       ['Scrobbling', 'Connected apps'],
       ['Listening history', 'Listening history'],
     ]);
+  });
+});
+
+describe('Advanced sections', () => {
+  it('groups the thirteen sections for an admin and leaves the admin-only ones out otherwise', () => {
+    expect(advancedNavGroups(true).map(g => [g.label, g.items.map(i => i.key)])).toEqual([
+      ['Audio', ['playback', 'levelling', 'transitions']],
+      ['Background analysis', ['boogiemix', 'waveforms', 'bpm', 'radio']],
+      ['Network & apps', ['dlna', 'play-on', 'subsonic']],
+      ['Maintenance', ['diagnostics', 'database', 'backup']],
+    ]);
+    expect(advancedNavGroups(false).flatMap(g => g.items.map(i => i.key)))
+      .not.toEqual(expect.arrayContaining(['play-on', 'subsonic', 'database', 'backup']));
+  });
+
+  it('maps every Advanced search anchor, and the old in-page anchors, to its section', () => {
+    const anchors = [
+      'advanced-playback', 'advanced-levelling', 'advanced-transitions', 'advanced-boogiemix', 'advanced-waveforms',
+      'advanced-bpm', 'advanced-radio', 'advanced-dlna', 'advanced-play-on', 'advanced-subsonic', 'advanced-debug',
+      'advanced-database', 'advanced-backup',
+    ];
+    expect(anchors.map(advancedSectionForAnchor)).toEqual([
+      'playback', 'levelling', 'transitions', 'boogiemix', 'waveforms',
+      'bpm', 'radio', 'dlna', 'play-on', 'subsonic', 'diagnostics',
+      'database', 'backup',
+    ]);
+    for (const word of ['crossfade', 'backup', 'debug', 'renderers', 'dlna']) {
+      for (const result of searchSettings(word, admin).filter(r => r.tab === 'advanced')) {
+        expect(advancedSectionForAnchor(result.anchor ?? '')).not.toBeNull();
+      }
+    }
+    expect(advancedSectionForAnchor('playback-vinyl')).toBeNull();
   });
 });

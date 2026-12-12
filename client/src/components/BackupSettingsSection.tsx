@@ -35,7 +35,7 @@ function isRegular(b: BackupSummary) {
   return b.reason === 'scheduled' || b.reason === 'manual';
 }
 
-export default function BackupSettingsSection({ titleStyle }: { titleStyle?: React.CSSProperties }) {
+export default function BackupSettingsSection() {
   const [overview, setOverview] = useState<BackupsOverview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState<BackupSettings | null>(null);
@@ -146,8 +146,6 @@ export default function BackupSettingsSection({ titleStyle }: { titleStyle?: Rea
 
   return (
     <>
-      <div id="advanced-backup" style={titleStyle}>Backup</div>
-
       {loadError && <div role="alert" style={{ ...S.card, color: 'var(--danger)' }}>{loadError}</div>}
 
       {failure && (

@@ -43,7 +43,6 @@ test('first-run setup, sign-in, add library and scan', async ({ page, request })
     await expect(page.getByText(new RegExp(`MUSIC - ${TRACK_COUNT} tracks - 1 folder - Last scan`))).toBeVisible({ timeout: 60_000 })
     await expect(page.getByRole('group', { name: /^Library totals/ }))
       .toHaveAccessibleName(new RegExp(`${TRACK_COUNT} tracks, ${ARTISTS.length} artists, ${ALBUM_COUNT} albums`))
-    await expect(page.getByRole('navigation').getByRole('button', { name: 'E2E Music' })).toBeVisible()
   })
 
   await test.step('no scan job is left running', async () => {
@@ -52,6 +51,8 @@ test('first-run setup, sign-in, add library and scan', async ({ page, request })
       .toBe(0)
     await goTo(page, 'Home')
     await expect(page.getByText('Recent Albums')).toBeVisible()
+    // Settings has the left bar to itself, so the new library shows in its list once back Home.
+    await expect(page.getByRole('navigation').getByRole('button', { name: 'E2E Music' })).toBeVisible()
   })
 
   await page.context().storageState({ path: ADMIN_STATE })

@@ -32,6 +32,7 @@ import type { RestoredQueue } from './playQueue/queuePersistence';
 import type { RepeatMode } from './playQueue/playQueueTypes';
 import { PlayOnTakeoverModal } from './remote/PlayOnTakeover';
 import type { SettingsSectionRequest } from './components/SettingsPage';
+import type { SidebarRowStyles } from './components/SettingsNav';
 import BrowseView, { type BrowseSpecial } from './components/BrowseView';
 import CommandBar from './components/CommandBar';
 import PlaylistsView from './components/PlaylistsView';
@@ -1114,6 +1115,8 @@ export default function App() {
   const [playlistsResetRequest, setPlaylistsResetRequest] = useState<number | null>(null);
   const [mixesResetRequest, setMixesResetRequest] = useState<number | null>(null);
   const [hoveredSidebarLibraryId, setHoveredSidebarLibraryId] = useState<ClientEntityId | null>(null);
+  // While Settings is open the left bar shows its section list (rendered into this element by SettingsPage).
+  const [settingsSidebarSlot, setSettingsSidebarSlot] = useState<HTMLElement | null>(null);
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [stats, setStats]       = useState<Stats | null>(null);
   const [homeRefreshKey, setHomeRefreshKey] = useState(0);
@@ -1638,6 +1641,23 @@ export default function App() {
       : []),
     { id: 'settings',     label: 'Settings',     icon: <Icon.Settings /> },
   ];
+  // One look for every row of the left bar, so Settings' drilled-in list matches the app menu.
+  const sidebarRowStyles: SidebarRowStyles = {
+    row: {
+      ...S.navItem,
+      ...(hybridDesignActive ? hybridShellStyles.navItem : {}),
+      ...(sidebarCollapsed ? S.navItemCollapsed : {}),
+      ...(activeVintage && !sidebarCollapsed ? activeVintage.styles.navItem : {}),
+    },
+    rowActive: {
+      ...S.navItemActive,
+      ...(hybridDesignActive ? hybridShellStyles.navItemActive : {}),
+      ...(activeVintage
+        ? (sidebarCollapsed ? activeVintage.styles.navItemActiveCollapsed : activeVintage.styles.navItemActive)
+        : {}),
+    },
+    groupLabel: { ...S.sidebarSectionLabel, ...(activeVintage ? activeVintage.styles.sectionLabel : {}) },
+  };
 
   const handleLogout = async () => {
     await api.auth.logout().catch(() => {});
@@ -1814,6 +1834,7 @@ export default function App() {
           ...S.sidebar,
           ...(hybridDesignActive ? hybridShellStyles.sidebar : {}),
           ...(activeVintage ? activeVintage.styles.sidebar : {}),
+          ...(view === 'settings' ? S.sidebarSettings : {}),
           ...(sidebarCollapsed ? S.sidebarCollapsed : {}),
         }}>
           <div
@@ -1857,7 +1878,8 @@ export default function App() {
             {sidebarCollapsed ? <Icon.ChevronRight /> : <Icon.ChevronLeft />}
           </button>
           <nav style={{ ...S.nav, ...(sidebarCollapsed ? S.navCollapsed : {}) }}>
-            {navItems.map(({ id, label, icon, badge }) => {
+            {view === 'settings' && <div ref={setSettingsSidebarSlot} />}
+            {view !== 'settings' && navItems.map(({ id, label, icon, badge }) => {
               const isActive = view === id;
               return (
                 <button
@@ -1866,17 +1888,7 @@ export default function App() {
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={label}
                   title={label}
-                  style={{
-                    ...S.navItem,
-                    ...(hybridDesignActive ? hybridShellStyles.navItem : {}),
-                    ...(sidebarCollapsed ? S.navItemCollapsed : {}),
-                    ...(activeVintage && !sidebarCollapsed ? activeVintage.styles.navItem : {}),
-                    ...(isActive ? S.navItemActive : {}),
-                    ...(isActive && hybridDesignActive ? hybridShellStyles.navItemActive : {}),
-                    ...(isActive && activeVintage
-                      ? (sidebarCollapsed ? activeVintage.styles.navItemActiveCollapsed : activeVintage.styles.navItemActive)
-                      : {}),
-                  }}
+                  style={{ ...sidebarRowStyles.row, ...(isActive ? sidebarRowStyles.rowActive : {}) }}
                   onClick={() => openView(id)}
                 >
                   {icon}
@@ -1887,12 +1899,8 @@ export default function App() {
                 </button>
               );
             })}
-            <div style={S.sidebarSection}>
-              {!sidebarCollapsed && (
-                <div style={{ ...S.sidebarSectionLabel, ...(activeVintage ? activeVintage.styles.sectionLabel : {}) }}>
-                  Libraries
-                </div>
-              )}
+            {view !== 'settings' && <div style={S.sidebarSection}>
+              {!sidebarCollapsed && <div style={sidebarRowStyles.groupLabel}>Libraries</div>}
               <div style={S.libraryList}>
                 {libraries.length === 0 ? (
                   !sidebarCollapsed && <div style={S.libraryEmpty}>No libraries yet</div>
@@ -1973,7 +1981,7 @@ export default function App() {
                   })
                 )}
               </div>
-            </div>
+            </div>}
           </nav>
           <SidebarStatusPanel
             currentUser={currentUser as AuthUser}
@@ -2148,6 +2156,10 @@ export default function App() {
               vinylNeedleDropIntensity={vinylNeedleDropIntensity}
               onVinylNeedleDropIntensityChange={setVinylNeedleDropIntensity}
               sectionRequest={settingsSectionRequest}
+              sidebarSlot={settingsSidebarSlot}
+              sidebarCollapsed={sidebarCollapsed}
+              sidebarRowStyles={sidebarRowStyles}
+              onExitSettings={() => openView('home')}
             />
             </React.Suspense>
           )}
@@ -2239,6 +2251,10 @@ const S: Record<string, React.CSSProperties> = {
     display: 'flex', flexDirection: 'column', flexShrink: 0,
     minHeight: 0, overflowY: 'auto', overflowX: 'hidden',
     boxShadow: 'inset -1px 0 0 rgba(255,255,255,0.03)',
+  },
+  // Settings' section list carries a status next to each Advanced row, so the bar is a little wider there.
+  sidebarSettings: {
+    width: 264,
   },
   sidebarCollapsed: {
     width: 72,

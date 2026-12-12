@@ -1,7 +1,8 @@
-// Settings navigation: the grouped section list on the left of the Settings page and the
-// "Search settings" box in its command bar. Which sections and search results a user sees
-// follows their role (admin) and the libraries-management permission.
-import React, { useId, useMemo, useState } from 'react';
+// Settings navigation: the drill-down section list shown in the app's left bar while Settings
+// is open (Settings, then Advanced one level deeper) and the "Search settings" box in its
+// command bar. Which sections and search results a user sees follows their role (admin) and
+// the libraries-management permission.
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { hybridSettingsStyles } from '../hybridPreview';
 
 export type SettingsTabKey =
@@ -77,6 +78,81 @@ export function settingsNavGroups(access: SettingsAccess): SettingsNavGroup[] {
     }
   }
   return groups.filter(group => group.items.length > 0);
+}
+
+// ─── Advanced sections ───────────────────────────────────────────────────────
+// Advanced opens one section at a time. Each keeps the element id it had as an in-page anchor,
+// so search results and links from elsewhere (Play On, backups, Logs) still name it.
+
+export type AdvancedSectionKey =
+  | 'playback' | 'levelling' | 'transitions'
+  | 'boogiemix' | 'waveforms' | 'bpm' | 'radio'
+  | 'dlna' | 'play-on' | 'subsonic'
+  | 'diagnostics' | 'database' | 'backup';
+
+export interface AdvancedSectionDef { key: AdvancedSectionKey; label: string; anchor: string; description: string; adminOnly?: boolean }
+
+const ADVANCED_GROUPS: { label: string; sections: AdvancedSectionDef[] }[] = [
+  {
+    label: 'Audio',
+    sections: [
+      { key: 'playback', label: 'Playback', anchor: 'advanced-playback', description: 'Server-side transcoding and its MP3 quality.' },
+      { key: 'levelling', label: 'Server levelling', anchor: 'advanced-levelling', description: 'Volume levelling for Play On speakers and Subsonic apps.' },
+      { key: 'transitions', label: 'Transitions', anchor: 'advanced-transitions', description: 'How one track hands over to the next.' },
+    ],
+  },
+  {
+    label: 'Background analysis',
+    sections: [
+      { key: 'boogiemix', label: 'BoogieMix', anchor: 'advanced-boogiemix', description: 'Mix output and the deep-analysis engine.' },
+      { key: 'waveforms', label: 'Waveforms', anchor: 'advanced-waveforms', description: 'Waveform seekbars, made when needed or in the background.' },
+      { key: 'bpm', label: 'BPM analysis', anchor: 'advanced-bpm', description: 'Tempo detection for tracks that have no BPM yet.' },
+      { key: 'radio', label: 'Artist Radio', anchor: 'advanced-radio', description: 'The tags Artist Radio uses to pick similar music.' },
+    ],
+  },
+  {
+    label: 'Network & apps',
+    sections: [
+      { key: 'dlna', label: 'DLNA server', anchor: 'advanced-dlna', description: 'Share your music with DLNA players and TVs on your network.' },
+      { key: 'play-on', label: 'Play On', anchor: 'advanced-play-on', description: 'Play to speakers and streamers on your network.', adminOnly: true },
+      { key: 'subsonic', label: 'Subsonic apps', anchor: 'advanced-subsonic', description: 'The Subsonic API that third-party apps connect to.', adminOnly: true },
+    ],
+  },
+  {
+    label: 'Maintenance',
+    sections: [
+      { key: 'diagnostics', label: 'Diagnostics', anchor: 'advanced-debug', description: 'Extra logging for scans and deep analysis.' },
+      { key: 'database', label: 'Database', anchor: 'advanced-database', description: 'The folder that holds the BoogieBox database.', adminOnly: true },
+      { key: 'backup', label: 'Backup', anchor: 'advanced-backup', description: 'Scheduled backups and restoring from one.', adminOnly: true },
+    ],
+  },
+];
+
+const ADVANCED_SECTIONS = ADVANCED_GROUPS.flatMap(group => group.sections);
+
+export const FIRST_ADVANCED_SECTION: AdvancedSectionKey = 'playback';
+
+export function advancedSection(key: AdvancedSectionKey): AdvancedSectionDef {
+  return ADVANCED_SECTIONS.find(section => section.key === key) ?? ADVANCED_SECTIONS[0];
+}
+
+/** The Advanced section an anchor id belongs to, or null when it is not one of them. */
+export function advancedSectionForAnchor(anchor: string): AdvancedSectionKey | null {
+  return ADVANCED_SECTIONS.find(section => section.anchor === anchor)?.key ?? null;
+}
+
+/** A short live status shown at the end of an Advanced row; `attention` marks one that wants action. */
+export interface AdvancedHint { text: string; attention?: boolean }
+
+export interface AdvancedNavGroup { label: string; items: { key: AdvancedSectionKey; label: string }[] }
+
+export function advancedNavGroups(isAdmin: boolean): AdvancedNavGroup[] {
+  return ADVANCED_GROUPS
+    .map(group => ({
+      label: group.label,
+      items: group.sections.filter(s => isAdmin || !s.adminOnly).map(({ key, label }) => ({ key, label })),
+    }))
+    .filter(group => group.items.length > 0);
 }
 
 function sectionLabels(access: SettingsAccess): Map<SettingsTabKey, string> {
@@ -170,43 +246,181 @@ export function SettingsTabIcon({ tab }: { tab: SettingsTabKey }) {
     logs: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
     about: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5h.01" /></>,
   };
+  return <StrokeIcon>{paths[tab]}</StrokeIcon>;
+}
+
+export function AdvancedSectionIcon({ section, size = 16 }: { section: AdvancedSectionKey; size?: number }) {
+  const paths: Record<AdvancedSectionKey, React.ReactElement> = {
+    playback: <><path d="M4 7h14l-3-3M20 17H6l3 3" /></>,
+    levelling: <><path d="M6 20V10M12 20V4M18 20v-7" /></>,
+    transitions: <><path d="M3 6h4l10 12h4M3 18h4l3-3.6M14 9.6 17 6h4" /></>,
+    boogiemix: <><path d="M11 3l1.8 4.2L17 9l-4.2 1.8L11 15l-1.8-4.2L5 9l4.2-1.8z" /><path d="M18 14l.9 2.1L21 17l-2.1.9L18 20l-.9-2.1L15 17l2.1-.9z" /></>,
+    waveforms: <><path d="M3 12h1M7 9v6M11 5v14M15 8v8M19 11v2" /></>,
+    bpm: <><path d="M9 3h6l3 18H6z" /><path d="M12 15l4-7M8 15h8" /></>,
+    radio: <><circle cx="12" cy="12" r="2" /><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19.1 4.9a10 10 0 0 1 0 14.2M4.9 19.1a10 10 0 0 1 0-14.2" /></>,
+    dlna: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></>,
+    'play-on': <><rect x="5" y="2" width="14" height="20" rx="2" /><circle cx="12" cy="14" r="4" /><circle cx="12" cy="6" r="1" /></>,
+    subsonic: <><rect x="6" y="2" width="12" height="20" rx="2" /><path d="M11 18h2" /></>,
+    diagnostics: <><rect x="8" y="6" width="8" height="14" rx="4" /><path d="M12 20v-9M8 12H4M20 12h-4M8 17l-3 2M16 17l3 2M8 8 5 5M16 8l3-3" /></>,
+    database: <><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
+    backup: <><path d="M7 18a5 5 0 1 1 .9-9.9A6 6 0 0 1 19 10a4 4 0 0 1-1 7.9" /><path d="M12 13v8M9 16l3-3 3 3" /></>,
+  };
+  return <StrokeIcon size={size}>{paths[section]}</StrokeIcon>;
+}
+
+function scrollingAncestor(element: HTMLElement): HTMLElement | null {
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    if (at.scrollHeight > at.clientHeight && /auto|scroll/.test(getComputedStyle(at).overflowY)) return at;
+  }
+  return null;
+}
+
+function StrokeIcon({ children, size = 16 }: { children: React.ReactNode; size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-      {paths[tab]}
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+      {children}
     </svg>
   );
 }
 
-// ─── Section navigation ──────────────────────────────────────────────────────
+// ─── Section navigation (drill-down) ─────────────────────────────────────────
 
-export function SettingsNav({ groups, active, onSelect }: {
+export type SettingsNavLevel = 'settings' | 'advanced';
+
+/**
+ * Row looks for the bar the list is shown in. The app passes its own sidebar item styles (theme
+ * and collapsed state included) so the drilled list looks like the menu it replaced.
+ */
+export interface SidebarRowStyles {
+  row: React.CSSProperties;
+  rowActive: React.CSSProperties;
+  groupLabel: React.CSSProperties;
+}
+
+/**
+ * The Settings section list, one level at a time: Settings (with a Home row back to the app),
+ * or Advanced (with a row back to Settings). Choosing Advanced drills in.
+ */
+export function SettingsDrillNav({
+  level, groups, active, onSelect, advancedGroups, advancedActive, onSelectAdvanced, hints = {}, onHome, onBack,
+  collapsed = false, rowStyles,
+}: {
+  level: SettingsNavLevel;
   groups: SettingsNavGroup[];
   active: SettingsTabKey;
   onSelect: (tab: SettingsTabKey) => void;
+  advancedGroups: AdvancedNavGroup[];
+  advancedActive: AdvancedSectionKey;
+  onSelectAdvanced: (section: AdvancedSectionKey) => void;
+  hints?: Partial<Record<AdvancedSectionKey, AdvancedHint>>;
+  /** Leaves Settings for the app's Home; without it there is no Home row. */
+  onHome?: () => void;
+  onBack: () => void;
+  collapsed?: boolean;
+  rowStyles?: SidebarRowStyles;
 }) {
+  const looks = rowStyles ?? DEFAULT_ROW_STYLES;
+  const topRef = useRef<HTMLButtonElement>(null);
+  const hintId = useId();
+  // Which way the last level change went; null until the user changes level (no animation on open).
+  const [direction, setDirection] = useState<'in' | 'out' | null>(null);
+  const shownLevel = useRef(level);
+  useEffect(() => {
+    if (shownLevel.current === level) return;
+    setDirection(level === 'advanced' ? 'in' : 'out');
+    shownLevel.current = level;
+    // A new level reads like a new page: start the bar at its top, focus on the way back out.
+    const top = topRef.current;
+    if (!top) return;
+    top.focus({ preventScroll: true });
+    scrollingAncestor(top)?.scrollTo?.({ top: 0 });
+  }, [level]);
+
+  const rowStyle = (selected: boolean): React.CSSProperties => ({
+    ...looks.row,
+    ...(collapsed ? {} : S.denseRow),
+    ...(selected ? looks.rowActive : {}),
+  });
+  const label = (text: string) => (collapsed ? null : <span style={S.rowLabel}>{text}</span>);
+  const top = level === 'advanced'
+    ? { name: 'Back to Settings', text: 'Settings', icon: <path d="M15 18l-6-6 6-6" />, onClick: onBack }
+    : onHome ? { name: 'Home', text: 'Home', icon: <><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h14V9.5" /></>, onClick: onHome } : null;
+
   return (
-    <div role="tablist" aria-label="Settings sections" aria-orientation="vertical" style={S.nav}>
-      {groups.map(group => (
-        <div key={group.label} role="presentation" style={S.group}>
-          <div role="presentation" style={S.groupLabel}>{group.label}</div>
-          {group.items.map(item => {
-            const selected = item.tab === active;
-            return (
-              <button
-                key={item.tab}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => onSelect(item.tab)}
-                style={{ ...S.item, ...(selected ? S.itemActive : {}) }}
-              >
-                <SettingsTabIcon tab={item.tab} />
-                {item.label}
-              </button>
-            );
-          })}
+    <div
+      key={level}
+      className={direction ? 'settings-drill-in' : undefined}
+      style={{ ...S.drill, ...(direction === 'out' ? S.fromLeft : {}) } as React.CSSProperties}
+      data-settings-nav-level={level}
+    >
+      {top && (
+        <button ref={topRef} type="button" aria-label={top.name} title={top.name} onClick={top.onClick} style={{ ...rowStyle(false), ...S.topRow }}>
+          <StrokeIcon>{top.icon}</StrokeIcon>
+          {label(top.text)}
+        </button>
+      )}
+      {!collapsed && <div style={S.heading}>{level === 'advanced' ? 'Advanced' : 'Settings'}</div>}
+      {level === 'settings' ? (
+        <div role="tablist" aria-label="Settings sections" aria-orientation="vertical" style={S.nav}>
+          {groups.map(group => (
+            <div key={group.label} role="presentation" style={S.group}>
+              {!collapsed && <div role="presentation" style={looks.groupLabel}>{group.label}</div>}
+              {group.items.map(item => (
+                <button
+                  key={item.tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={item.tab === active}
+                  aria-label={collapsed ? item.label : undefined}
+                  title={collapsed ? item.label : undefined}
+                  onClick={() => onSelect(item.tab)}
+                  style={rowStyle(item.tab === active)}
+                >
+                  <SettingsTabIcon tab={item.tab} />
+                  {label(item.label)}
+                  {item.tab === 'advanced' && !collapsed && (
+                    <span style={S.drillChevron}><StrokeIcon size={14}><path d="M9 18l6-6-6-6" /></StrokeIcon></span>
+                  )}
+                </button>
+              ))}
+            </div>
+          ))}
         </div>
-      ))}
+      ) : (
+        <div role="tablist" aria-label="Advanced sections" aria-orientation="vertical" style={S.nav}>
+          {advancedGroups.map(group => (
+            <div key={group.label} role="presentation" style={S.group}>
+              {!collapsed && <div role="presentation" style={looks.groupLabel}>{group.label}</div>}
+              {group.items.map(item => {
+                const hint = collapsed ? undefined : hints[item.key];
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={item.key === advancedActive}
+                    aria-label={collapsed ? item.label : undefined}
+                    // The status is read as the row's description, not as part of its name.
+                    aria-describedby={hint ? `${hintId}-${item.key}` : undefined}
+                    title={collapsed ? item.label : undefined}
+                    onClick={() => onSelectAdvanced(item.key)}
+                    style={rowStyle(item.key === advancedActive)}
+                  >
+                    <AdvancedSectionIcon section={item.key} />
+                    {label(item.label)}
+                    {hint && (
+                      <span id={`${hintId}-${item.key}`} aria-hidden="true" style={{ ...S.hint, ...(hint.attention ? S.hintAttention : {}) }}>
+                        {hint.attention && <span style={S.hintDot} />}
+                        {hint.text}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -283,18 +497,9 @@ export function SettingsSearch({ access, onPick }: {
   );
 }
 
-const S: Record<string, React.CSSProperties> = {
-  nav: { display: 'flex', flexDirection: 'column', gap: 18 },
-  group: { display: 'flex', flexDirection: 'column', gap: 2 },
-  groupLabel: {
-    padding: '0 12px 6px',
-    fontSize: 11,
-    fontWeight: 750,
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    color: 'var(--text-faint, var(--text-muted))',
-  },
-  item: {
+// Used when the list is shown on its own (no app sidebar around it), e.g. in tests.
+const DEFAULT_ROW_STYLES: SidebarRowStyles = {
+  row: {
     ...hybridSettingsStyles.tab,
     display: 'flex',
     alignItems: 'center',
@@ -304,10 +509,38 @@ const S: Record<string, React.CSSProperties> = {
     padding: '8px 12px',
     textAlign: 'left',
   },
-  itemActive: {
+  rowActive: {
     background: 'var(--accent-soft)',
     color: 'var(--accent)',
   },
+  groupLabel: {
+    padding: '0 12px 6px',
+    fontSize: 11,
+    fontWeight: 750,
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    color: 'var(--text-faint, var(--text-muted))',
+  },
+};
+
+const S: Record<string, React.CSSProperties> = {
+  drill: { display: 'flex', flexDirection: 'column', gap: 4 },
+  // Going back up slides the level in from the left.
+  fromLeft: { '--drill-from': '-12px' } as React.CSSProperties,
+  nav: { display: 'flex', flexDirection: 'column', gap: 14 },
+  group: { display: 'flex', flexDirection: 'column', gap: 2 },
+  // Settings lists are longer than the app menu, so their rows are a little tighter.
+  denseRow: { padding: '8px 14px', marginBottom: 0, fontSize: 15 },
+  rowLabel: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  topRow: { color: 'var(--text-muted)', fontWeight: 600 },
+  heading: { padding: '10px 14px 14px', fontSize: 20, fontWeight: 750, color: 'var(--text)', letterSpacing: '-0.3px' },
+  hint: {
+    display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, marginLeft: 'auto',
+    fontSize: 12, fontWeight: 600, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+  },
+  hintAttention: { color: 'var(--warning, #f0b45b)' },
+  hintDot: { width: 6, height: 6, borderRadius: '50%', background: 'currentColor' },
+  drillChevron: { display: 'inline-flex', marginLeft: 'auto', color: 'var(--text-muted)' },
   searchWrap: { position: 'relative', width: 280, maxWidth: '100%' },
   searchIcon: { position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', pointerEvents: 'none' },
   searchInput: {

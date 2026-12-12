@@ -75,7 +75,7 @@ the previous test left.
 | Area | Spec |
 | --- | --- |
 | First-run setup, library add + scan | `tests/first-run.setup.ts` |
-| Every view and Settings tab renders, version, sidebar, Home command bar | `tests/desktop/shell.spec.ts` |
+| Every view and Settings tab renders, version, sidebar, Home command bar, Settings drill-down left bar (Home row, Advanced one section at a time with status hints, Back to Settings, reopens where left, collapsed icon rows) | `tests/desktop/shell.spec.ts` |
 | Browse artists/albums, drill-down, per-format tags, M4A track numbers, Track Info bit depth, artwork (folder.jpg and embedded covers), genres, ratings, scan safety (offline folder, mass-removal brake, Remove missing tracks) | `tests/desktop/library.spec.ts` |
 | Real audio playback per format, transport, queue, seek, auto-advance, OS media controls (MediaSession), sleep timer (minutes fade/pause with `page.clock`, end of track, cancel), Auto EQ (graph and band controls locked while on, own EQ kept, follows an album genre set in Edit metadata), Saved EQ (save for a song, status line, kept after a reload, remove), loudness levelling (ReplayGain tags, measured tracks, player gain, the Volume levelling and Server levelling settings cards, the Advanced "Server levelling" shortcut) | `tests/desktop/playback.spec.ts` |
 | Saved play queue (`/api/play-queue`): a reload restores the queue, current track and position paused, with repeat; a paused page takes a newer queue saved on another device when it gets focus, a playing page keeps its own; Clear empties it | `tests/desktop/queue.spec.ts` |

@@ -3,9 +3,9 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import SettingsPage from '../components/SettingsPage';
+import SettingsPage, { advancedSectionHints } from '../components/SettingsPage';
 import { DEFAULT_SETTINGS } from '../types';
 
 const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => ({
@@ -69,10 +69,19 @@ function okJson(data: unknown, contentType = 'application/json') {
   } as unknown as Response);
 }
 
+/** Opens Advanced (drilling the section list in, when it is not already) and one of its sections. */
+function openAdvanced(section: string) {
+  const settingsTabs = screen.queryByRole('tablist', { name: 'Settings sections' });
+  if (settingsTabs) fireEvent.click(within(settingsTabs).getByRole('tab', { name: 'Advanced' }));
+  fireEvent.click(within(screen.getByRole('tablist', { name: 'Advanced sections' })).getByRole('tab', { name: section }));
+}
+
 describe('SettingsPage component flows', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal('fetch', vi.fn());
+    // Settings remembers where it was left for the session; every test starts fresh.
+    window.sessionStorage.clear();
 
     getStreamDirectMock.mockReturnValue(false);
     // Subsonic panels are covered by ConnectedAppsPanel.test.tsx / SubsonicSettings.test.tsx.
@@ -358,7 +367,11 @@ describe('SettingsPage component flows', () => {
     const option = within(screen.getByRole('listbox', { name: 'Matching settings' })).getByRole('option', { name: /Track transitions/ });
     fireEvent.mouseDown(option);
 
-    expect(screen.getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true');
+    // An Advanced result drills the list into Advanced and opens that one section.
+    const advancedTabs = screen.getByRole('tablist', { name: 'Advanced sections' });
+    expect(within(advancedTabs).getByRole('tab', { name: 'Transitions' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('heading', { name: 'Transitions' })).toBeInTheDocument();
+    expect(screen.queryByText('Vinyl Mode')).not.toBeInTheDocument();
     expect(search).toHaveValue('');
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
 
@@ -379,9 +392,214 @@ describe('SettingsPage component flows', () => {
         sectionRequest={{ tab: 'advanced', anchor: 'advanced-play-on', token: 1 }}
       />
     );
-    expect(screen.getByRole('tab', { name: /Advanced/ })).toHaveAttribute('aria-selected', 'true');
+    expect(within(screen.getByRole('tablist', { name: 'Advanced sections' })).getByRole('tab', { name: 'Play On' }))
+      .toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('play-on-settings')).toBeInTheDocument();
+    expect(screen.queryByTestId('server-levelling')).not.toBeInTheDocument();
     await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+  });
+
+  it('drills the section list into Advanced and back, showing one Advanced section at a time', () => {
+    const onExitSettings = vi.fn();
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const { container } = render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+        sidebarSlot={slot}
+        onExitSettings={onExitSettings}
+      />
+    );
+
+    // The list goes into the app's left bar, so the page has no column of its own.
+    const settingsTabs = within(slot).getByRole('tablist', { name: 'Settings sections' });
+    expect(container.querySelector('nav[aria-label="Settings"]')).toBeNull();
+
+    fireEvent.click(within(settingsTabs).getByRole('tab', { name: 'Advanced' }));
+    expect(within(slot).queryByRole('tablist', { name: 'Settings sections' })).not.toBeInTheDocument();
+    const advancedTabs = within(slot).getByRole('tablist', { name: 'Advanced sections' });
+    const sectionNames = [
+      'Playback', 'Server levelling', 'Transitions',
+      'BoogieMix', 'Waveforms', 'BPM analysis', 'Artist Radio',
+      'DLNA server', 'Play On', 'Subsonic apps',
+      'Diagnostics', 'Database', 'Backup',
+    ];
+    // Rows are named by their label alone; a status hint is their description.
+    const rows = within(advancedTabs).getAllByRole('tab');
+    expect(rows).toHaveLength(sectionNames.length);
+    sectionNames.forEach((name, i) => expect(rows[i]).toBe(within(advancedTabs).getByRole('tab', { name })));
+    expect(within(slot).getByRole('button', { name: 'Back to Settings' })).toHaveFocus();
+    expect(screen.getByRole('heading', { name: 'Playback' }).closest('[id]')).toHaveAttribute('id', 'advanced-playback');
+    expect(screen.getByRole('switch', { name: 'Server-side transcoding' })).toBeInTheDocument();
+    expect(screen.queryByTestId('server-levelling')).not.toBeInTheDocument();
+
+    fireEvent.click(within(advancedTabs).getByRole('tab', { name: 'Server levelling' }));
+    expect(screen.getByTestId('server-levelling')).toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: 'Server-side transcoding' })).not.toBeInTheDocument();
+
+    // Back to Settings keeps the open section, with Advanced marked as the current one.
+    fireEvent.click(within(slot).getByRole('button', { name: 'Back to Settings' }));
+    expect(within(slot).getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('server-levelling')).toBeInTheDocument();
+    expect(within(slot).getByRole('button', { name: 'Home' })).toHaveFocus();
+
+    fireEvent.click(within(slot).getByRole('button', { name: 'Home' }));
+    expect(onExitSettings).toHaveBeenCalledTimes(1);
+    slot.remove();
+  });
+
+  it('shows each Advanced section\'s live status next to it in the list', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+        sidebarSlot={slot}
+        sectionRequest={{ tab: 'advanced', anchor: 'advanced-playback', token: 1 }}
+      />
+    );
+    const row = (name: string) => within(slot).getByRole('tab', { name });
+    await waitFor(() => expect(row('DLNA server')).toHaveAccessibleDescription(/Running|Stopped/));
+    expect(row('Playback')).toHaveAccessibleDescription(/^MP3 (192|320)$/);
+    expect(row('Server levelling')).not.toHaveAttribute('aria-describedby');
+    slot.remove();
+  });
+
+  it('reopens where Settings was left, without replaying a request it already followed', () => {
+    const admin = { id: '1', username: 'admin', role: 'admin' as const, canManageLibraries: true, canEditMetadata: true };
+    const request = { tab: 'advanced' as const, anchor: 'advanced-play-on', token: 7 };
+    const first = render(
+      <SettingsPage currentUser={admin} onLogout={() => {}} settings={DEFAULT_SETTINGS} onSettingsChange={() => {}} sectionRequest={request} />
+    );
+    expect(screen.getByTestId('play-on-settings')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Transitions' }));
+    first.unmount();
+
+    // The app still hands over its last request (token 7); Settings opens at Transitions instead.
+    const second = render(
+      <SettingsPage currentUser={admin} onLogout={() => {}} settings={DEFAULT_SETTINGS} onSettingsChange={() => {}} sectionRequest={request} />
+    );
+    expect(screen.getByRole('tab', { name: 'Transitions' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByTestId('play-on-settings')).not.toBeInTheDocument();
+    second.unmount();
+
+    // A new request wins over the remembered place.
+    render(
+      <SettingsPage currentUser={admin} onLogout={() => {}} settings={DEFAULT_SETTINGS} onSettingsChange={() => {}} sectionRequest={{ ...request, token: 8 }} />
+    );
+    expect(screen.getByTestId('play-on-settings')).toBeInTheDocument();
+  });
+
+  it('opens at Appearance when the remembered section is not one this user can see', () => {
+    window.sessionStorage.setItem('boogiebox.settings.last.v1', JSON.stringify({ tab: 'advanced', advancedSection: 'backup', requestToken: null }));
+    render(
+      <SettingsPage
+        currentUser={{ id: '2', username: 'listener', role: 'user', canManageLibraries: false, canEditMetadata: false }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+      />
+    );
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('polls deep-analysis status only while the BoogieMix section is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <SettingsPage
+          currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+          onLogout={() => {}}
+          settings={DEFAULT_SETTINGS}
+          onSettingsChange={() => {}}
+        />
+      );
+      openAdvanced('Playback');
+      await waitFor(() => expect(apiMock.boogiemix.deepAnalysisStatus).toHaveBeenCalledTimes(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+      expect(apiMock.boogiemix.deepAnalysisStatus).toHaveBeenCalledTimes(1);
+
+      openAdvanced('BoogieMix');
+      await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+      expect(apiMock.boogiemix.deepAnalysisStatus.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('builds the Advanced status hints from what the page has loaded', () => {
+    const base = {
+      streamDirect: false, transcodeQuality: 'high' as const, cfMode: 'crossfade', cfDuration: 10,
+      boogiemixDeepStatus: null, waveformStatus: null, bpmStatus: null, dlnaStatus: null, debugLogging: false,
+    };
+    expect(advancedSectionHints(base)).toEqual({
+      playback: { text: 'MP3 320' },
+      transitions: { text: 'Crossfade 10s' },
+      diagnostics: { text: 'Off' },
+    });
+    const loaded = advancedSectionHints({
+      ...base,
+      streamDirect: true,
+      cfMode: 'zerogap',
+      debugLogging: true,
+      boogiemixDeepStatus: { runtime: { enabled: false } } as never,
+      waveformStatus: { mappedTracks: 4269, totalTracks: 4270 } as never,
+      bpmStatus: { analyzedTracks: 0, totalTracks: 0 } as never,
+      dlnaStatus: { running: true },
+    });
+    expect(loaded).toEqual({
+      playback: { text: 'Direct' },
+      transitions: { text: 'Zero-gap' },
+      diagnostics: { text: 'On' },
+      boogiemix: { text: 'Setup needed', attention: true },
+      // Rounded down: one track short is not 100%.
+      waveforms: { text: '99%' },
+      dlna: { text: 'Running' },
+    });
+  });
+
+  it('shows icon-only rows, named for screen readers, in the collapsed left bar', () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+        sidebarSlot={slot}
+        sidebarCollapsed
+        onExitSettings={() => {}}
+      />
+    );
+
+    expect(within(slot).queryByText('Personal')).not.toBeInTheDocument();
+    const advanced = within(slot).getByRole('tab', { name: 'Advanced' });
+    expect(advanced).toHaveTextContent('');
+    expect(advanced).toHaveAttribute('title', 'Advanced');
+    fireEvent.click(advanced);
+    expect(within(slot).getByRole('tab', { name: 'Play On' })).toHaveAttribute('title', 'Play On');
+    slot.remove();
+  });
+
+  it('shows no section list while the left bar is not ready yet', () => {
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+        sidebarSlot={null}
+      />
+    );
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Theme mode' })).toBeInTheDocument();
   });
 
   it('shows the About tab with the Ko-fi support link', () => {
@@ -580,7 +798,7 @@ describe('SettingsPage component flows', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
+    openAdvanced('BoogieMix');
     await waitFor(() => expect(apiMock.dlna.status).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMock.settings.get).toHaveBeenCalled());
     await waitFor(() => expect(apiMock.waveforms.status).toHaveBeenCalledTimes(1));
@@ -609,23 +827,27 @@ describe('SettingsPage component flows', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Clear Cache' }));
     await waitFor(() => expect(apiMock.boogiemix.clearDeepAnalysisCache).toHaveBeenCalledTimes(1));
 
+    openAdvanced('Playback');
     const streamToggle = screen.getByRole('switch', { name: 'Server-side transcoding' });
     fireEvent.click(streamToggle);
     expect(setStreamDirectMock).toHaveBeenCalledWith(true);
     expect(onStreamDirectChange).toHaveBeenCalledWith(true);
 
+    openAdvanced('Waveforms');
     const batchSelect = screen.getByDisplayValue('100 tracks') as HTMLSelectElement;
     fireEvent.change(batchSelect, { target: { value: '250' } });
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({
       waveformBackgroundBatchSize: '250',
     }));
 
+    openAdvanced('Diagnostics');
     fireEvent.click(screen.getByRole('switch', { name: 'Scan debug logging' }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({
       scanDebugLoggingEnabled: 'true',
     }));
     expect(await screen.findByText('Debug logging enabled')).toBeInTheDocument();
 
+    openAdvanced('BoogieMix');
     const mixFolderInput = screen.getByDisplayValue('D:\\Mixes') as HTMLInputElement;
     fireEvent.change(mixFolderInput, { target: { value: 'D:\\DJ\\Sets' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Folder/i }));
@@ -633,13 +855,16 @@ describe('SettingsPage component flows', () => {
       boogiemixOutputFolder: 'D:\\DJ\\Sets',
     }));
 
+    openAdvanced('Waveforms');
     fireEvent.click(screen.getByRole('button', { name: /Run Mapping Now/i }));
     await waitFor(() => expect(apiMock.waveforms.runMap).toHaveBeenCalledTimes(1));
 
+    openAdvanced('Playback');
     fireEvent.change(screen.getByDisplayValue('Low (192 kbps CBR)'), { target: { value: 'high' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Quality/i }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ transcodeQuality: 'high' }));
 
+    openAdvanced('DLNA server');
     const portInput = screen.getByDisplayValue('8200') as HTMLInputElement;
     fireEvent.change(portInput, { target: { value: '80' } });
     fireEvent.click(screen.getByRole('button', { name: /Save DLNA Settings/i }));
@@ -727,14 +952,18 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
-    expect(await screen.findByText('Ready')).toBeInTheDocument();
+    openAdvanced('BoogieMix');
+    // "Ready" shows twice: as the BoogieMix row's status in the list and in the section itself.
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'BoogieMix' })).toHaveAccessibleDescription('Ready'));
+    expect(screen.getAllByText('Ready')).toHaveLength(2);
     expect(screen.getByText(/Cache:/i)).toHaveTextContent('0 tracks analyzed, about 0 B stored in SQLite');
-    expect(screen.getByText(/In progress: 5\/10 processed/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Resume Background' }));
     await waitFor(() => expect(apiMock.boogiemix.resumeDeepAnalysisBackground).toHaveBeenCalled());
+    openAdvanced('Waveforms');
+    expect(screen.getByText(/In progress: 5\/10 processed/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Run Mapping Now/i }));
     await waitFor(() => expect(apiMock.waveforms.runMap).toHaveBeenCalled());
+    openAdvanced('DLNA server');
     expect(screen.getByDisplayValue('65535')).toBeInTheDocument();
   });
 
@@ -1014,7 +1243,7 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
+    openAdvanced('Transitions');
     expect(await screen.findByText('7s')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Zero-gap' }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ crossfadeMode: 'zerogap' }));
@@ -1039,9 +1268,10 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
+    openAdvanced('Waveforms');
     await screen.findByRole('button', { name: 'Run Mapping Now' });
 
+    openAdvanced('Transitions');
     fireEvent.click(screen.getByRole('button', { name: 'Crossfade' }));
     expect(await screen.findByText('Error')).toBeInTheDocument();
     const crossfadeSlider = screen.getAllByRole('slider').find((slider) => slider.getAttribute('max') === '10');
@@ -1049,11 +1279,13 @@ describe('SettingsPage component flows', () => {
     fireEvent.change(crossfadeSlider, { target: { value: '7' } });
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ crossfadeDuration: '7' }));
 
+    openAdvanced('Waveforms');
     fireEvent.click(screen.getByRole('switch', { name: 'Generate waveform when missing' }));
     expect(await screen.findByText(/Error: settings denied/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Run Mapping Now' }));
     expect(await screen.findByText(/Error: mapping denied/i)).toBeInTheDocument();
 
+    openAdvanced('BoogieMix');
     fireEvent.change(screen.getByLabelText('BoogieMix deep-analysis library'), { target: { value: '1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Analyze Library' }));
     expect(await screen.findByText(/Error: queue denied/i)).toBeInTheDocument();
@@ -1083,8 +1315,8 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
-    await screen.findByRole('button', { name: 'Run Mapping Now' });
+    openAdvanced('BoogieMix');
+    await screen.findByRole('button', { name: 'Force Re-analyze Entire Collection' });
 
     // Real counts (12 tracks total from the one fixture library, 12 already
     // analyzed) are shown before the button is ever clicked.
@@ -1124,8 +1356,9 @@ describe('SettingsPage component flows', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Integrations/i }));
     fireEvent.click(await screen.findByRole('button', { name: /Provider usage/ }));
     expect(await screen.findByText('usage offline')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: /Advanced/i }));
+    openAdvanced('BoogieMix');
     expect(await screen.findByText(/Deep analysis status unavailable/i)).toBeInTheDocument();
+    openAdvanced('Waveforms');
     expect(screen.getByText('Waveform mapping status unavailable.')).toBeInTheDocument();
   });
 

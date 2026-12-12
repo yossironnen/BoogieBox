@@ -226,6 +226,14 @@ select option { background-color: var(--surface); color: var(--text); }
   from { opacity: 0; transform: translate(-50%, calc(-50% + 7px)); }
   to { opacity: 1; transform: translate(-50%, -50%); }
 }
+/* Settings sidebar: a drilled level slides in from the side it came from. */
+@keyframes settingsDrillIn {
+  from { opacity: 0; transform: translateX(var(--drill-from, 12px)); }
+  to { opacity: 1; transform: none; }
+}
+.settings-drill-in {
+  animation: settingsDrillIn 160ms ease-out;
+}
 @keyframes boogieBubblePulse {
   0%, 100% { filter: saturate(1); }
   50% { filter: saturate(1.08); }
@@ -437,6 +445,9 @@ select option { background-color: var(--surface); color: var(--text); }
     animation: none !important;
   }
   .sidebar-scan-spin {
+    animation: none !important;
+  }
+  .settings-drill-in {
     animation: none !important;
   }
   .boogie-range-btn,

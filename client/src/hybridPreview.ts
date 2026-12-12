@@ -1586,29 +1586,6 @@ export const hybridSettingsStyles: Record<string, React.CSSProperties> = {
     fontSize: 13,
     lineHeight: 1.55,
   },
-  advancedIntro: {
-    marginBottom: 16,
-    padding: '16px 18px',
-    border: '1px solid var(--divider-subtle)',
-    borderRadius: 14,
-    background: 'var(--surface-subtle)',
-  },
-  advancedNav: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 12,
-  },
-  advancedNavItem: {
-    padding: '7px 10px',
-    border: '1px solid transparent',
-    borderRadius: 9,
-    background: 'var(--surface-raised)',
-    color: 'var(--text-muted)',
-    fontSize: 13,
-    fontWeight: 650,
-    textDecoration: 'none',
-  },
 };
 
 export const hybridAudioPanelStyles: Record<string, React.CSSProperties> = {

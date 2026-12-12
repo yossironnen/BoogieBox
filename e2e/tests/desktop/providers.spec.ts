@@ -4,7 +4,7 @@
  * Libre.fm sign-in and an own ListenBrainz-compatible server. Last.fm is gone from every surface.
  */
 
-import { expect, main, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
+import { expect, main, openAdvancedSection, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
 import { MOCK, PROVIDER_URL, clearProviderRequests, providerRequests } from '../../support/providers.ts'
 
 const SWITCH = 'Use MusicBrainz, ListenBrainz, Wikipedia, TheAudioDB, Deezer and Cover Art Archive'
@@ -98,7 +98,7 @@ test('Free music sources switch: off asks no provider, on asks again; no Last.fm
     expect(await search()).not.toContain('musicbrainz')
     expect((await providerRequests()).filter((r) => r.url.startsWith('/mb/'))).toEqual([])
 
-    await openSettingsTab(page, 'Advanced')
+    await openAdvancedSection(page, 'Artist Radio')
     await expect(main(page).getByText('Turn on Free music sources under Settings › Integrations to collect tags.')).toBeVisible()
     await expect(main(page).getByRole('checkbox', { name: SWITCH })).toHaveCount(0)
     await expect(main(page).getByRole('button', { name: /Warm Last\.fm|Sync artist styles/ })).toHaveCount(0)
