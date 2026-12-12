@@ -2,7 +2,7 @@
  * Defines the Settings Page React component and related UI helpers.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api, getStreamDirect, setStreamDirect } from '../api';
 import type { AppSettings, ScanSchedule, WaveformMappingStatus, BpmAnalysisStatus, BoogieMixDeepAnalysisStatus, AuthUser, AdminQueueEntry, AdminQueueSnapshot, ClientEntityId, Library, AdminPostScanJobType, ProviderUsageSnapshot, ProviderUsageProviderSummary } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
@@ -24,6 +24,7 @@ import BackupSettingsSection from './BackupSettingsSection';
 import ConfirmModal from './ConfirmModal';
 import BoogieMixSetupCard from './BoogieMixSetupCard';
 import CommandBar from './CommandBar';
+import { SettingsNav, SettingsSearch, settingsNavGroups, type SettingsSearchResult, type SettingsTabKey } from './SettingsNav';
 import RadioMetadataSettings from './RadioMetadataSettings';
 import ArtistCreditSettings from './ArtistCreditSettings';
 import AlbumEditionsReport from './AlbumEditionsReport';
@@ -586,16 +587,18 @@ function ThemeModeIcon({ mode }: { mode: HybridThemeMode }) {
 }
 
 function SettingsPanel({
+  id,
   title,
   description,
   children,
 }: {
+  id?: string;
   title: string;
   description?: string;
   children: React.ReactNode;
 }) {
   return (
-    <section aria-label={title} style={hybridSettingsStyles.panel}>
+    <section id={id} aria-label={title} style={hybridSettingsStyles.panel}>
       <div style={hybridSettingsStyles.panelHeader}>
         <div>
           <div style={hybridSettingsStyles.sectionTitle}>{title}</div>
@@ -885,11 +888,7 @@ export function isValidDlnaPort(rawPort: string): boolean {
   return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535;
 }
 
-/** Settings Page is part of this module's public API. */
-// ─── Settings tab icons ───────────────────────────────────────────────────────
-// Neutral chrome: inherit the tab's text colour so active/inactive is automatic.
-
-export type SettingsTabKey = 'theme' | 'libraries' | 'about' | 'schedules' | 'integrations' | 'advanced' | 'users' | 'logs';
+export type { SettingsTabKey } from './SettingsNav';
 
 /** Ask SettingsPage to show a tab and scroll to an element id; `token` makes repeated requests distinct. */
 export interface SettingsSectionRequest {
@@ -898,24 +897,7 @@ export interface SettingsSectionRequest {
   token: number;
 }
 
-function SettingsTabIcon({ tab }: { tab: SettingsTabKey }) {
-  const paths: Record<SettingsTabKey, React.ReactElement> = {
-    theme: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
-    libraries: <><path d="M5 4v16M9 4v16" /><path d="M13 5.2l3.9-1 4.1 15.6-3.9 1z" /></>,
-    schedules: <><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2.5" /><path d="M9 2h6" /></>,
-    integrations: <><path d="M9 7V3M15 7V3" /><path d="M6 7h12v4a6 6 0 0 1-12 0z" /><path d="M12 17v4" /></>,
-    advanced: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
-    users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6" /></>,
-    about: <><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5h.01" /></>,
-    logs: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
-  };
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-      {paths[tab]}
-    </svg>
-  );
-}
-
+/** Settings Page is part of this module's public API. */
 export default function SettingsPage({
   currentUser,
   onLogout,
@@ -947,7 +929,17 @@ export default function SettingsPage({
   const isVintageMode = hybridThemeMode === 'vintage';
   const isCustomMode = hybridThemeMode === 'custom';
   const [local, setLocal] = useState<AppSettings>(settings);
-  const [activeTab, setActiveTab] = useState<SettingsTabKey>(sectionRequest?.tab ?? 'theme');
+  const access = useMemo(() => ({ isAdmin, canManageLibraries }), [isAdmin, canManageLibraries]);
+  const navGroups = useMemo(() => settingsNavGroups(access), [access]);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const [activeTab, setActiveTabState] = useState<SettingsTabKey>(sectionRequest?.tab ?? 'appearance');
+  const activeTabRef = useRef(activeTab);
+  // Opening another section starts it at the top, like opening a new page.
+  const setActiveTab = useCallback((tab: SettingsTabKey) => {
+    if (tab !== activeTabRef.current) pageRef.current?.scrollTo?.({ top: 0 });
+    activeTabRef.current = tab;
+    setActiveTabState(tab);
+  }, []);
   // Outside requests (props) and in-page links (`goToSection`) share one scroll-to-anchor path.
   const [request, setRequest] = useState<SettingsSectionRequest | null>(sectionRequest);
   useEffect(() => { if (sectionRequest) setRequest(sectionRequest); }, [sectionRequest]);
@@ -969,7 +961,11 @@ export default function SettingsPage({
       }
     }, 100);
     return () => window.clearInterval(timer);
-  }, [request]);
+  }, [request, setActiveTab]);
+  const openSearchResult = useCallback((result: SettingsSearchResult) => {
+    if (result.anchor) goToSection(result.tab, result.anchor);
+    else setActiveTab(result.tab);
+  }, [goToSection, setActiveTab]);
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [schedules, setSchedules] = useState<ScanSchedule[]>([]);
   const [queueSnapshot, setQueueSnapshot] = useState<AdminQueueSnapshot | null>(null);
@@ -1468,53 +1464,33 @@ export default function SettingsPage({
   };
 
   return (
-    <div data-ui-design="hybrid" data-ui-region="settings" style={P.page}>
-      {/* Header: the shared command bar with the section tabs underneath, pinned while the page scrolls. */}
+    <div ref={pageRef} data-ui-design="hybrid" data-ui-region="settings" style={P.page}>
+      {/* Header: the shared command bar (watermark, settings search, account), pinned while the page scrolls. */}
       <div style={P.stickyHeader}>
         <CommandBar
           watermark="Settings"
           style={P.bar}
           actions={(
-            <div style={P.account}>
-              <span>{currentUser.username}</span>
-              <span style={P.roleBadge}>{currentUser.role}</span>
-              <button type="button" onClick={onLogout} style={P.logoutButton}>Log out</button>
-            </div>
+            <>
+              <SettingsSearch access={access} onPick={openSearchResult} />
+              <div style={P.account}>
+                <span>{currentUser.username}</span>
+                <span style={P.roleBadge}>{currentUser.role}</span>
+                <button type="button" onClick={onLogout} style={P.logoutButton}>Log out</button>
+              </div>
+            </>
           )}
         >
           {null}
         </CommandBar>
-        <div style={P.tabRow}>
-          <div role="tablist" aria-label="Settings sections" style={P.tabBar}>
-            {([
-              ['theme',        'User Settings'],
-              ...(canManageLibraries ? [
-                ['libraries',    'Libraries'],
-                ['schedules',    'Auto-Scan'],
-              ] : []),
-              ['integrations', 'Integrations'],
-              ...(isAdmin ? [
-                ['advanced',     'Advanced'],
-                ['users',        'Users'],
-                ['logs',         'Logs'],
-              ] : []),
-              ['about',        'About'],
-            ] as [SettingsTabKey, string][]).map(([t, label]) => (
-              <button
-                key={t}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === t}
-                style={{ ...P.tab, ...(activeTab === t ? P.tabActive : {}) }}
-                onClick={() => setActiveTab(t)}
-              >
-                <SettingsTabIcon tab={t} />
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
       </div>
+
+      {/* Two panes: grouped section list on the left, the open section on the right. */}
+      <div style={P.panes}>
+        <nav aria-label="Settings" style={P.navPane}>
+          <SettingsNav groups={navGroups} active={activeTab} onSelect={setActiveTab} />
+        </nav>
+        <div style={P.contentPane}>
 
       {/* ── Theme Tab ─────────────────────────────────────────────────────── */}
       {activeTab === 'libraries' && canManageLibraries && (
@@ -1531,11 +1507,10 @@ export default function SettingsPage({
         </div>
       )}
 
-      {activeTab === 'theme' && (
+      {activeTab === 'appearance' && (
         <div style={P.section}>
-          <AudioOutputSettings />
-
           <SettingsPanel
+            id="appearance-theme-mode"
             title="Theme mode"
             description="Light and Dark use supported New-design defaults. Custom keeps your own saved palette. Vintage restyles the desktop app after classic hi-fi gear."
           >
@@ -1650,6 +1625,7 @@ export default function SettingsPage({
           )}
 
           <SettingsPanel
+            id="appearance-accent"
             title="Accent source"
             description="Adaptive follows album and artist artwork; turning it off uses the selected theme accent everywhere."
           >
@@ -1685,9 +1661,27 @@ export default function SettingsPage({
             </div>
           </SettingsPanel>
 
-          <VolumeLevellingCard prefs={loudness} onChange={change => onLoudnessChange?.(change)} />
+          <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+              Theme, Custom palette, and accent settings auto-save for your user profile.
+            </div>
+            <button type="button" style={P.btnSecondary} onClick={resetTheme}>
+              Reset to Default
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'playback' && (
+        <div style={P.section}>
+          <AudioOutputSettings />
+
+          <div id="playback-levelling">
+            <VolumeLevellingCard prefs={loudness} onChange={change => onLoudnessChange?.(change)} />
+          </div>
 
           <SettingsPanel
+            id="playback-vinyl"
             title="Vinyl Mode"
             description="Turn vinyl mode on/off from the player. These preferences apply whenever it's active."
           >
@@ -1736,18 +1730,15 @@ export default function SettingsPage({
               Saved for your user profile.
             </div>
           </SettingsPanel>
+        </div>
+      )}
 
-          <ConnectedAppsPanel username={currentUser.username} />
-          <ScrobblingPanel />
-
-          <div style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-              Theme, Custom palette, and accent settings auto-save for your user profile.
-            </div>
-            <button type="button" style={P.btnSecondary} onClick={resetTheme}>
-              Reset to Default
-            </button>
+      {activeTab === 'accounts' && (
+        <div style={P.section}>
+          <div id="accounts-subsonic">
+            <ConnectedAppsPanel username={currentUser.username} />
           </div>
+          <ScrobblingPanel />
         </div>
       )}
 
@@ -3311,7 +3302,7 @@ export default function SettingsPage({
               />
             </a>
           </div>
-          {isAdmin && <UpdateCheckCard />}
+          {isAdmin && <div id="about-updates"><UpdateCheckCard /></div>}
         </div>
       )}
 
@@ -3326,6 +3317,8 @@ export default function SettingsPage({
           <LogsView onOpenDiagnostics={() => goToSection('advanced', 'advanced-debug')} />
         </div>
       )}
+        </div>
+      </div>
 
       {pendingConfirm && (
         <ConfirmModal
@@ -3351,6 +3344,8 @@ const P: Record<string, React.CSSProperties> = {
     minHeight: 0,
     overflowY: 'auto',
     background: 'var(--bg)',
+    // Sections scrolled into view (search results, in-page links) clear the sticky command bar.
+    scrollPaddingTop: 72,
   },
   stickyHeader: {
     position: 'sticky',
@@ -3359,16 +3354,27 @@ const P: Record<string, React.CSSProperties> = {
     background: 'var(--bg)',
   },
   bar: { padding: '8px 28px' },
-  tabRow: {
-    padding: '10px 28px',
-    borderBottom: '1px solid var(--divider-subtle)',
-  },
   account: { ...hybridSettingsStyles.account, flexShrink: 0, fontSize: 14 },
   roleBadge: hybridSettingsStyles.roleBadge,
   logoutButton: { ...hybridControlStyles.secondaryButton, minHeight: 30, padding: '5px 10px' },
-  tabBar: { ...hybridSettingsStyles.tabBar, marginBottom: 0, padding: 3, width: 'fit-content', maxWidth: '100%', boxSizing: 'border-box', scrollbarWidth: 'none' },
-  tab: { ...hybridSettingsStyles.tab, minHeight: 34, padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: 7 },
-  tabActive: hybridSettingsStyles.tabActive,
+  panes: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    minHeight: 'calc(100% - 57px)',
+  },
+  // The section list stays in view while the open section scrolls.
+  navPane: {
+    position: 'sticky',
+    top: 57,
+    flex: '0 0 220px',
+    boxSizing: 'border-box',
+    maxHeight: 'calc(100vh - 57px)',
+    overflowY: 'auto',
+    padding: '24px 12px 24px 20px',
+    borderRight: '1px solid var(--divider-subtle)',
+    alignSelf: 'stretch',
+  },
+  contentPane: { flex: 1, minWidth: 0 },
   section: {
     ...hybridSettingsStyles.section,
     maxWidth: 1040,
@@ -3404,8 +3410,6 @@ const P: Record<string, React.CSSProperties> = {
   advancedSectionTitle: {
     ...hybridSettingsStyles.sectionTitle,
     marginTop: 28,
-    // Clear the sticky command bar + tab row when scrolled into view.
-    scrollMarginTop: 124,
   },
   btnPrimary: hybridControlStyles.primaryButton,
   btnSecondary: hybridControlStyles.secondaryButton,

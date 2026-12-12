@@ -285,7 +285,7 @@ describe('SettingsPage component flows', () => {
     apiMock.boogiemix.clearDeepAnalysisCache.mockResolvedValue({ ok: true, deletedCacheRows: 12, deletedJobRows: 5 });
   });
 
-  it('pins the shared command bar with the icon tabs underneath it', () => {
+  it('pins the command bar (watermark, search, account) above a grouped section list', () => {
     const { container } = render(
       <SettingsPage
         currentUser={{ id: '2', username: 'listener', role: 'user', canManageLibraries: false, canEditMetadata: false }}
@@ -300,14 +300,71 @@ describe('SettingsPage component flows', () => {
     expect(header).toHaveStyle({ position: 'sticky', top: '0px' });
     expect(within(bar).getByTestId('command-bar-watermark')).toHaveTextContent('Settings');
     expect(within(bar).getByRole('button', { name: 'Log out' })).toBeInTheDocument();
+    expect(within(bar).getByRole('combobox', { name: 'Search settings' })).toBeInTheDocument();
     expect(within(bar).queryByRole('tab')).not.toBeInTheDocument();
 
-    const tablist = within(header).getByRole('tablist', { name: 'Settings sections' });
-    expect(bar.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
+    expect(tablist).toHaveAttribute('aria-orientation', 'vertical');
+    expect(header.contains(tablist)).toBe(false);
+    // A standard user gets only the Personal group; Server and System are for admins and library managers.
+    expect(within(tablist).getByText('Personal')).toBeInTheDocument();
+    expect(within(tablist).queryByText('Server')).not.toBeInTheDocument();
+    expect(within(tablist).queryByText('System')).not.toBeInTheDocument();
     const tabs = within(tablist).getAllByRole('tab');
-    expect(tabs).toHaveLength(3);
+    expect(tabs).toHaveLength(5);
     for (const tab of tabs) expect(tab.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.queryByText('Personalize BoogieBox and manage this server.')).not.toBeInTheDocument();
+  });
+
+  it('splits personal settings into Appearance, Playback and Connected apps', async () => {
+    render(
+      <SettingsPage
+        currentUser={{ id: '2', username: 'listener', role: 'user', canManageLibraries: false, canEditMetadata: false }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+      />
+    );
+
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('region', { name: 'Theme mode' })).toBeInTheDocument();
+    expect(screen.queryByText('Vinyl Mode')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Scrobbling' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Playback' }));
+    expect(await screen.findByText('Vinyl Mode')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Theme mode' })).not.toBeInTheDocument();
+
+    // Subsonic is off in this fixture, so Connected apps shows just the scrobbling accounts.
+    fireEvent.click(screen.getByRole('tab', { name: 'Connected apps' }));
+    expect(await screen.findByRole('region', { name: 'Scrobbling' })).toBeInTheDocument();
+    expect(screen.queryByText('Vinyl Mode')).not.toBeInTheDocument();
+  });
+
+  it('opens a section from the settings search', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={() => {}}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={() => {}}
+      />
+    );
+
+    const search = screen.getByRole('combobox', { name: 'Search settings' });
+    fireEvent.change(search, { target: { value: 'crossfade' } });
+    const option = within(screen.getByRole('listbox', { name: 'Matching settings' })).getByRole('option', { name: /Track transitions/ });
+    fireEvent.mouseDown(option);
+
+    expect(screen.getByRole('tab', { name: 'Advanced' })).toHaveAttribute('aria-selected', 'true');
+    expect(search).toHaveValue('');
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+
+    fireEvent.change(search, { target: { value: 'vinyl' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(screen.getByRole('tab', { name: 'Playback' })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('opens the requested tab and scrolls to the requested section', async () => {
@@ -337,10 +394,13 @@ describe('SettingsPage component flows', () => {
       />
     );
 
-    const userTabs = screen.getByRole('tab', { name: 'About' }).parentElement;
-    expect(within(userTabs!).getAllByRole('tab').map((button) => button.textContent)).toEqual([
-      'User Settings',
-      'Integrations',
+    const tabNames = () => within(screen.getByRole('tablist', { name: 'Settings sections' }))
+      .getAllByRole('tab').map((button) => button.textContent);
+    expect(tabNames()).toEqual([
+      'Appearance',
+      'Playback',
+      'Connected apps',
+      'Listening history',
       'About',
     ]);
 
@@ -353,18 +413,19 @@ describe('SettingsPage component flows', () => {
       />
     );
 
-    const adminTabs = screen.getByRole('tab', { name: 'About' }).parentElement;
-    expect(within(adminTabs!).getAllByRole('tab').map((button) => button.textContent)).toEqual([
-      'User Settings',
+    expect(tabNames()).toEqual([
+      'Appearance',
+      'Playback',
+      'Connected apps',
       'Libraries',
-      'Auto-Scan',
+      'Scanning',
       'Integrations',
-      'Advanced',
       'Users',
+      'Advanced',
       'Logs',
       'About',
     ]);
-    expect(screen.getByRole('tab', { name: 'User Settings' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
 
     fireEvent.click(screen.getByRole('tab', { name: 'Logs' }));
     expect(screen.getByRole('region', { name: 'Logs' })).toBeInTheDocument();
@@ -377,7 +438,7 @@ describe('SettingsPage component flows', () => {
     expect(link).toHaveAttribute('target', '_blank');
   });
 
-  it('grants a standard user Libraries and Auto-Scan tabs when given the libraries-management permission, but not admin-only tabs', () => {
+  it('grants a standard user Libraries and Scanning tabs when given the libraries-management permission, but not admin-only tabs', () => {
     render(
       <SettingsPage
         currentUser={{ id: '2', username: 'listener', role: 'user', canManageLibraries: true, canEditMetadata: false }}
@@ -387,13 +448,15 @@ describe('SettingsPage component flows', () => {
       />
     );
 
-    const userTabs = screen.getByRole('tab', { name: 'About' }).parentElement;
-    expect(within(userTabs!).getAllByRole('tab').map((button) => button.textContent)).toEqual([
-      'User Settings',
-      'Libraries',
-      'Auto-Scan',
-      'Integrations',
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
+    expect(within(tablist).getAllByRole('tab').map((button) => button.textContent)).toEqual([
+      'Appearance',
+      'Playback',
+      'Connected apps',
+      'Listening history',
       'About',
+      'Libraries',
+      'Scanning',
     ]);
   });
 
@@ -477,7 +540,7 @@ describe('SettingsPage component flows', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Auto-Scan/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Scanning/i }));
     await waitFor(() => expect(apiMock.libraries.list).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(apiMock.admin.queues).toHaveBeenCalledTimes(1));
     expect(screen.getByText('Queue & Maintenance')).toBeInTheDocument();
@@ -901,8 +964,9 @@ describe('SettingsPage component flows', () => {
         {...callbacks}
       />,
     );
-    // Vinyl Mode lives in User Settings (the default tab), not the admin-only Advanced tab.
+    // Vinyl Mode lives in the personal Playback section, not the admin-only Advanced tab.
     expect(screen.queryByRole('tab', { name: /Advanced/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Playback' }));
     await screen.findByText('Vinyl Mode');
     expect(screen.queryByLabelText('Enable Vinyl Mode')).not.toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Hardcore Vinyl/i));
@@ -928,7 +992,7 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Auto-Scan/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Scanning/i }));
     await screen.findByText('Queue & Maintenance');
     fireEvent.click(screen.getByTitle('Remove schedule'));
     await waitFor(() => expect(apiMock.schedules.remove).toHaveBeenCalledWith('1'));
@@ -1055,7 +1119,7 @@ describe('SettingsPage component flows', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: /Auto-Scan/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Scanning/i }));
     expect(await screen.findByText('queues offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: /Integrations/i }));
     fireEvent.click(await screen.findByRole('button', { name: /Provider usage/ }));
@@ -1075,8 +1139,8 @@ describe('SettingsPage component flows', () => {
       lastScrobbleAt: null,
       pending: 2,
     };
+    // One load when Integrations opens; the reload after connecting sees the account.
     apiMock.scrobble.accounts
-      .mockResolvedValueOnce({ accounts: [] })
       .mockResolvedValueOnce({ accounts: [] })
       .mockResolvedValue({ accounts: [lbAccount] });
     apiMock.scrobble.connectListenBrainz.mockResolvedValue({ ok: true, accountName: 'lb_alice' });
@@ -1090,7 +1154,8 @@ describe('SettingsPage component flows', () => {
         onSettingsChange={() => {}}
       />
     );
-    fireEvent.click(screen.getByRole('tab', { name: /Integrations/i }));
+    // A standard user's Integrations section is their own ListenBrainz account, under Personal.
+    fireEvent.click(screen.getByRole('tab', { name: 'Listening history' }));
 
     expect(screen.queryByPlaceholderText(/Discogs personal access token/i)).not.toBeInTheDocument();
     expect(apiMock.settings.get).not.toHaveBeenCalled();

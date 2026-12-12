@@ -42,26 +42,26 @@ test('internet radio station: add, edit, delete', async ({ page }) => {
 })
 
 test('theme mode switch persists across reloads', async ({ page }) => {
-  await openSettingsTab(page, 'User Settings')
+  await openSettingsTab(page, 'Appearance')
   const group = page.getByRole('group', { name: 'New design theme mode' })
   await group.getByRole('button', { name: 'Use light theme' }).click()
   await expect(group.getByRole('button', { name: 'Use light theme' })).toHaveAttribute('aria-pressed', 'true')
   await page.reload()
-  await openSettingsTab(page, 'User Settings')
+  await openSettingsTab(page, 'Appearance')
   await expect(group.getByRole('button', { name: 'Use light theme' })).toHaveAttribute('aria-pressed', 'true')
   await group.getByRole('button', { name: 'Use dark theme' }).click()
   await expect(group.getByRole('button', { name: 'Use dark theme' })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('vintage theme renders the shell', async ({ page }) => {
-  await openSettingsTab(page, 'User Settings')
+  await openSettingsTab(page, 'Appearance')
   const group = page.getByRole('group', { name: 'New design theme mode' })
   await group.getByRole('button', { name: 'Use vintage theme' }).click()
   await goTo(page, 'Home')
   await expect(main(page).getByText('Recent Albums')).toBeVisible()
   await goTo(page, 'Browse Music')
   await expect(page.getByRole('group', { name: 'Browse by' })).toBeVisible()
-  await openSettingsTab(page, 'User Settings')
+  await openSettingsTab(page, 'Appearance')
   await group.getByRole('button', { name: 'Use dark theme' }).click()
 })
 

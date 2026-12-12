@@ -1172,7 +1172,7 @@ export default function App() {
     setView('settings');
   }, []);
   const openAudioSettings = useCallback(() => {
-    setSettingsSectionRequest({ tab: 'theme', anchor: 'user-audio-output', token: Date.now() });
+    setSettingsSectionRequest({ tab: 'playback', anchor: 'user-audio-output', token: Date.now() });
     setView('settings');
   }, []);
   const openBackupSettings = useCallback(() => {

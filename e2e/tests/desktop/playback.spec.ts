@@ -302,7 +302,7 @@ test('loudness levelling: tag values, measured tracks and the player gain', asyn
 test('volume levelling settings: mode chips, pre-amp and the admin server card save', async ({ page }) => {
   const userSettings = async () => (await (await page.request.get('/api/user/settings')).json()) as Record<string, string>
   try {
-    await openSettingsTab(page, 'User Settings')
+    await openSettingsTab(page, 'Playback')
     const card = page.getByRole('region', { name: 'Volume levelling' })
     const modes = card.getByRole('group', { name: 'Volume levelling mode' })
     await modes.getByRole('button', { name: 'Album', exact: true }).click()

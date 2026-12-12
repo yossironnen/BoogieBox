@@ -41,12 +41,32 @@ test('Home has the BoogieBox command bar above its widgets', async ({ page }) =>
   await expect(bar).toContainText('BoogieBox')
 })
 
-for (const tab of ['User Settings', 'Libraries', 'Auto-Scan', 'Integrations', 'Advanced', 'Users', 'About']) {
+for (const tab of ['Appearance', 'Playback', 'Connected apps', 'Libraries', 'Scanning', 'Integrations', 'Users', 'Advanced', 'Logs', 'About']) {
   test(`Settings → ${tab} renders`, async ({ page }) => {
     await openSettingsTab(page, tab)
     await expect(page.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true')
   })
 }
+
+test('Settings groups its sections and finds a setting from the search box', async ({ page }) => {
+  await openSettingsTab(page, 'Appearance')
+  const tabs = page.getByRole('tablist', { name: 'Settings sections' })
+  await expect(tabs).toHaveAttribute('aria-orientation', 'vertical')
+  for (const group of ['Personal', 'Server', 'System']) await expect(tabs.getByText(group, { exact: true })).toBeVisible()
+  await expect(page.locator('[data-command-bar="settings"]').getByTestId('command-bar-watermark')).toHaveText('Settings')
+
+  const search = page.getByRole('combobox', { name: 'Search settings' })
+  await search.fill('crossfade')
+  await page.getByRole('listbox', { name: 'Matching settings' }).getByRole('option', { name: /Track transitions/ }).click()
+  await expect(page.getByRole('tab', { name: 'Advanced', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('#advanced-transitions')).toBeInViewport()
+  await expect(search).toHaveValue('')
+
+  await search.fill('vinyl')
+  await search.press('Enter')
+  await expect(page.getByRole('tab', { name: 'Playback', exact: true })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('region', { name: 'Vinyl Mode' })).toBeInViewport()
+})
 
 test('sidebar can collapse and expand', async ({ page }) => {
   await page.getByRole('button', { name: 'Collapse left menu' }).click()

@@ -117,7 +117,7 @@ test('Free music sources switch: off asks no provider, on asks again; no Last.fm
 test('Scrobbling: Libre.fm sign-in and an own server connect and disconnect', async ({ page }) => {
   // The Libre.fm sign-in page is the real site; stand in for it. The callback comes back to this server.
   await page.context().route('https://libre.fm/**', (route) => route.fulfill({ contentType: 'text/html', body: '<p>Libre.fm sign-in (e2e)</p>' }))
-  await openSettingsTab(page, 'User Settings')
+  await openSettingsTab(page, 'Connected apps')
   const panel = page.getByRole('region', { name: 'Scrobbling' })
   await panel.scrollIntoViewIfNeeded()
   await expect(panel.getByText(/last\.fm/i)).toHaveCount(0)
