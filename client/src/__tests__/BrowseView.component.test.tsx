@@ -184,6 +184,17 @@ describe('BrowseView component flows', () => {
     expect(await screen.findByText('No favourite songs yet')).toBeInTheDocument();
   });
 
+  it('opens the Albums list for a Home "View all" request once, not again on a later mount', async () => {
+    const base = { libraries: [], playTrack: vi.fn(), playAlbumInVinylMode: vi.fn(), addToQueue: vi.fn() };
+    const first = render(<BrowseView {...base} openAlbumsRequest={{ token: 4242 }} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Albums' })).toHaveAttribute('aria-pressed', 'true'));
+    first.unmount();
+
+    render(<BrowseView {...base} openAlbumsRequest={{ token: 4242 }} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Artists' })).toHaveAttribute('aria-pressed', 'true'));
+    expect(screen.getByRole('button', { name: 'Albums' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('merges grouped album scan deltas without replacing unchanged albums', () => {
     const unchanged = { id: '1', title: 'Existing', artist: 'One', album_artist: 'One', year: 2020, genre: null, track_count: 1 } satisfies Album;
     const grouped = { id: '2', title: 'Shared', artist: 'Two', album_artist: 'Two', year: 2021, genre: null, track_count: 1 } satisfies Album;

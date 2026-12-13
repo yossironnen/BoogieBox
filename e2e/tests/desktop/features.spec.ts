@@ -2,6 +2,7 @@
  * Smaller feature surfaces: favourites, internet radio, themes, Subsonic switch, Activity, Home widgets.
  */
 
+import { fixtureTrack } from '../../support/boogiemix.ts'
 import {
   dock, expect, expectAudioPlaying, goTo, main, openAdvancedSection, openAlbum, openApp, openSettingsTab, test, trackRow, uniqueName,
 } from '../../support/test.ts'
@@ -85,6 +86,44 @@ test('Activity shows web playback while a track plays', async ({ page }) => {
   await goTo(page, 'Activity')
   await expect(main(page).getByText('Folded Orbit').first()).toBeVisible({ timeout: 20_000 })
   await expect(dock(page)).toContainText('Folded Orbit')
+})
+
+test('Home leads with the last played album: open, Play album, Shuffle; View all opens Browse', async ({ page }) => {
+  const played = await fixtureTrack(page, 'Antenna Bloom')
+  expect((await page.request.post(`/api/tracks/${played.id}/played`)).ok()).toBe(true)
+  // Home is the start view and already read the recently played list: load it again.
+  await openApp(page)
+  await goTo(page, 'Home')
+  const hero = main(page).getByRole('region', { name: 'Continue listening' })
+  await expect(hero.getByRole('button', { name: 'Night Signals' })).toBeVisible()
+  await expect(hero).toContainText('Aurora Static')
+
+  await hero.getByRole('button', { name: 'Play album' }).click()
+  await expectAudioPlaying(page)
+  await expect(dock(page)).toContainText('Aurora Static')
+  await hero.getByRole('button', { name: 'Shuffle' }).click()
+  await expectAudioPlaying(page)
+  await expect(dock(page)).toContainText('Aurora Static')
+
+  await hero.getByRole('button', { name: 'Night Signals' }).click()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Night Signals' })).toBeVisible()
+  await goTo(page, 'Home')
+  // Browse was left on the album page: View all still lands on the Albums list.
+  await main(page).getByRole('button', { name: 'View all' }).click()
+  await expect(page.getByRole('group', { name: 'Browse by' })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Browse by' }).getByRole('button', { name: 'Albums' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Home Let\'s Boogie! range pills and listening tabs', async ({ page }) => {
+  await goTo(page, 'Home')
+  const range = main(page).getByRole('radiogroup', { name: 'Boogie date range' })
+  await range.getByRole('radio', { name: /last 7 days/ }).click()
+  await expect(range.getByRole('radio', { name: /last 7 days/ })).toHaveAttribute('aria-checked', 'true')
+  await expect(main(page).getByTestId('boogie-metrics')).toContainText('Listening time')
+  const tabs = main(page).getByRole('tablist', { name: 'Playback activity views' })
+  await tabs.getByRole('tab', { name: 'Most Played Artists' }).click()
+  await expect(tabs.getByRole('tab', { name: 'Most Played Artists' })).toHaveAttribute('aria-selected', 'true')
+  await expect(main(page).getByRole('button', { name: /^Open artist / }).first()).toBeVisible()
 })
 
 test('Home widgets reflect the library', async ({ page }) => {

@@ -2,7 +2,7 @@
  * Mobile shell (phone viewport): tabs, browse drill-down, search and playback with the mini player.
  */
 
-import { deepStatus, fixtureTrack, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
+import { deepStatus, fixtureTrack, mockSoundJourney, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
 import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
 import { audioState, captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
@@ -343,6 +343,38 @@ test.describe('Sounds Like This and Sound Radio', () => {
     const sheet = page.getByRole('dialog', { name: 'Sounds Like This' })
     await expect(sheet.getByRole('button', { name: `Play ${SIMILAR[1]}` })).toBeVisible()
     await expect(sheet.getByRole('button', { name: 'Sound Radio' })).toBeVisible()
+  })
+})
+
+test.describe('Journey From Here', () => {
+  test.beforeEach(async ({ page }) => {
+    await mockSoundProfilesExist(page)
+    await page.reload()
+    await expect(tabs(page)).toBeVisible()
+    await mockSoundJourney(page, await fixtureTrack(page, 'Cardboard Comet'), [await fixtureTrack(page, 'Antenna Bloom')])
+  })
+  test.afterEach(async ({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
+  test('Track Actions open the journey sheet; a searched destination gives a path that plays', async ({ page }) => {
+    await tabs(page).getByRole('button', { name: 'Search', exact: true }).click()
+    await page.getByRole('searchbox', { name: 'Search your music library' })
+      .or(page.getByRole('textbox', { name: 'Search your music library' }))
+      .fill('Cardboard')
+    await page.getByRole('button', { name: 'More actions for Cardboard Comet' }).first().click()
+    await page.getByRole('button', { name: 'Journey From Here' }).click()
+
+    const sheet = page.getByRole('dialog', { name: 'Sound Journey' })
+    await expect(sheet).toContainText('Where to?')
+    await sheet.getByRole('searchbox', { name: 'Search for the destination song' }).fill('Window Seat')
+    await sheet.getByRole('list', { name: 'Search for the destination song' })
+      .getByRole('button', { name: /^Window Seat/ }).first().click()
+    const path = sheet.getByRole('list', { name: 'Sound Journey' })
+    await expect(path.getByRole('button')).toHaveCount(3)
+    await expect(path.getByRole('button').last()).toContainText('Window Seat')
+    await sheet.getByRole('button', { name: 'Play journey' }).click()
+    await expect(sheet).toBeHidden()
+    await expectAudioPlaying(page)
+    await expect(page.getByRole('button', { name: /^Open now playing for The Velvet Owls/ })).toBeVisible()
   })
 })
 

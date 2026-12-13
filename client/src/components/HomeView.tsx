@@ -87,7 +87,10 @@ function HomeAlbumCover({ albumId, title, size = 150 }: { albumId: ClientEntityI
 
 // ─── Widget Card wrapper ─────────────────────────────────────────────────────
 
-function WidgetCard({ title, span, className, titleClassName, hybridDesign = false, hero = false, children }: {
+function WidgetCard({
+  title, span, className, titleClassName, hybridDesign = false, hero = false,
+  headerless = false, headerExtra, lead, testId, children,
+}: {
   title: string;
   span?: boolean;
   className?: string;
@@ -95,6 +98,13 @@ function WidgetCard({ title, span, className, titleClassName, hybridDesign = fal
   hybridDesign?: boolean;
   /** Larger (italic in Vintage) title for the page's lead card. */
   hero?: boolean;
+  /** No title row and no collapse toggle: the content brings its own header. */
+  headerless?: boolean;
+  /** Controls placed in the title row, before the collapse toggle. */
+  headerExtra?: React.ReactNode;
+  /** Content above the title row that stays visible when the card is collapsed. */
+  lead?: React.ReactNode;
+  testId?: string;
   children: React.ReactNode;
 }) {
   const vintage = useVintageStyle();
@@ -109,9 +119,12 @@ function WidgetCard({ title, span, className, titleClassName, hybridDesign = fal
     safeLocalStorageSet(storageKey, String(next));
   };
 
+  const isCollapsed = !headerless && collapsed;
+
   return (
     <div
       className={className}
+      data-testid={testId}
       style={{
       backgroundColor: 'color-mix(in srgb, var(--surface) 92%, transparent)',
       border: '1px solid color-mix(in srgb, var(--border) 70%, transparent)',
@@ -124,7 +137,9 @@ function WidgetCard({ title, span, className, titleClassName, hybridDesign = fal
       ...(vintage ? vintage.styles.homeCard : {}),
     }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: collapsed ? 0 : 16 }}>
+      {lead}
+      {!headerless && (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: collapsed ? 0 : 16 }}>
         <div
           className={titleClassName}
           style={{
@@ -137,19 +152,23 @@ function WidgetCard({ title, span, className, titleClassName, hybridDesign = fal
         >
           {title}
         </div>
-        <button
-          onClick={toggle}
-          title={collapsed ? 'Expand' : 'Collapse'}
-          style={{
-            background: 'none', border: 'none', cursor: 'pointer',
-            color: 'var(--text-muted)', padding: '0 4px', lineHeight: 1,
-            fontSize: 18, opacity: 0.7,
-          }}
-        >
-          {collapsed ? '▸' : '▾'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginLeft: 'auto' }}>
+          {!collapsed && headerExtra}
+          <button
+            onClick={toggle}
+            title={collapsed ? 'Expand' : 'Collapse'}
+            style={{
+              background: 'none', border: 'none', cursor: 'pointer',
+              color: 'var(--text-muted)', padding: '0 4px', lineHeight: 1,
+              fontSize: 18, opacity: 0.7,
+            }}
+          >
+            {collapsed ? '▸' : '▾'}
+          </button>
+        </div>
       </div>
-      {!collapsed && children}
+      )}
+      {!isCollapsed && children}
     </div>
   );
 }
@@ -188,11 +207,11 @@ function GenreIcon({ size = 14, style }: { size?: number; style?: React.CSSPrope
   );
 }
 
-function GenreCollage({ albumIds }: { albumIds: ClientEntityId[] }) {
+function GenreCollage({ albumIds, size = 48 }: { albumIds: ClientEntityId[]; size?: number }) {
   const ids = albumIds.slice(0, 4);
   const fallbackCount = Math.max(0, 4 - ids.length);
   return (
-    <div style={H.smartGenreCollage}>
+    <div style={{ ...H.smartGenreCollage, width: size, height: size, borderRadius: Math.round(size / 4) }}>
       {ids.map((albumId) => (
         <div key={albumId} style={H.smartGenreCollageTile}>
           <ArtImage src={api.albumArtUrl(albumId, 300)} alt="" imgStyle={H.smartGenreCollageArt} />
@@ -690,9 +709,9 @@ const SMART_IDEA_ICONS: Record<SmartIdeaId, string> = {
   most_played: 'M9 18V5l12-2v13M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 19a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
 };
 
-function SmartIdeaIcon({ id }: { id: SmartIdeaId }) {
+function SmartIdeaIcon({ id, size = 22 }: { id: SmartIdeaId; size?: number }) {
   return (
-    <svg width={22} height={22} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={H.smartIdeaIcon}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={H.smartIdeaIcon}>
       <path d={SMART_IDEA_ICONS[id]} />
     </svg>
   );
@@ -769,17 +788,52 @@ function HomeSmartPlaylistsPanel({
           <div style={H.smartHeaderIconWrap}><SmartIcon size={20} /></div>
           <h3 id="home-smart-title" style={H.smartLabel}>Smart playlists</h3>
         </div>
-        <button
-          type="button"
-          style={H.smartIconBtn}
-          onClick={() => setEditor({ preset: null })}
-          aria-label="New smart playlist"
-          aria-haspopup="dialog"
-          title="New smart playlist"
-        >
-          <SmartIcon size={18} />
-        </button>
+        <div style={H.smartHeaderActions}>
+          <button type="button" style={H.smartLinkBtn} onClick={onOpenPlaylists}>See all</button>
+          <button
+            type="button"
+            style={H.smartIconBtn}
+            onClick={() => setEditor({ preset: null })}
+            aria-label="New smart playlist"
+            aria-haspopup="dialog"
+            title="New smart playlist"
+          >
+            <PlusIcon size={17} />
+          </button>
+        </div>
       </div>
+
+      {mine.length > 0 && (
+        <>
+          <div style={H.smartSectionLabel}>Your smart playlists</div>
+          <div style={H.smartMineGrid}>
+            {mine.map((playlist) => (
+              <div key={playlist.id} style={H.smartMineCard}>
+                <GenreCollage albumIds={playlist.art_album_ids ?? []} size={44} />
+                <button
+                  type="button"
+                  style={H.smartMineOpen}
+                  onClick={() => onOpenPlaylist(playlist.id)}
+                  aria-label={`${playlist.name} — Smart playlist · ${smartCardMeta(playlist)}`}
+                  title={`Open ${playlist.name}`}
+                >
+                  <span style={H.smartMineName}>{playlist.name}</span>
+                  <span style={H.smartMineMeta}>Smart · {smartCardMeta(playlist)}</span>
+                </button>
+                <button
+                  type="button"
+                  style={H.smartPlayBtn}
+                  onClick={() => { void play(playlist); }}
+                  aria-label={`Play ${playlist.name}`}
+                  title={`Play ${playlist.name}`}
+                >
+                  <PlayIcon size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
 
       <div style={H.smartSectionLabel}>Start from a genre</div>
       {!pickerOpen && (
@@ -793,14 +847,12 @@ function HomeSmartPlaylistsPanel({
                 onClick={() => setEditor({ preset: genrePreset([genre.label]) })}
                 style={H.smartGenreCard}
                 aria-label={`New smart playlist from ${genre.label}`}
-                title={`New smart playlist from ${genre.label}`}
+                title={`New smart playlist from ${genre.label} (${genre.track_count.toLocaleString()} tracks)`}
               >
-                <span style={H.smartGenreBadge}><SmartIcon size={13} /></span>
                 {albumIds?.length
-                  ? <GenreCollage albumIds={albumIds} />
-                  : <div style={H.smartGenreCardIcon}><GenreIcon size={18} /></div>}
-                <div style={H.smartGenreCardName}>{genre.label}</div>
-                <div style={H.smartGenreCardCount}>{genre.track_count.toLocaleString()} tracks</div>
+                  ? <GenreCollage albumIds={albumIds} size={22} />
+                  : <span style={H.smartGenreCardIcon}><GenreIcon size={13} /></span>}
+                <span style={H.smartGenreCardName}>{genre.label}</span>
               </button>
             );
           })}
@@ -811,8 +863,8 @@ function HomeSmartPlaylistsPanel({
             aria-label="More genres"
             title="Browse all genres"
           >
-            <div style={H.smartMoreCardIcon}><PlusIcon size={18} /></div>
-            <div style={H.smartGenreCardName}>More genres</div>
+            <PlusIcon size={14} />
+            More genres
           </button>
         </div>
       )}
@@ -895,50 +947,13 @@ function HomeSmartPlaylistsPanel({
             type="button"
             style={H.smartIdeaCard}
             onClick={() => setEditor({ preset: idea.preset })}
+            title={idea.description}
           >
-            <SmartIdeaIcon id={idea.id} />
-            <span style={{ minWidth: 0 }}>
-              <span style={H.smartIdeaName}>{idea.preset.name}</span>
-              <span style={H.smartIdeaSub}>{idea.description}</span>
-            </span>
+            <SmartIdeaIcon id={idea.id} size={15} />
+            <span style={H.smartIdeaName}>{idea.preset.name}</span>
           </button>
         ))}
       </div>
-
-      {mine.length > 0 && (
-        <>
-          <div style={H.smartSectionRow}>
-            <div style={H.smartSectionLabel}>Your smart playlists</div>
-            <button type="button" style={H.smartLinkBtn} onClick={onOpenPlaylists}>See all</button>
-          </div>
-          <div style={H.smartMineGrid}>
-            {mine.map((playlist) => (
-              <div key={playlist.id} style={H.smartMineCard}>
-                <GenreCollage albumIds={playlist.art_album_ids ?? []} />
-                <button
-                  type="button"
-                  style={H.smartMineOpen}
-                  onClick={() => onOpenPlaylist(playlist.id)}
-                  aria-label={`${playlist.name} — Smart playlist · ${smartCardMeta(playlist)}`}
-                  title={`Open ${playlist.name}`}
-                >
-                  <span style={H.smartMineName}>{playlist.name}</span>
-                  <span style={H.smartMineMeta}>Smart · {smartCardMeta(playlist)}</span>
-                </button>
-                <button
-                  type="button"
-                  style={H.smartPlayBtn}
-                  onClick={() => { void play(playlist); }}
-                  aria-label={`Play ${playlist.name}`}
-                  title={`Play ${playlist.name}`}
-                >
-                  <PlayIcon size={15} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
 
       {status && (
         <div role="status" style={H.smartStatus}>
@@ -1209,36 +1224,154 @@ function AnimatedMetricNumber({
   return <span data-testid={testId}>{formatter(displayValue)}</span>;
 }
 
-function RecentlyPlayedWidget({
-  allGenres,
-  homeGenres,
+/** Shuffles a copy of a track list (Fisher–Yates). */
+function shuffledTracks(tracks: Track[]): Track[] {
+  const copy = [...tracks];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+interface HeroAlbum {
+  albumId: ClientEntityId;
+  title: string;
+  artist: string;
+  /** Present when the album is in the Recent Albums list; otherwise fetched on open. */
+  album: Album | null;
+}
+
+/** Picks the album of the last played track; null when nothing with an album was played yet. */
+export function pickHeroAlbum(recent: Track[], latest: LatestAlbum[]): HeroAlbum | null {
+  const last = selectRecentlyPlayedTracks(recent, recent.length).find(track => track.album_id);
+  if (!last?.album_id) return null;
+  return {
+    albumId: last.album_id,
+    title: last.album || last.title || last.file_name,
+    artist: last.artist || 'Unknown Artist',
+    album: latest.find(album => album.id === last.album_id) ?? null,
+  };
+}
+
+/** Home's lead: the album you were last listening to, with Play and Shuffle. */
+function ContinueListeningHero({
+  refreshKey,
+  onOpenAlbum,
   onPlayTrack,
-  onOpenArtist,
-  onOpenPlaylist,
-  onOpenPlaylists,
-  onPlayPlaylist,
 }: {
-  allGenres: Genre[];
-  homeGenres: HomeGenreSummary[];
+  refreshKey: number;
+  onOpenAlbum: (album: Album) => void;
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
-  onOpenArtist: (artist: Artist) => void;
-  onOpenPlaylist: (playlistId: EntityId) => void;
-  onOpenPlaylists: () => void;
-  onPlayPlaylist: (playlist: Playlist, tracks: PlaylistTrack[]) => void;
 }) {
-  const [tab, setTab] = useState<PlaybackActivityTab>('recently-played');
-  const { data: heatmapTracks, loading: recentLoading } = useHomeData<Track[]>(
-    'recent:500', () => api.recentlyPlayed(500), [], 0, tab === 'recently-played',
+  const { data: recent } = useHomeData<Track[]>(
+    'recent:500', () => api.recentlyPlayed(500), [],
   );
-  const recentTracks = useMemo(() => selectRecentlyPlayedTracks(heatmapTracks, 10), [heatmapTracks]);
-  const { data: allTopTracks, loading: topTracksLoading } = useHomeData<Track[]>(
-    'top-played:10', () => api.topPlayedTracks(10), [], 0, tab === 'top-played-tracks',
+  const { data: latest } = useHomeData<LatestAlbum[]>(
+    'latest:24', () => api.latestAlbums(RECENT_ALBUMS_LIMIT), [], refreshKey,
   );
-  const topTracks = useMemo(() => selectTopPlayedTracks(allTopTracks, 10), [allTopTracks]);
-  const { data: allTopArtists, loading: topArtistsLoading } = useHomeData<Artist[]>(
-    'most-played:10', () => api.mostPlayedArtists(10), [], 0, tab === 'most-played-artists',
+  const hero = useMemo(() => pickHeroAlbum(recent, latest), [recent, latest]);
+  if (!hero) return null;
+
+  const open = async () => {
+    try {
+      onOpenAlbum(hero.album ?? await api.album(hero.albumId));
+    } catch (error) {
+      console.error('Could not open album', error);
+    }
+  };
+  const play = async (shuffle: boolean) => {
+    try {
+      const tracks = await api.albumTracks(hero.albumId);
+      if (!tracks.length) return;
+      const queue = shuffle ? shuffledTracks(tracks) : tracks;
+      onPlayTrack(queue[0], queue);
+    } catch (error) {
+      console.error('Could not play album', error);
+    }
+  };
+
+  return (
+    <section aria-label="Continue listening" style={H.hero}>
+      <div aria-hidden="true" style={H.heroGlow} />
+      <button
+        type="button"
+        onClick={() => { void open(); }}
+        style={H.heroCoverBtn}
+        title={`Open ${hero.title}`}
+        // The title next to it opens the same album; keep one control for keyboards and screen readers.
+        aria-hidden="true"
+        tabIndex={-1}
+      >
+        <HomeAlbumCover albumId={hero.albumId} title={hero.title} size={132} />
+      </button>
+      <div style={H.heroBody}>
+        <span style={H.heroPill}>
+          <span aria-hidden="true" style={H.heroPillDot} />
+          Continue listening
+        </span>
+        <button type="button" onClick={() => { void open(); }} style={H.heroTitle} title={`Open ${hero.title}`}>
+          {hero.title}
+        </button>
+        <div style={H.heroArtist}>{hero.artist}</div>
+        <div style={H.heroActions}>
+          <button type="button" onClick={() => { void play(false); }} style={H.heroPlayBtn}>
+            <PlayIcon size={14} />
+            Play album
+          </button>
+          <button type="button" onClick={() => { void play(true); }} style={H.heroShuffleBtn}>
+            <ShuffleIcon size={15} />
+            Shuffle
+          </button>
+        </div>
+      </div>
+    </section>
   );
-  const topArtists = useMemo(() => selectMostPlayedArtists(allTopArtists, 10), [allTopArtists]);
+}
+
+function ShuffleIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" />
+    </svg>
+  );
+}
+
+function RecentTabIcon() {
+  return <ListeningTimeIcon size={15} />;
+}
+
+function TopTracksTabIcon() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+    </svg>
+  );
+}
+
+function TopArtistsTabIcon() {
+  return (
+    <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" />
+    </svg>
+  );
+}
+
+const PLAYBACK_TAB_ICONS: Record<PlaybackActivityTab, () => React.ReactElement> = {
+  'recently-played': RecentTabIcon,
+  'top-played-tracks': TopTracksTabIcon,
+  'most-played-artists': TopArtistsTabIcon,
+};
+
+/** "Let's Boogie!": listening streaks, time and top artist over 7/30/90 days, as a 2x2 tile grid. */
+function BoogieStatsCard({
+  hybridDesign,
+  onOpenArtist,
+}: {
+  hybridDesign: boolean;
+  onOpenArtist: (artist: Artist) => void;
+}) {
+  const { data: heatmapTracks } = useHomeData<Track[]>('recent:500', () => api.recentlyPlayed(500), []);
   const [rangeDays, setRangeDays] = useState<BoogieRangeDays>(30);
   const [boogieTransitionKey, setBoogieTransitionKey] = useState(0);
   const reducedMotion = usePrefersReducedMotion();
@@ -1264,6 +1397,154 @@ function RecentlyPlayedWidget({
     }
   };
 
+  const rangePicker = (
+    <div role="radiogroup" aria-label="Boogie date range" style={H.boogieRangeGroup}>
+      {BOOGIE_RANGE_OPTIONS.map((option) => {
+        const isActive = option.value === rangeDays;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={isActive}
+            aria-label={`Set Boogie date range to last ${option.value} days`}
+            className={`boogie-range-btn ${isActive ? 'is-active' : ''}`}
+            onClick={() => {
+              if (option.value === rangeDays) return;
+              setRangeDays(option.value);
+              setBoogieTransitionKey((value) => value + 1);
+            }}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <WidgetCard
+      title="Let's Boogie!"
+      className="boogie-section"
+      titleClassName="boogie-title"
+      hero
+      hybridDesign={hybridDesign}
+      headerExtra={rangePicker}
+    >
+      <div
+        className="boogie-panel"
+        data-testid="boogie-visual-section"
+        data-transition-key={boogieTransitionKey}
+        data-reduced-motion={reducedMotion ? 'true' : 'false'}
+        style={H.boogieStatsPanel}
+      >
+        <div className="boogie-metrics-bento" style={H.boogieMetricsRow} data-testid="boogie-metrics">
+          <div style={H.boogieMetricTile}>
+            <div style={H.boogieMetricHead}>
+              <span style={H.boogieMetricIconWrap}><StreakIcon size={18} /></span>
+              <div style={H.boogieMetricLabel}>Current streak</div>
+            </div>
+            <div style={H.boogieMetricValue}>
+              <AnimatedMetricNumber
+                value={boogieSnapshot.currentStreak}
+                reducedMotion={reducedMotion}
+                formatter={(value) => `${value}`}
+                testId="boogie-current-streak"
+              />
+              <span style={H.boogieMetricUnit}>days</span>
+            </div>
+          </div>
+          <div style={H.boogieMetricTile}>
+            <div style={H.boogieMetricHead}>
+              <span style={H.boogieMetricIconWrap}><StreakIcon size={18} /></span>
+              <div style={H.boogieMetricLabel}>Longest streak</div>
+            </div>
+            <div style={H.boogieMetricValue}>
+              <AnimatedMetricNumber
+                value={boogieSnapshot.longestStreak}
+                reducedMotion={reducedMotion}
+                formatter={(value) => `${value}`}
+                testId="boogie-longest-streak"
+              />
+              <span style={H.boogieMetricUnit}>days</span>
+            </div>
+          </div>
+          <div style={H.boogieMetricTile}>
+            <div style={H.boogieMetricHead}>
+              <span style={H.boogieMetricIconWrap}><ListeningTimeIcon size={18} /></span>
+              <div style={H.boogieMetricLabel}>Listening time</div>
+            </div>
+            <div style={H.boogieMetricValue}>
+              <AnimatedMetricNumber
+                value={totalMinutes}
+                reducedMotion={reducedMotion}
+                formatter={formatMinutes}
+                testId="boogie-total-time"
+              />
+            </div>
+          </div>
+          <div style={H.boogieMetricTile}>
+            <div style={H.boogieMetricHead}>
+              <span style={H.boogieMetricIconWrap}><TopArtistIcon size={18} /></span>
+              <div style={H.boogieMetricLabel}>Top artist</div>
+            </div>
+            <div style={{ minWidth: 0 }}>
+              {canOpenTopArtist ? (
+                <button
+                  type="button"
+                  style={{ ...H.boogieMetricArtistValue, ...H.boogieMetricArtistButton }}
+                  title={`Open ${boogieSnapshot.topArtist}`}
+                  aria-label={topArtistAriaLabel(boogieSnapshot.topArtist)}
+                  onClick={openTopArtist}
+                >
+                  {boogieSnapshot.topArtist}
+                </button>
+              ) : (
+                <div style={H.boogieMetricArtistValue} title={boogieSnapshot.topArtist}>
+                  {boogieSnapshot.topArtist}
+                </div>
+              )}
+              <div style={H.boogieMetricSubValue}>
+                <AnimatedMetricNumber
+                  value={boogieSnapshot.topArtistPlays}
+                  reducedMotion={reducedMotion}
+                  formatter={(value) => `${value} plays`}
+                  testId="boogie-top-artist-plays"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </WidgetCard>
+  );
+}
+
+/** Rows shown per Home listening activity tab. */
+const ACTIVITY_ROWS = 5;
+
+/** Recently Played / Top Played Tracks / Most Played Artists, as tabs over compact rows. */
+function PlaybackActivityWidget({
+  onPlayTrack,
+  onOpenArtist,
+}: {
+  onPlayTrack: (track: Track, allTracks?: Track[]) => void;
+  onOpenArtist: (artist: Artist) => void;
+}) {
+  const [tab, setTab] = useState<PlaybackActivityTab>('recently-played');
+  const { data: heatmapTracks, loading: recentLoading } = useHomeData<Track[]>(
+    'recent:500', () => api.recentlyPlayed(500), [], 0, tab === 'recently-played',
+  );
+  const recentTracks = useMemo(() => selectRecentlyPlayedTracks(heatmapTracks, 10), [heatmapTracks]);
+  const { data: allTopTracks, loading: topTracksLoading } = useHomeData<Track[]>(
+    'top-played:10', () => api.topPlayedTracks(10), [], 0, tab === 'top-played-tracks',
+  );
+  const topTracks = useMemo(() => selectTopPlayedTracks(allTopTracks, 10), [allTopTracks]);
+  const { data: allTopArtists, loading: topArtistsLoading } = useHomeData<Artist[]>(
+    'most-played:10', () => api.mostPlayedArtists(10), [], 0, tab === 'most-played-artists',
+  );
+  const topArtists = useMemo(() => selectMostPlayedArtists(allTopArtists, 10), [allTopArtists]);
+
   const fmtDur = (seconds: number | null) => {
     if (!seconds || seconds <= 0) return '';
     const m = Math.floor(seconds / 60);
@@ -1273,7 +1554,7 @@ function RecentlyPlayedWidget({
 
   const renderTrackRows = (tracks: Track[], valueRenderer: (track: Track) => string, aria: (track: Track) => string) => (
     <div style={H.topRatedSectionRows}>
-      {tracks.slice(0, 3).map(track => {
+      {tracks.slice(0, ACTIVITY_ROWS).map(track => {
         const title = track.title || track.file_name;
         const artist = track.artist || 'Unknown Artist';
         const album = track.album || '';
@@ -1313,7 +1594,7 @@ function RecentlyPlayedWidget({
 
   const renderArtistRows = (artists: Artist[]) => (
     <div style={H.topRatedSectionRows}>
-      {artists.slice(0, 3).map(artist => {
+      {artists.slice(0, ACTIVITY_ROWS).map(artist => {
         const plays = Number(artist.play_count ?? 0);
         const playsLabel = plays.toLocaleString();
         return (
@@ -1352,118 +1633,8 @@ function RecentlyPlayedWidget({
       ? topTracksLoading
       : topArtistsLoading;
 
-  if (recentLoading && heatmapTracks.length === 0) return <div style={H.widgetEmpty}>Loading...</div>;
-
   return (
-    <div
-      className="boogie-panel"
-      data-testid="boogie-visual-section"
-      data-transition-key={boogieTransitionKey}
-      data-reduced-motion={reducedMotion ? 'true' : 'false'}
-      style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
-    >
-      <div style={H.boogieRangeRow}>
-        <div style={H.boogieRangeLabel}>Date Range</div>
-        <div role="radiogroup" aria-label="Boogie date range" style={H.boogieRangeGroup}>
-          {BOOGIE_RANGE_OPTIONS.map((option) => {
-            const isActive = option.value === rangeDays;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={isActive}
-                aria-label={`Set Boogie date range to last ${option.value} days`}
-                className={`boogie-range-btn ${isActive ? 'is-active' : ''}`}
-                onClick={() => {
-                  if (option.value === rangeDays) return;
-                  setRangeDays(option.value);
-                  setBoogieTransitionKey((value) => value + 1);
-                }}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="boogie-metrics-grid" style={H.boogieMetricsRow} data-testid="boogie-metrics">
-        <div style={H.boogieMetricTile}>
-          <StreakIcon size={28} style={H.boogieMetricIcon} />
-          <div style={H.boogieMetricBody}>
-            <div style={H.boogieMetricLabel}>Current streak</div>
-            <div style={H.boogieMetricValue}>
-              <AnimatedMetricNumber
-                value={boogieSnapshot.currentStreak}
-                reducedMotion={reducedMotion}
-                formatter={(value) => `${value}`}
-                testId="boogie-current-streak"
-              />
-              <span style={H.boogieMetricUnit}>days</span>
-            </div>
-          </div>
-        </div>
-        <div style={H.boogieMetricTile}>
-          <StreakIcon size={28} style={H.boogieMetricIcon} />
-          <div style={H.boogieMetricBody}>
-            <div style={H.boogieMetricLabel}>Longest streak</div>
-            <div style={H.boogieMetricValue}>
-              <AnimatedMetricNumber
-                value={boogieSnapshot.longestStreak}
-                reducedMotion={reducedMotion}
-                formatter={(value) => `${value}`}
-                testId="boogie-longest-streak"
-              />
-              <span style={H.boogieMetricUnit}>days</span>
-            </div>
-          </div>
-        </div>
-        <div style={H.boogieMetricTile}>
-          <ListeningTimeIcon size={28} style={H.boogieMetricIcon} />
-          <div style={H.boogieMetricBody}>
-            <div style={H.boogieMetricLabel}>Listening time</div>
-            <div style={H.boogieMetricValue}>
-              <AnimatedMetricNumber
-                value={totalMinutes}
-                reducedMotion={reducedMotion}
-                formatter={formatMinutes}
-                testId="boogie-total-time"
-              />
-            </div>
-          </div>
-        </div>
-        <div style={H.boogieMetricTile}>
-          <TopArtistIcon size={28} style={H.boogieMetricIcon} />
-          <div style={H.boogieMetricBody}>
-            <div style={H.boogieMetricLabel}>Top artist</div>
-            {canOpenTopArtist ? (
-              <button
-                type="button"
-                style={{ ...H.boogieMetricArtistValue, ...H.boogieMetricArtistButton }}
-                title={`Open ${boogieSnapshot.topArtist}`}
-                aria-label={topArtistAriaLabel(boogieSnapshot.topArtist)}
-                onClick={openTopArtist}
-              >
-                {boogieSnapshot.topArtist}
-              </button>
-            ) : (
-              <div style={H.boogieMetricArtistValue} title={boogieSnapshot.topArtist}>
-                {boogieSnapshot.topArtist}
-              </div>
-            )}
-            <div style={H.boogieMetricSubValue}>
-              <AnimatedMetricNumber
-                value={boogieSnapshot.topArtistPlays}
-                reducedMotion={reducedMotion}
-                formatter={(value) => `${value} plays`}
-                testId="boogie-top-artist-plays"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
+    <div style={H.activityPanel}>
       <div style={H.tabGroup} role="tablist" aria-label="Playback activity views">
         {(Object.keys(PLAYBACK_TAB_LABELS) as PlaybackActivityTab[]).map((tabId) => {
           const isActive = tabId === tab;
@@ -1479,6 +1650,7 @@ function RecentlyPlayedWidget({
                 ...(isActive ? H.tabButtonActive : {}),
               }}
             >
+              {React.createElement(PLAYBACK_TAB_ICONS[tabId])}
               {PLAYBACK_TAB_LABELS[tabId]}
             </button>
           );
@@ -1503,14 +1675,6 @@ function RecentlyPlayedWidget({
           ? renderArtistRows(topArtists)
           : <div style={H.widgetEmpty}>No played artists yet</div>
       )}
-
-      <HomeSmartPlaylistsPanel
-        quickGenres={homeGenres}
-        allGenres={allGenres}
-        onOpenPlaylist={onOpenPlaylist}
-        onOpenPlaylists={onOpenPlaylists}
-        onPlayPlaylist={onPlayPlaylist}
-      />
     </div>
   );
 }
@@ -1748,6 +1912,7 @@ export default function HomeView({
   onOpenArtist,
   onOpenGenre,
   onBrowseMusic,
+  onBrowseAlbums,
   onOpenPlaylist,
   onPlayTrack,
   onOpenPlaylists,
@@ -1762,6 +1927,8 @@ export default function HomeView({
   onOpenArtist: (artist: Artist) => void;
   onOpenGenre: (genre: string) => void;
   onBrowseMusic: () => void;
+  /** Opens Browse at the Albums list (Recent Albums "View all"); falls back to `onBrowseMusic`. */
+  onBrowseAlbums?: () => void;
   onOpenPlaylist: (playlistId: EntityId) => void;
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
   /** Opens the Playlists view (Home "See all"). */
@@ -1789,26 +1956,37 @@ export default function HomeView({
         style={{ ...H.root, ...(hybridDesign ? hybridHomeStyles.root : {}) }}
       >
         <div style={{ ...H.grid, ...(hybridDesign ? hybridHomeStyles.grid : {}) }}>
-          <WidgetCard title="Recent Albums" span hybridDesign={hybridDesign}>
-            <RecentAlbumsWidget
-              refreshKey={refreshKey}
-              onOpenAlbum={onOpenAlbum}
-              onPlayTrack={onPlayTrack}
+          <div className="home-bento" data-testid="home-bento">
+            <WidgetCard
+              title="Recent Albums"
               hybridDesign={hybridDesign}
-            />
-          </WidgetCard>
+              lead={<ContinueListeningHero refreshKey={refreshKey} onOpenAlbum={onOpenAlbum} onPlayTrack={onPlayTrack} />}
+              headerExtra={<button type="button" style={H.smartLinkBtn} onClick={onBrowseAlbums ?? onBrowseMusic}>View all</button>}
+            >
+              <RecentAlbumsWidget
+                refreshKey={refreshKey}
+                onOpenAlbum={onOpenAlbum}
+                onPlayTrack={onPlayTrack}
+                hybridDesign={hybridDesign}
+              />
+            </WidgetCard>
 
-          <WidgetCard title="Let's Boogie!" className="boogie-section" titleClassName="boogie-title" span hero hybridDesign={hybridDesign}>
-            <RecentlyPlayedWidget
-              allGenres={allGenres}
-              homeGenres={homeGenres}
-              onPlayTrack={onPlayTrack}
-              onOpenArtist={onOpenArtist}
-              onOpenPlaylist={onOpenPlaylist}
-              onOpenPlaylists={onOpenPlaylists}
-              onPlayPlaylist={onPlayPlaylist}
-            />
-          </WidgetCard>
+            <BoogieStatsCard hybridDesign={hybridDesign} onOpenArtist={onOpenArtist} />
+
+            <WidgetCard title="Listening activity" headerless hybridDesign={hybridDesign}>
+              <PlaybackActivityWidget onPlayTrack={onPlayTrack} onOpenArtist={onOpenArtist} />
+            </WidgetCard>
+
+            <WidgetCard title="Smart playlists" headerless hybridDesign={hybridDesign}>
+              <HomeSmartPlaylistsPanel
+                quickGenres={homeGenres}
+                allGenres={allGenres}
+                onOpenPlaylist={onOpenPlaylist}
+                onOpenPlaylists={onOpenPlaylists}
+                onPlayPlaylist={onPlayPlaylist}
+              />
+            </WidgetCard>
+          </div>
 
 
           <WidgetCard title="Playlists" span hybridDesign={hybridDesign}>
@@ -1857,8 +2035,137 @@ const H: Record<string, React.CSSProperties> = {
     flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
     color: 'var(--text-muted)',
   },
+  smartHeaderActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  activityPanel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 12,
+  },
+  hero: {
+    position: 'relative',
+    overflow: 'hidden',
+    display: 'flex',
+    alignItems: 'center',
+    gap: 22,
+    padding: 18,
+    marginBottom: 22,
+    borderRadius: 16,
+    border: '1px solid color-mix(in srgb, var(--border) 76%, transparent)',
+    background: 'linear-gradient(120deg, color-mix(in srgb, var(--accent) 10%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 80%, var(--bg)) 70%)',
+  },
+  heroGlow: {
+    position: 'absolute',
+    inset: 0,
+    pointerEvents: 'none',
+    background: 'radial-gradient(circle at 0% 0%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 55%)',
+  },
+  heroCoverBtn: {
+    position: 'relative',
+    flexShrink: 0,
+    padding: 0,
+    border: 'none',
+    borderRadius: 12,
+    overflow: 'hidden',
+    cursor: 'pointer',
+    background: 'none',
+    boxShadow: '0 10px 28px rgba(0,0,0,0.35)',
+  },
+  heroBody: {
+    position: 'relative',
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: 6,
+  },
+  heroPill: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 6,
+    padding: '3px 10px',
+    borderRadius: 999,
+    border: '1px solid color-mix(in srgb, var(--accent) 45%, var(--border))',
+    background: 'color-mix(in srgb, var(--accent) 12%, var(--bg))',
+    color: 'var(--accent)',
+    fontSize: 11,
+    fontWeight: 700,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+  },
+  heroPillDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 999,
+    background: 'var(--accent)',
+  },
+  heroTitle: {
+    maxWidth: '100%',
+    padding: 0,
+    border: 'none',
+    background: 'none',
+    color: 'var(--text)',
+    fontFamily: 'inherit',
+    fontSize: 26,
+    fontWeight: 700,
+    letterSpacing: -0.5,
+    lineHeight: 1.2,
+    textAlign: 'left',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  heroArtist: {
+    color: 'var(--text-muted)',
+    fontSize: 14,
+    maxWidth: '100%',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  heroActions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 8,
+  },
+  heroPlayBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '9px 18px',
+    borderRadius: 999,
+    border: 'none',
+    background: 'var(--accent)',
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: 700,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+  },
+  heroShuffleBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 8,
+    padding: '8px 16px',
+    borderRadius: 999,
+    border: '1px solid color-mix(in srgb, var(--border) 90%, transparent)',
+    background: 'color-mix(in srgb, var(--surface) 70%, var(--bg))',
+    color: 'var(--text)',
+    fontSize: 14,
+    fontWeight: 700,
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+  },
   tabGroup: {
     display: 'flex',
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
     gap: 6,
     flexWrap: 'wrap',
     padding: 6,
@@ -1867,6 +2174,9 @@ const H: Record<string, React.CSSProperties> = {
     border: '1px solid color-mix(in srgb, var(--text-muted) 20%, var(--border))',
   },
   tabButton: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 7,
     border: '1px solid transparent',
     backgroundColor: 'transparent',
     color: 'color-mix(in srgb, var(--text-muted) 82%, var(--accent))',
@@ -2197,9 +2507,6 @@ const H: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     gap: 10,
-    marginTop: 6,
-    paddingTop: 12,
-    borderTop: '1px solid color-mix(in srgb, var(--border) 74%, transparent)',
   },
   smartPanelHead: {
     display: 'flex',
@@ -2239,12 +2546,6 @@ const H: Record<string, React.CSSProperties> = {
     color: 'var(--text-muted)',
     marginTop: 4,
   },
-  smartSectionRow: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
   smartLinkBtn: {
     border: 'none',
     background: 'none',
@@ -2255,30 +2556,21 @@ const H: Record<string, React.CSSProperties> = {
     fontFamily: 'inherit',
     cursor: 'pointer',
   },
-  smartGenreBadge: {
-    position: 'absolute',
-    top: 8,
-    right: 8,
-    display: 'flex',
-    color: 'var(--accent)',
-    opacity: 0.85,
-  },
   smartIdeaGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-    gap: 10,
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 8,
   },
   smartIdeaCard: {
-    display: 'flex',
+    display: 'inline-flex',
     alignItems: 'center',
-    gap: 12,
-    padding: '12px 14px',
-    borderRadius: 14,
+    gap: 7,
+    padding: '7px 12px 7px 10px',
+    borderRadius: 999,
     border: '1px solid color-mix(in srgb, var(--border) 76%, transparent)',
     background: 'color-mix(in srgb, var(--surface) 78%, var(--bg))',
     color: 'var(--text)',
     cursor: 'pointer',
-    textAlign: 'left',
     fontFamily: 'inherit',
   },
   smartIdeaIcon: {
@@ -2287,20 +2579,14 @@ const H: Record<string, React.CSSProperties> = {
     opacity: 0.85,
   },
   smartIdeaName: {
-    display: 'block',
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: 700,
-  },
-  smartIdeaSub: {
-    display: 'block',
-    fontSize: 12,
-    color: 'var(--text-muted)',
-    marginTop: 2,
+    whiteSpace: 'nowrap',
   },
   smartMineGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-    gap: 10,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 8,
   },
   smartMineCard: {
     display: 'flex',
@@ -2364,29 +2650,28 @@ const H: Record<string, React.CSSProperties> = {
     cursor: 'pointer',
   },
   smartQuickGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))',
-    gap: 10,
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: 8,
   },
   smartGenreCard: {
-    position: 'relative',
-    display: 'flex',
-    flexDirection: 'column',
+    display: 'inline-flex',
     alignItems: 'center',
-    gap: 6,
-    padding: '14px 8px 10px',
-    borderRadius: 14,
+    gap: 8,
+    maxWidth: '100%',
+    padding: '5px 12px 5px 5px',
+    borderRadius: 999,
     border: '1px solid color-mix(in srgb, var(--border) 76%, transparent)',
     background: 'color-mix(in srgb, var(--surface) 78%, var(--bg))',
     color: 'var(--text)',
     cursor: 'pointer',
-    textAlign: 'center',
     fontFamily: 'inherit',
   },
   smartGenreCardIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 22,
+    height: 22,
+    flexShrink: 0,
+    borderRadius: 6,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -2424,35 +2709,21 @@ const H: Record<string, React.CSSProperties> = {
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
-    maxWidth: '100%',
-  },
-  smartGenreCardCount: {
-    fontSize: 11,
-    color: 'var(--text-muted)',
+    minWidth: 0,
   },
   smartMoreCard: {
-    display: 'flex',
-    flexDirection: 'column',
+    display: 'inline-flex',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: 6,
-    padding: '14px 8px 10px',
-    borderRadius: 14,
+    padding: '7px 12px',
+    borderRadius: 999,
     border: '1px dashed color-mix(in srgb, var(--border) 90%, transparent)',
     background: 'transparent',
     color: 'var(--text-muted)',
+    fontSize: 13,
+    fontWeight: 700,
     cursor: 'pointer',
-    textAlign: 'center',
     fontFamily: 'inherit',
-  },
-  smartMoreCardIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    color: 'var(--text-muted)',
   },
   smartBrowseToggle: {
     width: '100%',
@@ -2572,19 +2843,6 @@ const H: Record<string, React.CSSProperties> = {
     color: '#ef4444',
     fontSize: 13,
   },
-  boogieRangeRow: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  boogieRangeLabel: {
-    color: 'var(--text-muted)',
-    fontSize: 14,
-    letterSpacing: 0.2,
-    fontWeight: 700,
-  },
   boogieRangeGroup: {
     display: 'flex',
     alignItems: 'center',
@@ -2592,26 +2850,44 @@ const H: Record<string, React.CSSProperties> = {
   },
   boogieMetricsRow: {
     display: 'grid',
-    gap: 10,
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    gridAutoRows: '1fr',
+    gap: 12,
+    flex: 1,
   },
   boogieMetricTile: {
     minWidth: 0,
+    minHeight: 132,
     display: 'flex',
-    alignItems: 'center',
-    gap: 12,
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    gap: 14,
     border: '1px solid color-mix(in srgb, var(--border) 76%, transparent)',
     backgroundColor: 'color-mix(in srgb, var(--surface) 78%, var(--bg))',
     borderRadius: 14,
-    padding: '10px 12px',
+    padding: '14px 14px 12px',
   },
-  boogieMetricBody: {
+  boogieMetricHead: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: 10,
     minWidth: 0,
-    flex: '1 1 auto',
   },
-  boogieMetricIcon: {
-    color: 'var(--accent)',
-    opacity: 0.85,
+  boogieMetricIconWrap: {
+    width: 32,
+    height: 32,
     flexShrink: 0,
+    borderRadius: 9,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    background: 'color-mix(in srgb, var(--accent) 16%, var(--bg))',
+    color: 'var(--accent)',
+  },
+  boogieStatsPanel: {
+    display: 'flex',
+    flexDirection: 'column',
+    flex: 1,
   },
   boogieMetricLabel: {
     fontSize: 13,
@@ -2620,15 +2896,14 @@ const H: Record<string, React.CSSProperties> = {
     color: 'var(--text-muted)',
   },
   boogieMetricValue: {
-    marginTop: 4,
     display: 'flex',
     alignItems: 'baseline',
     gap: 4,
-    fontSize: 22,
+    fontSize: 28,
     color: 'var(--text)',
     fontWeight: 700,
     fontVariantNumeric: 'tabular-nums',
-    minHeight: 24,
+    lineHeight: 1.1,
   },
   boogieMetricUnit: {
     color: 'var(--text-muted)',

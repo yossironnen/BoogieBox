@@ -12,6 +12,7 @@ import type { Artist, ClientEntityId, Playlist, PlaylistTrack, Stats } from '../
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
     latestAlbums: vi.fn(),
+    album: vi.fn(),
     albumTracks: vi.fn(),
     homeTopRated: vi.fn(),
     homeGenres: vi.fn(),
@@ -616,6 +617,57 @@ describe('HomeView playback activity tabs', () => {
 
     await waitFor(() => expect(apiMock.homeTopRated).toHaveBeenCalledWith(3));
     await waitFor(() => expect(screen.getByText('Rate some artists, albums, or tracks to build your rankings')).toBeInTheDocument());
+  });
+
+  it('leads with the last played album: opens it, plays it in order and shuffled', async () => {
+    const onPlayTrack = vi.fn();
+    const onOpenAlbum = vi.fn();
+    const albumTracks = [{ id: 't1', title: 'One' }, { id: 't2', title: 'Two' }, { id: 't3', title: 'Three' }];
+    apiMock.recentlyPlayed.mockResolvedValue([
+      { id: 'r0', title: 'Loose single', file_name: 'single.mp3', artist: 'Nobody', album: null, album_id: null, last_played_at: '2026-12-13 10:05:00' },
+      { id: 'r1', title: 'Insomnia', file_name: 'insomnia.mp3', artist: 'Faithless', album: 'Reverence', album_id: 'alb-9', last_played_at: '2026-12-13 10:00:00' },
+    ]);
+    apiMock.album.mockResolvedValue({ id: 'alb-9', title: 'Reverence' });
+    apiMock.albumTracks.mockResolvedValue(albumTracks);
+    render(
+      <HomeView
+        stats={STATS}
+        onOpenAlbum={onOpenAlbum}
+        onOpenArtist={() => {}}
+        onOpenGenre={() => {}}
+        onBrowseMusic={() => {}}
+        onOpenPlaylist={() => {}}
+        onPlayTrack={onPlayTrack}
+        onOpenPlaylists={() => {}}
+        onPlayPlaylist={() => {}}
+      />,
+    );
+
+    const hero = await screen.findByRole('region', { name: 'Continue listening' });
+    expect(within(hero).getByText('Faithless')).toBeInTheDocument();
+    fireEvent.click(within(hero).getByRole('button', { name: 'Reverence' }));
+    await waitFor(() => expect(onOpenAlbum).toHaveBeenCalledWith({ id: 'alb-9', title: 'Reverence' }));
+    expect(apiMock.album).toHaveBeenCalledWith('alb-9');
+
+    fireEvent.click(within(hero).getByRole('button', { name: 'Play album' }));
+    await waitFor(() => expect(onPlayTrack).toHaveBeenCalledWith(albumTracks[0], albumTracks));
+    expect(apiMock.albumTracks).toHaveBeenCalledWith('alb-9');
+
+    fireEvent.click(within(hero).getByRole('button', { name: 'Shuffle' }));
+    await waitFor(() => expect(onPlayTrack).toHaveBeenCalledTimes(2));
+    const [first, queue] = onPlayTrack.mock.calls[1];
+    expect(queue).toHaveLength(3);
+    expect([...queue].map((t: { id: string }) => t.id).sort()).toEqual(['t1', 't2', 't3']);
+    expect(first).toBe(queue[0]);
+  });
+
+  it('has no hero until something with an album was played, and View all opens Browse', async () => {
+    const onBrowseMusic = vi.fn();
+    renderHome(undefined, undefined, 0, onBrowseMusic);
+    await waitFor(() => expect(apiMock.recentlyPlayed).toHaveBeenCalled());
+    expect(screen.queryByRole('region', { name: 'Continue listening' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'View all' }));
+    expect(onBrowseMusic).toHaveBeenCalled();
   });
 
   it('refetches recent albums when the home refresh key changes', async () => {

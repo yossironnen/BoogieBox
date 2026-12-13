@@ -31,11 +31,13 @@ test('back up now lists the backup with its uploaded artwork, then delete remove
   })
 
   await openBackup(page)
-  const before = await rows(page).count()
+  // Count only manual backups: the server's scheduled backup can land while this runs.
+  const manual = () => rows(page).filter({ hasText: 'Manual' })
+  const before = await manual().count()
   await main(page).getByRole('button', { name: 'Back up now' }).click()
-  await expect(rows(page)).toHaveCount(before + 1, { timeout: 30_000 })
-  const row = rows(page).first()
-  await expect(row).toContainText('Manual')
+  await expect(manual()).toHaveCount(before + 1, { timeout: 30_000 })
+  const row = manual().first()
+  const name = await row.getAttribute('data-backup-name')
   await expect(row).toContainText(`${TRACK_COUNT} tracks`)
   await expect(row).not.toContainText(' 0 artwork')
   await expect(main(page).getByText('Last backup').locator('..')).toContainText('Today,')
@@ -43,7 +45,8 @@ test('back up now lists the backup with its uploaded artwork, then delete remove
   await row.getByRole('button', { name: /^Delete backup from / }).click()
   const confirm = page.getByRole('alertdialog', { name: 'Delete backup' })
   await confirm.getByRole('button', { name: 'Delete' }).click()
-  await expect(rows(page)).toHaveCount(before)
+  await expect(main(page).locator(`[data-backup-name="${name}"]`)).toHaveCount(0)
+  await expect(manual()).toHaveCount(before)
 })
 
 test('schedule and keep settings save', async ({ page }) => {

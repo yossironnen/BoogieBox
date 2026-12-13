@@ -1159,6 +1159,7 @@ export default function App() {
     useState<{ genre: string; token: number } | null>(null);
   const [browseOpenSpecialRequest, setBrowseOpenSpecialRequest] =
     useState<{ special: BrowseSpecial; token: number } | null>(null);
+  const [browseOpenAlbumsRequest, setBrowseOpenAlbumsRequest] = useState<{ token: number } | null>(null);
   const [openPlaylistRequest, setOpenPlaylistRequest] =
     useState<{ playlistId: EntityId; token: number } | null>(null);
   const [openMixesRequest, setOpenMixesRequest] =
@@ -2076,6 +2077,11 @@ export default function App() {
                 clearSidebarLibrarySelection();
                 setView('browse');
               }}
+              onBrowseAlbums={() => {
+                setBrowseOpenAlbumsRequest({ token: Date.now() });
+                clearSidebarLibrarySelection();
+                setView('browse');
+              }}
               onOpenPlaylist={(playlistId) => {
                 setOpenPlaylistRequest({ playlistId, token: Date.now() });
                 setView('playlists');
@@ -2112,6 +2118,7 @@ export default function App() {
                 openArtistRequest={browseOpenArtistRequest}
                 openGenreRequest={browseOpenGenreRequest}
                 openSpecialRequest={browseOpenSpecialRequest}
+                openAlbumsRequest={browseOpenAlbumsRequest}
                 resetRequest={browseResetRequest}
                 adaptiveAccentEnabled={effectiveAdaptiveAccent}
                 hybridPreview={hybridDesignActive}

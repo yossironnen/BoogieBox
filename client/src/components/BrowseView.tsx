@@ -2689,7 +2689,12 @@ interface Props {
   playingStationId?: string | null;
   /** Opens Favourites or Radio at the root (e.g. from Home). */
   openSpecialRequest?: { special: BrowseSpecial; token: number } | null;
+  /** Opens the Albums list at the root (Home's Recent Albums "View all"). */
+  openAlbumsRequest?: { token: number } | null;
 }
+
+/** The last "open the Albums list" request applied; kept across remounts so a request only applies once. */
+let handledAlbumsRequestToken: number | null = null;
 
 /** Browse View is part of this module's public API. */
 export default function BrowseView({
@@ -2710,6 +2715,7 @@ export default function BrowseView({
   onPlayRadioStation,
   playingStationId = null,
   openSpecialRequest = null,
+  openAlbumsRequest = null,
 }: Props) {
   const [tab, setTab]         = useState<BrowseTab>('artists');
   const [special, setSpecial] = useState<BrowseSpecial | null>(null);
@@ -3358,6 +3364,16 @@ export default function BrowseView({
     goRoot();
     clearBrowseRefinements();
   }, [resetRequest, goRoot, clearBrowseRefinements]);
+
+  // Home's Recent Albums "View all": the Albums list at the root, once per request (Browse remounts on every visit).
+  useEffect(() => {
+    if (!openAlbumsRequest || handledAlbumsRequestToken === openAlbumsRequest.token) return;
+    handledAlbumsRequestToken = openAlbumsRequest.token;
+    setSpecial(null);
+    goRoot();
+    clearBrowseRefinements();
+    setTab('albums');
+  }, [openAlbumsRequest, goRoot, clearBrowseRefinements]);
 
   // Build breadcrumb
   const breadcrumb = (() => {

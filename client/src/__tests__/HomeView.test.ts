@@ -8,6 +8,7 @@ import {
   formatMinutes,
   mostPlayedArtistAriaLabel,
   parseTrackTimestamp,
+  pickHeroAlbum,
   recentlyPlayedAriaLabel,
   selectMostPlayedArtists,
   selectRecentlyPlayedTracks,
@@ -19,6 +20,7 @@ import {
   topRatedTrackAriaLabel,
   topPlayedTrackAriaLabel,
 } from '../components/HomeView';
+import type { LatestAlbum, Track } from '../types';
 
 // HomeView dashboard widget logic tests
 // The widgets are internal components, so we test the data transformation logic
@@ -214,5 +216,26 @@ describe('HomeView Dashboard', () => {
       expect(formatMinutes(125)).toBe('2h 5m');
     });
   });
-});
 
+  describe('Continue listening hero', () => {
+    const played = (id: string, album_id: string | null, album: string | null, last_played_at: string | null) =>
+      ({ id, title: id, file_name: `${id}.mp3`, artist: 'Artist', album, album_id, last_played_at }) as unknown as Track;
+
+    it('uses the album of the newest played track that has one', () => {
+      const hero = pickHeroAlbum(
+        [played('a', null, null, '2026-12-13'), played('b', 'alb-2', 'Second', '2026-12-12'), played('c', 'alb-3', 'Third', '2026-12-11')],
+        [],
+      );
+      expect(hero).toEqual({ albumId: 'alb-2', title: 'Second', artist: 'Artist', album: null });
+    });
+
+    it('reuses the Recent Albums entry when the album is there', () => {
+      const latest = [{ id: 'alb-2', title: 'Second' }] as unknown as LatestAlbum[];
+      expect(pickHeroAlbum([played('b', 'alb-2', 'Second', '2026-12-12')], latest)?.album).toBe(latest[0]);
+    });
+
+    it('shows nothing when no played track has an album', () => {
+      expect(pickHeroAlbum([played('a', null, null, '2026-12-13'), played('u', 'alb-1', 'Unplayed', null)], [])).toBeNull();
+    });
+  });
+});

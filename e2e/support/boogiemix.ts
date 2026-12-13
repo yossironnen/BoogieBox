@@ -58,3 +58,30 @@ export async function mockSoundsLike(page: Page, seed: FixtureTrack, similar: Fi
     json: { seed, tracks: [seed, ...similar] },
   }))
 }
+
+/**
+ * Answers `GET /api/tracks/{seed}/journey?to=…` with real fixture tracks: the seed, `middle`, then the destination
+ * (whichever track was picked). `noProfileEnd` destinations get the server's 409 `no_profile_end`. Returns the
+ * `count` of every request, so a spec can see the length chips at work. Other starts still reach the server.
+ */
+export async function mockSoundJourney(
+  page: Page, seed: FixtureTrack, middle: FixtureTrack[], noProfileEnd: FixtureTrack[] = [],
+): Promise<string[]> {
+  const counts: string[] = []
+  await page.route(`**/api/tracks/${seed.id}/journey*`, async (route) => {
+    const url = new URL(route.request().url())
+    counts.push(url.searchParams.get('count') ?? '')
+    const to = url.searchParams.get('to') ?? ''
+    if (noProfileEnd.some((t) => String(t.id) === to)) {
+      return route.fulfill({ status: 409, json: { error: 'no_profile_end' } })
+    }
+    const end = await (await page.request.get(`/api/tracks/${to}`)).json() as FixtureTrack
+    const stops = [seed, ...middle, end]
+    return route.fulfill({
+      json: {
+        tracks: stops.map((t, i) => ({ ...t, to_start: i / (stops.length - 1), to_end: 1 - i / (stops.length - 1) })),
+      },
+    })
+  })
+  return counts
+}
