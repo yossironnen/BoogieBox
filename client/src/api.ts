@@ -65,6 +65,7 @@ import type {
   AdminQueueSnapshot,
   ProviderUsageSnapshot,
   HistoryEntry,
+  UserListening,
   ArtistTopSongs,
   About,
   Playlist,
@@ -1039,6 +1040,9 @@ export const api = {
     update: (updates: Record<string, string>) => put<{ ok: boolean }>('/user/settings', updates),
   },
   userHistory: (limit = 50) => get<HistoryEntry[]>('/user/history', { limit }),
+  /** Every day this user listened (local days via the browser's UTC offset) and the top artist from `fromDay`. */
+  userListening: (fromDay: string, tzOffsetMinutes = -new Date().getTimezoneOffset()) =>
+    get<UserListening>('/user/listening', { from_day: fromDay, tz_offset_minutes: tzOffsetMinutes }),
   /** An artist's most played songs: ListenBrainz listen counts, else Deezer's order (no key needed). */
   artistTopSongs: (artistId: EntityId) =>
     get<ArtistTopSongs>(`/artists/${encodeURIComponent(String(artistId))}/top-songs`),

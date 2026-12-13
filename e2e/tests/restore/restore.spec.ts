@@ -42,13 +42,17 @@ test('live restore brings back a deleted playlist and signs everyone out', async
     const created = await page.request.post('/api/playlists', { data: { name: playlist } })
     expect(created.ok()).toBe(true)
     await openBackup(page)
-    const rows = main(page).locator('[data-backup-name]')
-    const before = await rows.count()
+    // Count only manual backups: the server's scheduled backup can land while this runs.
+    const manual = main(page).locator('[data-backup-name]').filter({ hasText: 'Manual' })
+    const before = await manual.count()
     await main(page).getByRole('button', { name: 'Back up now' }).click()
-    await expect(rows).toHaveCount(before + 1, { timeout: 30_000 })
+    await expect(manual).toHaveCount(before + 1, { timeout: 30_000 })
     const overview = await (await page.request.get('/api/admin/backups')).json()
-    backupPath = overview.backups[0].path
-    expect(overview.backups[0].counts.playlists).toBeGreaterThan(0)
+    const made = (overview.backups as Array<{ path: string; reason: string; counts: { playlists: number } }>)
+      .find((backup) => backup.reason === 'manual')
+    expect(made, 'the manual backup is listed').toBeTruthy()
+    backupPath = made!.path
+    expect(made!.counts.playlists).toBeGreaterThan(0)
   })
 
   await test.step('delete it after the backup', async () => {

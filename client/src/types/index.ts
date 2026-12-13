@@ -1145,6 +1145,20 @@ export interface ProviderUsageSnapshot {
   rows: ProviderUsageRow[];
 }
 
+/** One local day of listening (`GET /api/user/listening`). */
+export interface ListeningDay {
+  /** Local calendar day, `YYYY-MM-DD`. */
+  day: string;
+  plays: number;
+  seconds: number;
+}
+
+/** Every day the user listened, plus the top artist from the requested day on. */
+export interface UserListening {
+  days: ListeningDay[];
+  top_artist: { id: ClientEntityId; name: string; plays: number } | null;
+}
+
 /** History Entry is part of this module's public API. */
 export interface HistoryEntry {
   id: ClientEntityId;

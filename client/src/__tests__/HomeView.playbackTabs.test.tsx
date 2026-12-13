@@ -25,6 +25,8 @@ const { apiMock } = vi.hoisted(() => ({
     topPlayedTracks: vi.fn(),
     mostPlayedArtists: vi.fn(),
     artists: vi.fn(),
+    artist: vi.fn(),
+    userListening: vi.fn(),
     playlists: {
       list: vi.fn(),
       create: vi.fn(),
@@ -119,6 +121,7 @@ describe('HomeView playback activity tabs', () => {
     apiMock.genres.mockResolvedValue([]);
     apiMock.homeGenreCovers.mockResolvedValue([]);
     apiMock.recentlyPlayed.mockResolvedValue([]);
+    apiMock.userListening.mockResolvedValue({ days: [], top_artist: null });
     apiMock.topPlayedTracks.mockResolvedValue([]);
     apiMock.mostPlayedArtists.mockResolvedValue([]);
     apiMock.artists.mockResolvedValue([]);
@@ -243,47 +246,84 @@ describe('HomeView playback activity tabs', () => {
     expect(screen.queryByText('3 tracks')).not.toBeInTheDocument();
   });
 
-  it('opens the top artist metric from the matching artist page', async () => {
+  const localDay = (offset: number) => {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - offset);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+
+  it('draws the streak day chain, record ring and daily listening bars from the listening history', async () => {
+    apiMock.userListening.mockResolvedValue({
+      days: [
+        { day: localDay(40), plays: 1, seconds: 60 },
+        { day: localDay(39), plays: 1, seconds: 60 },
+        { day: localDay(4), plays: 1, seconds: 300 },
+        { day: localDay(3), plays: 1, seconds: 300 },
+        { day: localDay(0), plays: 2, seconds: 600 },
+      ],
+      top_artist: null,
+    });
+
+    renderHome();
+
+    const chain = await screen.findByTestId('boogie-streak-chain');
+    await waitFor(() => expect(chain).toHaveAccessibleName('Played on 3 of the last 14 days'));
+    const dots = chain.querySelectorAll('span');
+    expect(dots).toHaveLength(14);
+    expect(dots[13]).toHaveAttribute('data-played', 'true');
+    expect(dots[12]).toHaveAttribute('data-played', 'false');
+    expect(apiMock.userListening).toHaveBeenCalledWith(localDay(29));
+
+    expect(screen.getByTestId('boogie-record-ring')).toHaveAccessibleName('Current streak 1 of record 2 days');
+    expect(screen.getByTestId('boogie-record-note')).toHaveTextContent('1 more day ties your record');
+
+    const bars = screen.getByTestId('boogie-daily-bars');
+    expect(bars.querySelectorAll('span')).toHaveLength(30);
+    expect((bars.lastElementChild as HTMLElement).style.height).toBe('100%');
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Set Boogie date range to last 7 days' }));
+    await waitFor(() => expect(screen.getByTestId('boogie-daily-bars').querySelectorAll('span')).toHaveLength(7));
+    expect(apiMock.userListening).toHaveBeenCalledWith(localDay(6));
+    // The chain always covers 14 days, whatever the range.
+    expect(screen.getByTestId('boogie-streak-chain').querySelectorAll('span')).toHaveLength(14);
+  });
+
+  it('shows the top artist photo and opens that artist', async () => {
     const onOpenArtist = vi.fn();
-    apiMock.recentlyPlayed.mockResolvedValue([
-      {
-        id: 'track-1',
-        file_name: 'alpha.mp3',
-        file_size: null,
-        format: 'mp3',
-        duration: 180,
-        bitrate: null,
-        sample_rate: null,
-        channels: null,
-        title: 'Alpha',
-        artist: 'Boards of Canada',
-        album: 'Geogaddi',
-        library_name: null,
-        track_number: null,
-        disc_number: null,
-        year: null,
-        genre: null,
-        composer: null,
-        comment: null,
-        bpm: null,
-        scanned_at: '2026-06-01 09:00:00',
-        last_played_at: new Date().toISOString(),
-      },
-    ]);
-    apiMock.artists.mockResolvedValue([
-      { id: 'artist-1', name: 'Boards of Canada', track_count: 12, album_count: 3 },
-    ]);
+    apiMock.userListening.mockResolvedValue({
+      days: [{ day: localDay(0), plays: 11, seconds: 3000 }],
+      top_artist: { id: 'ar-1', name: 'Faithless', plays: 11 },
+    });
+    apiMock.artist.mockResolvedValue({ id: 'ar-1', name: 'Faithless', track_count: 40, album_count: 4 });
 
     renderHome(undefined, undefined, 0, undefined, onOpenArtist);
 
-    const topArtistButton = await screen.findByRole('button', { name: 'Open artist Boards of Canada' });
-    fireEvent.click(topArtistButton);
+    const tile = await screen.findByTestId('boogie-top-artist-tile');
+    const photo = await waitFor(() => {
+      const img = tile.querySelector('img');
+      expect(img).not.toBeNull();
+      return img as HTMLImageElement;
+    });
+    expect(photo.getAttribute('src')).toContain('/api/artists/ar-1/photo');
+    expect(tile).toHaveAttribute('data-photo', 'false');
+    fireEvent.load(photo);
+    await waitFor(() => expect(tile).toHaveAttribute('data-photo', 'true'));
+    await waitFor(() => expect(screen.getByTestId('boogie-top-artist-plays')).toHaveTextContent('11 plays'), { timeout: 3000 });
 
-    await waitFor(() => expect(apiMock.artists).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(onOpenArtist).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'artist-1',
-      name: 'Boards of Canada',
-    })));
+    fireEvent.click(within(tile).getByRole('button', { name: 'Open artist Faithless' }));
+    await waitFor(() => expect(onOpenArtist).toHaveBeenCalledWith(expect.objectContaining({ id: 'ar-1', name: 'Faithless' })));
+    expect(apiMock.artist).toHaveBeenCalledWith('ar-1');
+  });
+
+  it('shows no artist and no photo before anything was played', async () => {
+    renderHome();
+    const tile = await screen.findByTestId('boogie-top-artist-tile');
+    await waitFor(() => expect(apiMock.userListening).toHaveBeenCalled());
+    expect(within(tile).getByText('No artist yet')).toBeInTheDocument();
+    expect(tile.querySelector('img')).toBeNull();
+    expect(within(tile).queryByRole('button')).toBeNull();
   });
 
   it('uses distinct active/inactive styling for playback view tabs', async () => {

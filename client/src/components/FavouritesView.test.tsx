@@ -119,7 +119,7 @@ describe('FavouritesWidget', () => {
     render(<FavouritesWidget onOpenAlbum={onOpenAlbum} onPlayTrack={onPlayTrack} onOpenFavourites={onOpenFavourites} />);
     expect(await screen.findByText('Opening')).toBeInTheDocument();
     expect(screen.getByText('2 songs')).toBeInTheDocument();
-    expect(screen.getByText('1 albums')).toBeInTheDocument();
+    expect(screen.getByText('1 album')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Open Favourites' }));
     expect(onOpenFavourites).toHaveBeenCalled();
     fireEvent.click(screen.getByTitle('First'));

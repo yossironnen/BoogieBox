@@ -123,6 +123,93 @@ pub fn list_user_history(
     rows
 }
 
+/// One local day of a user's listening: plays and seconds played that day.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ListeningDayRow {
+    /// Local calendar day, `YYYY-MM-DD`.
+    pub day: String,
+    /// Plays that day.
+    pub plays: i64,
+    /// Sum of the played tracks' durations, in whole seconds.
+    pub seconds: i64,
+}
+
+/// The artist a user played most from a day on.
+#[derive(Debug, Serialize)]
+pub struct ListeningTopArtistRow {
+    /// Library artist id.
+    pub id: EntityId,
+    /// Artist name.
+    pub name: String,
+    /// Plays of that artist's tracks.
+    pub plays: i64,
+}
+
+/// SQLite date modifier that turns stored UTC `played_at` into the listener's local day.
+/// The offset is clamped to the real range of UTC offsets (-14h..+14h).
+fn local_day_modifier(tz_offset_minutes: i64) -> String {
+    format!("{:+} minutes", tz_offset_minutes.clamp(-840, 840))
+}
+
+/// Every day the user played something, oldest first, in their local time.
+pub fn list_listening_days(
+    conn: &Connection,
+    user_id: &str,
+    tz_offset_minutes: i64,
+) -> rusqlite::Result<Vec<ListeningDayRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT date(ph.played_at, ?2) AS day, COUNT(*),
+                COALESCE(SUM(CASE WHEN t.duration > 0 THEN CAST(t.duration AS INTEGER) ELSE 0 END), 0)
+         FROM play_history ph
+         JOIN tracks t ON t.id = ph.track_id
+         WHERE ph.user_id = ?1
+         GROUP BY day
+         HAVING day IS NOT NULL
+         ORDER BY day",
+    )?;
+    let rows = stmt
+        .query_map(
+            params![user_id, local_day_modifier(tz_offset_minutes)],
+            |row| {
+                Ok(ListeningDayRow {
+                    day: row.get(0)?,
+                    plays: row.get(1)?,
+                    seconds: row.get(2)?,
+                })
+            },
+        )?
+        .collect();
+    rows
+}
+
+/// The user's most played artist on or after `from_day` (local `YYYY-MM-DD`); ties go to the name.
+pub fn listening_top_artist(
+    conn: &Connection,
+    user_id: &str,
+    tz_offset_minutes: i64,
+    from_day: &str,
+) -> rusqlite::Result<Option<ListeningTopArtistRow>> {
+    conn.query_row(
+        "SELECT ar.id, ar.name, COUNT(*) AS plays
+         FROM play_history ph
+         JOIN tracks t ON t.id = ph.track_id
+         JOIN artists ar ON ar.id = t.artist_id
+         WHERE ph.user_id = ?1 AND date(ph.played_at, ?2) >= ?3
+         GROUP BY ar.id
+         ORDER BY plays DESC, ar.name COLLATE NOCASE
+         LIMIT 1",
+        params![user_id, local_day_modifier(tz_offset_minutes), from_day],
+        |row| {
+            Ok(ListeningTopArtistRow {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                plays: row.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
 // ── Lyrics ────────────────────────────────────────────────────────────────────
 
 /// Public Track Lyrics Row data shape used by BoogieBox.
@@ -1320,6 +1407,66 @@ mod tests {
         assert_eq!(rows[0].track_id.to_string(), f.track_id);
         assert_eq!(rows[0].title.as_deref(), Some("Test Track"));
         assert_eq!(rows[0].artist.as_deref(), Some("Test Artist"));
+    }
+
+    #[test]
+    fn listening_days_group_plays_by_local_day_and_pick_the_top_artist() {
+        let f = fixture("listening");
+        f.conn
+            .execute(
+                "UPDATE tracks SET duration = 200.7 WHERE id = ?",
+                params![f.track_id],
+            )
+            .unwrap();
+        for (id, at) in [
+            ("p1", "2026-12-01 10:00:00"),
+            ("p2", "2026-12-01 23:30:00"), // 01:30 on Dec 2 at UTC+2
+            ("p3", "2026-12-03 08:00:00"),
+        ] {
+            f.conn
+                .execute(
+                    "INSERT INTO play_history(id, user_id, track_id, played_at) VALUES (?, ?, ?, ?)",
+                    params![id, f.user_id, f.track_id, at],
+                )
+                .unwrap();
+        }
+
+        let utc = list_listening_days(&f.conn, &f.user_id, 0).unwrap();
+        assert_eq!(
+            utc,
+            vec![
+                ListeningDayRow {
+                    day: "2026-12-01".into(),
+                    plays: 2,
+                    seconds: 400
+                },
+                ListeningDayRow {
+                    day: "2026-12-03".into(),
+                    plays: 1,
+                    seconds: 200
+                },
+            ]
+        );
+        let local = list_listening_days(&f.conn, &f.user_id, 120).unwrap();
+        let days: Vec<_> = local.iter().map(|d| d.day.as_str()).collect();
+        assert_eq!(days, ["2026-12-01", "2026-12-02", "2026-12-03"]);
+        // Out-of-range offsets clamp instead of failing.
+        assert_eq!(
+            list_listening_days(&f.conn, &f.user_id, 100_000).unwrap(),
+            list_listening_days(&f.conn, &f.user_id, 840).unwrap()
+        );
+
+        let top = listening_top_artist(&f.conn, &f.user_id, 0, "2026-12-02")
+            .unwrap()
+            .unwrap();
+        assert_eq!(top.name, "Test Artist");
+        assert_eq!(top.plays, 1);
+        assert!(listening_top_artist(&f.conn, &f.user_id, 0, "2026-12-04")
+            .unwrap()
+            .is_none());
+        assert!(list_listening_days(&f.conn, "someone-else", 0)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

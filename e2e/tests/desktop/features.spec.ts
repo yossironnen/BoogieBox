@@ -18,6 +18,17 @@ test('favouriting a song shows it in Favourites', async ({ page }) => {
   await goTo(page, 'Browse Music')
   await page.getByRole('group', { name: 'Browse by' }).getByRole('button', { name: /^Favourites/ }).click()
   await expect(main(page).getByText('Antenna Bloom', { exact: true })).toBeVisible()
+
+  // Home's Favourites card: the song with its album art, and singular/plural counts.
+  await goTo(page, 'Home')
+  const card = main(page).locator('div')
+    .filter({ has: page.getByRole('button', { name: 'Open Favourites' }) })
+    .filter({ has: page.getByText('Antenna Bloom', { exact: true }) })
+    .last()
+  await expect(card.getByRole('button', { name: 'Play Antenna Bloom' })).toBeVisible()
+  await expect(card.locator('img[src*="/api/albums/"]').first()).toBeVisible()
+  await expect(card.getByText(/^\d[\d,]* songs?$/)).toBeVisible()
+  await expect(card.getByText(/^1 songs$|^1 albums$|^1 artists$/)).toHaveCount(0)
 })
 
 test('internet radio station: add, edit, delete', async ({ page }) => {
@@ -124,6 +135,39 @@ test('Home Let\'s Boogie! range pills and listening tabs', async ({ page }) => {
   await tabs.getByRole('tab', { name: 'Most Played Artists' }).click()
   await expect(tabs.getByRole('tab', { name: 'Most Played Artists' })).toHaveAttribute('aria-selected', 'true')
   await expect(main(page).getByRole('button', { name: /^Open artist / }).first()).toBeVisible()
+})
+
+test('Home Let\'s Boogie! counts plays from the listening history: chain, ring, bars, top artist', async ({ page }) => {
+  // Every play in this run happens today, so today is the whole history: a 1-day streak that is also the record.
+  const track = await fixtureTrack(page, 'Antenna Bloom')
+  for (let i = 0; i < 12; i += 1) {
+    expect((await page.request.post(`/api/tracks/${track.id}/played`)).ok()).toBe(true)
+  }
+  await openApp(page)
+  await goTo(page, 'Home')
+  const range = main(page).getByRole('radiogroup', { name: 'Boogie date range' })
+  await range.getByRole('radio', { name: /last 7 days/ }).click()
+
+  const chain = main(page).getByTestId('boogie-streak-chain')
+  await expect(chain.locator('span')).toHaveCount(14)
+  await expect(chain.locator('span').last()).toHaveAttribute('data-played', 'true')
+  await expect(chain.locator('span').nth(12)).toHaveAttribute('data-played', 'false')
+  await expect(chain).toHaveAccessibleName('Played on 1 of the last 14 days')
+  await expect(main(page).getByTestId('boogie-current-streak')).toHaveText('1')
+  await expect(main(page).getByTestId('boogie-record-ring')).toHaveAccessibleName('Current streak 1 of record 1 days')
+  await expect(main(page).getByTestId('boogie-record-note')).toHaveText("You're on your record run")
+
+  const bars = main(page).getByTestId('boogie-daily-bars')
+  await expect(bars.locator('span')).toHaveCount(7)
+  await expect(bars.locator('span').last()).toHaveAttribute('style', /height: 100%/)
+  await range.getByRole('radio', { name: /last 30 days/ }).click()
+  await expect(bars.locator('span')).toHaveCount(30)
+  await expect(chain.locator('span')).toHaveCount(14)
+
+  const tile = main(page).getByTestId('boogie-top-artist-tile')
+  await expect(tile.locator('img')).toHaveAttribute('src', /\/api\/artists\/.+\/photo/)
+  await tile.getByRole('button', { name: 'Open artist Aurora Static' }).click()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'Aurora Static' })).toBeVisible()
 })
 
 test('Home widgets reflect the library', async ({ page }) => {

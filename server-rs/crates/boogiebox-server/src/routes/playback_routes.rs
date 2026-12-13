@@ -25,6 +25,7 @@ use crate::{
 pub fn playback_router(state: SharedState) -> Router {
     Router::new()
         .route("/api/user/history", get(user_history_handler))
+        .route("/api/user/listening", get(user_listening_handler))
         .route("/api/tracks/{id}/stream", get(stream_track_handler))
         .route("/api/tracks/{id}/played", post(track_played_handler))
         .route("/api/tracks/{id}/scrobble", post(track_scrobble_handler))
@@ -89,6 +90,34 @@ impl PlayedParams {
 #[derive(Debug, Deserialize)]
 struct UserHistoryParams {
     limit: Option<i64>,
+}
+
+/// `GET /api/user/listening?tz_offset_minutes=120&from_day=2026-11-14`
+#[derive(Debug, Default, Deserialize)]
+struct UserListeningParams {
+    /// Minutes the listener's clock is ahead of UTC.
+    tz_offset_minutes: Option<i64>,
+    /// First local day (`YYYY-MM-DD`) counted for the top artist.
+    from_day: Option<String>,
+}
+
+/// A `YYYY-MM-DD` day, or nothing.
+fn valid_day(value: Option<&str>) -> Option<&str> {
+    let value = value?.trim();
+    let bytes = value.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes.iter().enumerate().all(|(idx, byte)| match idx {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    shaped.then_some(value)
+}
+
+/// Home "Let's Boogie!": every day the user listened (plays, seconds) and the top artist from `from_day`.
+#[derive(Debug, Serialize)]
+struct UserListeningResponse {
+    days: Vec<boogiebox_db::playback::ListeningDayRow>,
+    top_artist: Option<boogiebox_db::playback::ListeningTopArtistRow>,
 }
 
 // -- Handlers ------------------------------------------------------------------
@@ -256,6 +285,38 @@ async fn user_history_handler(
 
     match result {
         Ok(Ok(rows)) => (StatusCode::OK, Json(rows)).into_response(),
+        _ => internal_error(),
+    }
+}
+
+async fn user_listening_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Query(params): Query<UserListeningParams>,
+) -> impl IntoResponse {
+    let db = match get_db(&state) {
+        Some(d) => d,
+        None => return setup_required_response(),
+    };
+    let user_id = user.id;
+    let offset = params.tz_offset_minutes.unwrap_or(0);
+    let from_day = valid_day(params.from_day.as_deref()).map(str::to_owned);
+
+    let result = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        let days = boogiebox_db::playback::list_listening_days(&conn, &user_id, offset)?;
+        let top_artist = match from_day {
+            Some(day) => {
+                boogiebox_db::playback::listening_top_artist(&conn, &user_id, offset, &day)?
+            }
+            None => None,
+        };
+        Ok::<_, rusqlite::Error>(UserListeningResponse { days, top_artist })
+    })
+    .await;
+
+    match result {
+        Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
         _ => internal_error(),
     }
 }
@@ -940,6 +1001,15 @@ fn internal_error() -> axum::response::Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn valid_day_accepts_only_yyyy_mm_dd() {
+        assert_eq!(super::valid_day(Some(" 2026-12-13 ")), Some("2026-12-13"));
+        assert_eq!(super::valid_day(Some("2026-1-13")), None);
+        assert_eq!(super::valid_day(Some("2026/12/13")), None);
+        assert_eq!(super::valid_day(Some("2026-12-13'")), None);
+        assert_eq!(super::valid_day(None), None);
+    }
+
     use crate::test_support::{
         json_body, new_test_app_with_pool, seed_admin_session, seed_user_session, send, send_full,
     };
@@ -1197,6 +1267,33 @@ mod tests {
         .await;
         assert_eq!(history_status, StatusCode::OK);
         assert_eq!(json_body(&history_body).as_array().unwrap().len(), 1);
+
+        let (listening_status, listening_body) = send(
+            app.clone(),
+            Request::builder()
+                .uri("/api/user/listening?tz_offset_minutes=0&from_day=2000-01-01")
+                .header("cookie", cookie.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(listening_status, StatusCode::OK);
+        let listening = json_body(&listening_body);
+        assert_eq!(listening["days"].as_array().unwrap().len(), 1);
+        assert_eq!(listening["days"][0]["plays"], 1);
+        assert!(listening["top_artist"].is_object() || listening["top_artist"].is_null());
+
+        let (bad_day_status, bad_day_body) = send(
+            app.clone(),
+            Request::builder()
+                .uri("/api/user/listening?from_day=2000-01-01'--")
+                .header("cookie", cookie.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(bad_day_status, StatusCode::OK);
+        assert!(json_body(&bad_day_body)["top_artist"].is_null());
 
         let (missing_status, _) = send(
             app,

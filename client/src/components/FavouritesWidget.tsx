@@ -11,6 +11,11 @@ import { visibleFavourites } from './FavouritesView';
 import type { Album, QueueSource, Track } from '../types';
 
 const LIMIT = 12;
+
+/** "1 song", "3 songs". */
+export function countLabel(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
+}
 const EMPTY: Favourites = { artists: [], albums: [], tracks: [] };
 
 const AlbumGlyph = ({ size = 14 }: { size?: number }) => (
@@ -62,9 +67,9 @@ export default function FavouritesWidget({
   return (
     <div style={W.root}>
       <div style={W.stats}>
-        <span style={W.stat}><span style={W.statIcon}><SongIcon size={15} /></span>{favourites.count('track').toLocaleString()} songs</span>
-        <span style={W.stat}><span style={W.statIcon}><AlbumGlyph size={15} /></span>{favourites.count('album').toLocaleString()} albums</span>
-        <span style={W.stat}><span style={W.statIcon}><ArtistGlyph size={15} /></span>{favourites.count('artist').toLocaleString()} artists</span>
+        <span style={W.stat}><span style={W.statIcon}><SongIcon size={15} /></span>{countLabel(favourites.count('track'), 'song')}</span>
+        <span style={W.stat}><span style={W.statIcon}><AlbumGlyph size={15} /></span>{countLabel(favourites.count('album'), 'album')}</span>
+        <span style={W.stat}><span style={W.statIcon}><ArtistGlyph size={15} /></span>{countLabel(favourites.count('artist'), 'artist')}</span>
         <button type="button" style={W.open} onClick={onOpenFavourites}>
           <HeartIcon size={13} /> Open Favourites
         </button>
@@ -97,6 +102,13 @@ export default function FavouritesWidget({
               >
                 <PlayGlyph />
               </button>
+              <ArtImage
+                src={track.album_id != null ? api.albumArtUrl(track.album_id, 300) : null}
+                alt=""
+                imgStyle={W.art}
+                wrapperStyle={W.trackArt}
+                fallback={<div style={W.artFallback}><AlbumGlyph size={18} /></div>}
+              />
               <div style={W.trackText}>
                 <div style={W.trackTitle}>{track.title || track.file_name}</div>
                 <div style={W.trackMeta}>{track.artist || ''}</div>
@@ -128,8 +140,9 @@ const W: Record<string, React.CSSProperties> = {
   artFallback: { width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' },
   albumTitle: { fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   tracks: { display: 'flex', flexDirection: 'column', gap: 4 },
-  track: { display: 'flex', alignItems: 'center', gap: 8 },
+  track: { display: 'flex', alignItems: 'center', gap: 10 },
   trackPlay: { width: 26, height: 26, borderRadius: '50%', border: '1px solid var(--border)', background: 'transparent', color: 'var(--text)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  trackArt: { width: 40, height: 40, flexShrink: 0, borderRadius: 6, overflow: 'hidden', background: 'var(--surface)', display: 'block' },
   trackText: { flex: 1, minWidth: 0 },
   trackTitle: { fontWeight: 600, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   trackMeta: { fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },

@@ -4,12 +4,15 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  boogieRangeStartDay,
   buildBoogieSnapshot,
+  localDayKey,
   formatMinutes,
   mostPlayedArtistAriaLabel,
   parseTrackTimestamp,
   pickHeroAlbum,
   recentlyPlayedAriaLabel,
+  recordStreakNote,
   selectMostPlayedArtists,
   selectRecentlyPlayedTracks,
   selectTopGenres,
@@ -20,7 +23,7 @@ import {
   topRatedTrackAriaLabel,
   topPlayedTrackAriaLabel,
 } from '../components/HomeView';
-import type { LatestAlbum, Track } from '../types';
+import type { LatestAlbum, Track, UserListening } from '../types';
 
 // HomeView dashboard widget logic tests
 // The widgets are internal components, so we test the data transformation logic
@@ -151,43 +154,78 @@ describe('HomeView Dashboard', () => {
   });
 
   describe('Boogie day bucketing', () => {
-    it('maps plays to calendar days consistently for heatmap playback filters', () => {
-      const tracks = [
-        { id: '1', artist: 'A', duration: 120, last_played_at: '2026-03-08 01:30:00' },
-        { id: '2', artist: 'B', duration: 120, last_played_at: '2026-03-09 23:10:00' },
-      ] as any[];
+    const listening = (days: Array<[string, number, number]>, top: UserListening['top_artist'] = null): UserListening => ({
+      days: days.map(([day, plays, seconds]) => ({ day, plays, seconds })),
+      top_artist: top,
+    });
+    const NOW = new Date('2026-03-12T12:00:00');
 
-      const snapshot = buildBoogieSnapshot(tracks as any, 7, new Date('2026-03-12T12:00:00'));
-      const totalPlays = snapshot.dailyCounts.reduce((sum, value) => sum + value, 0);
+    it('lays the range out by local day and sums plays and seconds inside it', () => {
+      expect(localDayKey(NOW)).toBe('2026-03-12');
+      expect(boogieRangeStartDay(7, NOW)).toBe('2026-03-06');
+      expect(boogieRangeStartDay(30, NOW)).toBe('2026-02-11');
 
-      expect(totalPlays).toBe(2);
-      expect(snapshot.dailyCounts.filter((count) => count > 0)).toHaveLength(2);
+      const snapshot = buildBoogieSnapshot(listening([
+        ['2026-01-01', 9, 9000], // outside the range
+        ['2026-03-08', 2, 240],
+        ['2026-03-10', 1, 61.9],
+        ['2026-03-11', 0, 500], // zero plays is no play
+      ]), 7, NOW);
+      expect(snapshot.dailyCounts).toEqual([0, 0, 2, 0, 1, 0, 0]);
+      expect(snapshot.dailySeconds).toEqual([0, 0, 240, 0, 61, 0, 0]);
+      expect(snapshot.totalSeconds).toBe(301);
+      expect(snapshot.dailyLabels).toHaveLength(7);
+      expect(snapshot.chainCounts).toHaveLength(14);
+      expect(snapshot.chainCounts.slice(-7)).toEqual([0, 0, 2, 0, 1, 0, 0]);
     });
 
-    it('handles invalid and out-of-range plays, unknown artists, durations, ties, and streaks', () => {
+    it('counts streaks from the whole history, whatever the range', () => {
+      // 9 days in a row up to today, and a 12-day run back in January.
+      const run = (start: number, length: number, month: string) => Array.from({ length }, (_, idx) => (
+        [`2026-${month}-${String(start + idx).padStart(2, '0')}`, 1, 60] as [string, number, number]
+      ));
+      const history = listening([...run(1, 12, '01'), ...run(4, 9, '03')]);
+
+      const week = buildBoogieSnapshot(history, 7, NOW);
+      expect(week.currentStreak).toBe(9);
+      expect(week.longestStreak).toBe(9); // the record run is outside 7 days; today's run counts in full
+      const quarter = buildBoogieSnapshot(history, 90, NOW);
+      expect(quarter.currentStreak).toBe(9);
+      expect(quarter.longestStreak).toBe(12);
+    });
+
+    it('keeps a streak alive through today until the day is over, and breaks it after a missed day', () => {
+      expect(buildBoogieSnapshot(listening([['2026-03-10', 1, 1], ['2026-03-11', 1, 1]]), 7, NOW).currentStreak).toBe(2);
+      expect(buildBoogieSnapshot(listening([['2026-03-09', 1, 1], ['2026-03-10', 1, 1]]), 7, NOW).currentStreak).toBe(0);
+      expect(buildBoogieSnapshot(listening([['2026-03-13', 1, 1]]), 7, NOW).currentStreak).toBe(0); // future days are ignored
+    });
+
+    it('takes the top artist from the server and falls back when there is none', () => {
+      const snapshot = buildBoogieSnapshot(listening([['2026-03-12', 3, 600]], { id: 'ar-1', name: 'Alpha', plays: 3 }), 7, NOW);
+      expect(snapshot.topArtist).toBe('Alpha');
+      expect(snapshot.topArtistId).toBe('ar-1');
+      expect(snapshot.topArtistPlays).toBe(3);
+
+      const empty = buildBoogieSnapshot(null, 7, NOW);
+      expect(empty.topArtist).toBe('No artist yet');
+      expect(empty.topArtistId).toBeNull();
+      expect(empty.topArtistPlays).toBe(0);
+      expect(empty.currentStreak).toBe(0);
+      expect(empty.longestStreak).toBe(0);
+    });
+
+    it('parses track timestamps', () => {
       expect(parseTrackTimestamp(null)).toBeNull();
       expect(parseTrackTimestamp('not-a-date')).toBeNull();
       expect(parseTrackTimestamp('2026-03-12 10:00:00')).not.toBeNull();
       expect(parseTrackTimestamp('2026-03-12T10:00:00')).not.toBeNull();
+    });
 
-      const tracks = [
-        { id: '1', artist: ' Beta ', duration: 61.9, last_played_at: '2026-03-10 10:00:00' },
-        { id: '2', artist: 'Alpha', duration: 0, last_played_at: '2026-03-11 10:00:00' },
-        { id: '3', artist: '', duration: -1, last_played_at: '2026-03-12 10:00:00' },
-        { id: '4', artist: 'Outside', duration: 100, last_played_at: '2025-01-01 10:00:00' },
-        { id: '5', artist: 'Invalid', duration: 100, last_played_at: 'bad' },
-      ] as any[];
-      const snapshot = buildBoogieSnapshot(tracks as any, 7, new Date('2026-03-12T12:00:00'));
-      expect(snapshot.totalSeconds).toBe(61);
-      expect(snapshot.currentStreak).toBe(3);
-      expect(snapshot.longestStreak).toBe(3);
-      expect(snapshot.topArtist).toBe('Alpha');
-      expect(snapshot.topArtistPlays).toBe(1);
-
-      const empty = buildBoogieSnapshot([], 7, new Date('2026-03-12T12:00:00'));
-      expect(empty.topArtist).toBe('No artist yet');
-      expect(empty.topArtistPlays).toBe(0);
-      expect(empty.currentStreak).toBe(0);
+    it('words the record ring note from the current and longest streaks', () => {
+      expect(recordStreakNote(0, 0)).toBe('Play something to start a streak');
+      expect(recordStreakNote(1, 2)).toBe('1 more day ties your record');
+      expect(recordStreakNote(0, 5)).toBe('5 more days ties your record');
+      expect(recordStreakNote(4, 4)).toBe("You're on your record run");
     });
 
     it('uses all tie breakers and filename label fallbacks', () => {

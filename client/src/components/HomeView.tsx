@@ -8,7 +8,7 @@ import { api } from '../api';
 import { useHomeData } from '../hooks/useHomeData';
 import { homeSnapshot, invalidateHomeData, updateHomeData } from '../homeCache';
 import { useScanActivityRefresh } from '../hooks/useScanActivityRefresh';
-import type { Album, LatestAlbum, Artist, ClientEntityId, Genre, HomeGenreSummary, Library, Stats, Track, Playlist, PlaylistTrack, HomeTopRated } from '../types';
+import type { Album, LatestAlbum, Artist, ClientEntityId, Genre, HomeGenreSummary, Library, ListeningDay, Stats, Track, Playlist, PlaylistTrack, HomeTopRated, UserListening } from '../types';
 import type { EntityId } from '../entityId';
 import { HYBRID_ARTWORK_HOVER, hybridHomeStyles } from '../hybridPreview';
 import { useVintageStyle } from '../vintageThemes';
@@ -177,6 +177,15 @@ function StreakIcon({ size = 14, style }: { size?: number; style?: React.CSSProp
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}>
       <path d="M12 2c1 3-2 4-2 7a3 3 0 0 0 6 0c1 2-1 4-1 4a6 6 0 1 1-9-8c0 2 1 3 2 3-1-3 1-5 4-6z" />
+    </svg>
+  );
+}
+
+function RecordStreakIcon({ size = 14, style }: { size?: number; style?: React.CSSProperties }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}>
+      <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0z" />
+      <path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3" />
     </svg>
   );
 }
@@ -461,10 +470,6 @@ export function topPlayedTrackAriaLabel(track: Track): string {
 /** Most Played Artist Aria Label is part of this module's public API. */
 export function mostPlayedArtistAriaLabel(artistName: string): string {
   return `Open artist ${artistName}`;
-}
-
-function normalizeHomeArtistName(name: string): string {
-  return name.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 function TopRatedWidget({
@@ -1002,13 +1007,22 @@ const PLAYBACK_TAB_LABELS: Record<PlaybackActivityTab, string> = {
 
 /** Boogie Snapshot is part of this module's public API. */
 export interface BoogieSnapshot {
+  /** Plays per day across the selected range, oldest first. */
   dailyCounts: number[];
   dailyLabels: string[];
   dailyDates: number[];
+  /** Seconds listened per day, aligned with `dailyCounts`. */
+  dailySeconds: number[];
   totalSeconds: number;
+  /** Consecutive days up to today (or up to yesterday, until today is over), from the whole history. */
   currentStreak: number;
+  /** The longest run of days that reaches into the range, counted in full. */
   longestStreak: number;
+  /** Plays per day for the last STREAK_CHAIN_DAYS days, whatever the range. */
+  chainCounts: number[];
+  chainLabels: string[];
   topArtist: string;
+  topArtistId: ClientEntityId | null;
   topArtistPlays: number;
 }
 
@@ -1020,97 +1034,82 @@ export function parseTrackTimestamp(value?: string | null): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function startOfDay(value: Date): Date {
-  const day = new Date(value);
-  day.setHours(0, 0, 0, 0);
-  return day;
+const STREAK_CHAIN_DAYS = 14;
+
+/** Local calendar day as `YYYY-MM-DD` (the shape `/api/user/listening` groups by). */
+export function localDayKey(value: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 }
 
-function dayKeyMs(value: Date): number {
-  return Date.UTC(value.getFullYear(), value.getMonth(), value.getDate());
+/** Whole days since the epoch for a `YYYY-MM-DD` day, so runs of days are plain integer steps. */
+function dayNumber(day: string): number {
+  const [y, m, d] = day.split('-').map(Number);
+  return Math.round(Date.UTC(y, (m || 1) - 1, d || 1) / DAY_MS);
+}
+
+function shiftDays(value: Date, days: number): Date {
+  const shifted = new Date(value);
+  shifted.setHours(12, 0, 0, 0);
+  shifted.setDate(shifted.getDate() + days);
+  return shifted;
 }
 
 function dateLabel(value: Date): string {
   return value.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+/** First local day of a 7/30/90-day range ending today. */
+export function boogieRangeStartDay(rangeDays: BoogieRangeDays, now: Date = new Date()): string {
+  return localDayKey(shiftDays(now, -(rangeDays - 1)));
+}
+
 /** Build Boogie Snapshot is part of this module's public API. */
 export function buildBoogieSnapshot(
-  tracks: Track[],
+  listening: UserListening | null,
   rangeDays: BoogieRangeDays,
   now: Date = new Date(),
 ): BoogieSnapshot {
-  const endDay = startOfDay(now);
-  const startDay = new Date(endDay);
-  startDay.setDate(endDay.getDate() - (rangeDays - 1));
-  const startDayKey = dayKeyMs(startDay);
-  const endDayKey = dayKeyMs(endDay);
-  const counts = Array.from({ length: rangeDays }, () => 0);
-  const labels = Array.from({ length: rangeDays }, (_, idx) => {
-    const day = new Date(startDay);
-    day.setDate(startDay.getDate() + idx);
-    return dateLabel(day);
-  });
-  const dates = Array.from({ length: rangeDays }, (_, idx) => {
-    const day = new Date(startDay);
-    day.setDate(startDay.getDate() + idx);
-    return dayKeyMs(day);
-  });
-  const artistCounts = new Map<string, number>();
-  let totalSeconds = 0;
-
-  for (const track of tracks) {
-    const playedAt = parseTrackTimestamp(track.last_played_at ?? null);
-    if (!playedAt) continue;
-    const playedDayKey = dayKeyMs(startOfDay(playedAt));
-    if (playedDayKey < startDayKey || playedDayKey > endDayKey) continue;
-    const dayIndex = Math.floor((playedDayKey - startDayKey) / DAY_MS);
-    if (dayIndex < 0 || dayIndex >= counts.length) continue;
-
-    counts[dayIndex] += 1;
-    if (track.duration && track.duration > 0) {
-      totalSeconds += Math.floor(track.duration);
-    }
-
-    const artistName = track.artist?.trim() || 'Unknown Artist';
-    artistCounts.set(artistName, (artistCounts.get(artistName) || 0) + 1);
+  const byDay = new Map<string, ListeningDay>();
+  for (const entry of listening?.days ?? []) {
+    if (entry.plays > 0) byDay.set(entry.day, entry);
   }
+  const series = (length: number) => Array.from({ length }, (_, idx) => shiftDays(now, idx - (length - 1)));
 
-  let longestStreak = 0;
-  let runningStreak = 0;
-  for (const count of counts) {
-    if (count > 0) {
-      runningStreak += 1;
-      if (runningStreak > longestStreak) longestStreak = runningStreak;
-    } else {
-      runningStreak = 0;
-    }
-  }
+  const rangeDates = series(rangeDays);
+  const dailyCounts = rangeDates.map((day) => byDay.get(localDayKey(day))?.plays ?? 0);
+  const dailySeconds = rangeDates.map((day) => Math.max(0, Math.floor(byDay.get(localDayKey(day))?.seconds ?? 0)));
+  const chainDates = series(STREAK_CHAIN_DAYS);
+
+  const today = dayNumber(localDayKey(now));
+  const rangeStart = today - (rangeDays - 1);
+  const played = new Set([...byDay.keys()].map(dayNumber).filter((day) => day <= today));
 
   let currentStreak = 0;
-  for (let idx = counts.length - 1; idx >= 0; idx -= 1) {
-    if (counts[idx] > 0) {
-      currentStreak += 1;
-    } else {
-      break;
-    }
+  for (let day = played.has(today) ? today : today - 1; played.has(day); day -= 1) currentStreak += 1;
+
+  let longestStreak = 0;
+  for (const day of played) {
+    if (played.has(day - 1)) continue; // only start counting at the first day of a run
+    let end = day;
+    while (played.has(end + 1)) end += 1;
+    if (end >= rangeStart) longestStreak = Math.max(longestStreak, end - day + 1);
   }
 
-  const topArtistEntry = [...artistCounts.entries()]
-    .sort((a, b) => {
-      if (b[1] !== a[1]) return b[1] - a[1];
-      return a[0].localeCompare(b[0]);
-    })[0];
-
+  const top = listening?.top_artist ?? null;
   return {
-    dailyCounts: counts,
-    dailyLabels: labels,
-    dailyDates: dates,
-    totalSeconds,
+    dailyCounts,
+    dailyLabels: rangeDates.map(dateLabel),
+    dailyDates: rangeDates.map((day) => dayNumber(localDayKey(day)) * DAY_MS),
+    dailySeconds,
+    totalSeconds: dailySeconds.reduce((sum, value) => sum + value, 0),
     currentStreak,
     longestStreak,
-    topArtist: topArtistEntry?.[0] || 'No artist yet',
-    topArtistPlays: topArtistEntry?.[1] || 0,
+    chainCounts: chainDates.map((day) => byDay.get(localDayKey(day))?.plays ?? 0),
+    chainLabels: chainDates.map(dateLabel),
+    topArtist: top?.name || 'No artist yet',
+    topArtistId: top?.id ?? null,
+    topArtistPlays: top?.plays ?? 0,
   };
 }
 
@@ -1363,6 +1362,108 @@ const PLAYBACK_TAB_ICONS: Record<PlaybackActivityTab, () => React.ReactElement> 
   'most-played-artists': TopArtistsTabIcon,
 };
 
+/** Record-ring wording under the longest streak: how far the current run is from the record. */
+export function recordStreakNote(current: number, longest: number): string {
+  if (longest <= 0) return 'Play something to start a streak';
+  if (current >= longest) return "You're on your record run";
+  const gap = longest - current;
+  return `${gap} more day${gap === 1 ? '' : 's'} ties your record`;
+}
+
+/** Current streak graphic: the last days of the range as dots, played days lit, today ringed. */
+function StreakDayChain({ counts, labels }: { counts: number[]; labels: string[] }) {
+  const days = Math.min(STREAK_CHAIN_DAYS, counts.length);
+  const recent = counts.slice(-days);
+  const recentLabels = labels.slice(-days);
+  const played = recent.filter((count) => count > 0).length;
+  return (
+    <div
+      role="img"
+      aria-label={`Played on ${played} of the last ${days} days`}
+      data-testid="boogie-streak-chain"
+      style={H.boogieChain}
+    >
+      {recent.map((count, idx) => {
+        const isToday = idx === recent.length - 1;
+        return (
+          <span
+            key={recentLabels[idx] ?? idx}
+            data-played={count > 0 ? 'true' : 'false'}
+            title={`${recentLabels[idx]}${isToday ? ' (today)' : ''}: ${count} play${count === 1 ? '' : 's'}`}
+            style={{
+              ...H.boogieChainDot,
+              ...(count > 0 ? H.boogieChainDotOn : null),
+              ...(isToday ? (count > 0 ? H.boogieChainDotTodayOn : H.boogieChainDotToday) : null),
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/** Longest streak graphic: the current run as a share of the record. */
+function RecordRing({ current, longest }: { current: number; longest: number }) {
+  const r = 30;
+  const circumference = 2 * Math.PI * r;
+  const share = longest > 0 ? Math.min(1, current / longest) : 0;
+  return (
+    <svg
+      width="78"
+      height="78"
+      viewBox="0 0 78 78"
+      role="img"
+      aria-label={`Current streak ${current} of record ${longest} days`}
+      data-testid="boogie-record-ring"
+      style={H.boogieRing}
+    >
+      <circle cx="39" cy="39" r={r} fill="none" stroke="color-mix(in srgb, var(--border) 85%, transparent)" strokeWidth="8" />
+      {share > 0 && (
+        <circle
+          cx="39"
+          cy="39"
+          r={r}
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="8"
+          strokeLinecap="round"
+          strokeDasharray={`${circumference * share} ${circumference}`}
+          transform="rotate(-90 39 39)"
+          style={{ transition: 'stroke-dasharray 0.5s ease' }}
+        />
+      )}
+      <text x="39" y="44" textAnchor="middle" fill="var(--text)" fontSize="15" fontWeight="700">
+        {`${current}/${longest}`}
+      </text>
+    </svg>
+  );
+}
+
+/** Listening time graphic: minutes per day across the range. */
+function DailyListeningBars({ seconds, labels }: { seconds: number[]; labels: string[] }) {
+  const max = Math.max(0, ...seconds);
+  return (
+    <div
+      role="img"
+      aria-label={`Minutes listened per day, last ${seconds.length} days`}
+      data-testid="boogie-daily-bars"
+      style={{ ...H.boogieBars, gap: seconds.length > 40 ? 1 : 3 }}
+    >
+      {seconds.map((value, idx) => (
+        <span
+          key={labels[idx] ?? idx}
+          title={`${labels[idx]}: ${formatMinutes(Math.round(value / 60))}`}
+          style={{
+            ...H.boogieBar,
+            ...(value > 0 ? H.boogieBarOn : null),
+            height: value > 0 && max > 0 ? `${Math.max(8, (value / max) * 100)}%` : 3,
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** "Let's Boogie!": listening streaks, time and top artist over 7/30/90 days, as a 2x2 tile grid. */
 function BoogieStatsCard({
   hybridDesign,
@@ -1371,27 +1472,33 @@ function BoogieStatsCard({
   hybridDesign: boolean;
   onOpenArtist: (artist: Artist) => void;
 }) {
-  const { data: heatmapTracks } = useHomeData<Track[]>('recent:500', () => api.recentlyPlayed(500), []);
   const [rangeDays, setRangeDays] = useState<BoogieRangeDays>(30);
   const [boogieTransitionKey, setBoogieTransitionKey] = useState(0);
   const reducedMotion = usePrefersReducedMotion();
+  const fromDay = boogieRangeStartDay(rangeDays);
+  const { data: fetchedListening } = useHomeData<UserListening | null>(
+    `listening:${fromDay}`, () => api.userListening(fromDay), null,
+  );
+  // Keep the previous range on screen while the next one loads, so the tiles don't blank out.
+  const lastListening = useRef<UserListening | null>(null);
+  if (fetchedListening) lastListening.current = fetchedListening;
+  const listening = fetchedListening ?? lastListening.current;
 
   const boogieSnapshot = useMemo(
-    () => buildBoogieSnapshot(heatmapTracks, rangeDays),
-    [rangeDays, heatmapTracks],
+    () => buildBoogieSnapshot(listening, rangeDays),
+    [rangeDays, listening],
   );
   const totalMinutes = Math.round(boogieSnapshot.totalSeconds / 60);
-  const canOpenTopArtist = boogieSnapshot.topArtistPlays > 0 && boogieSnapshot.topArtist !== 'No artist yet';
+  const topArtistId = boogieSnapshot.topArtistId;
+  const canOpenTopArtist = topArtistId != null && boogieSnapshot.topArtistPlays > 0;
+  const [topArtistPhotoLoaded, setTopArtistPhotoLoaded] = useState(false);
+  useEffect(() => setTopArtistPhotoLoaded(false), [topArtistId]);
+  const showTopArtistPhoto = topArtistId != null && topArtistPhotoLoaded;
 
   const openTopArtist = async () => {
-    if (!canOpenTopArtist) return;
-    const targetName = boogieSnapshot.topArtist;
+    if (topArtistId == null) return;
     try {
-      const artists = await api.artists();
-      const match = artists.find((artist) => (
-        normalizeHomeArtistName(artist.name) === normalizeHomeArtistName(targetName)
-      ));
-      if (match) onOpenArtist(match);
+      onOpenArtist(await api.artist(topArtistId));
     } catch {
       // Ignore lookup failures from this shortcut.
     }
@@ -1444,6 +1551,7 @@ function BoogieStatsCard({
               <span style={H.boogieMetricIconWrap}><StreakIcon size={18} /></span>
               <div style={H.boogieMetricLabel}>Current streak</div>
             </div>
+            <StreakDayChain counts={boogieSnapshot.chainCounts} labels={boogieSnapshot.chainLabels} />
             <div style={H.boogieMetricValue}>
               <AnimatedMetricNumber
                 value={boogieSnapshot.currentStreak}
@@ -1451,22 +1559,28 @@ function BoogieStatsCard({
                 formatter={(value) => `${value}`}
                 testId="boogie-current-streak"
               />
-              <span style={H.boogieMetricUnit}>days</span>
+              <span style={H.boogieMetricUnit}>{boogieSnapshot.currentStreak === 1 ? 'day' : 'days'}</span>
             </div>
           </div>
           <div style={H.boogieMetricTile}>
             <div style={H.boogieMetricHead}>
-              <span style={H.boogieMetricIconWrap}><StreakIcon size={18} /></span>
+              <span style={H.boogieMetricIconWrap}><RecordStreakIcon size={18} /></span>
               <div style={H.boogieMetricLabel}>Longest streak</div>
             </div>
-            <div style={H.boogieMetricValue}>
-              <AnimatedMetricNumber
-                value={boogieSnapshot.longestStreak}
-                reducedMotion={reducedMotion}
-                formatter={(value) => `${value}`}
-                testId="boogie-longest-streak"
-              />
-              <span style={H.boogieMetricUnit}>days</span>
+            <RecordRing current={boogieSnapshot.currentStreak} longest={boogieSnapshot.longestStreak} />
+            <div>
+              <div style={H.boogieMetricValue}>
+                <AnimatedMetricNumber
+                  value={boogieSnapshot.longestStreak}
+                  reducedMotion={reducedMotion}
+                  formatter={(value) => `${value}`}
+                  testId="boogie-longest-streak"
+                />
+                <span style={H.boogieMetricUnit}>{boogieSnapshot.longestStreak === 1 ? 'day' : 'days'}</span>
+              </div>
+              <div style={H.boogieMetricSubValue} data-testid="boogie-record-note">
+                {recordStreakNote(boogieSnapshot.currentStreak, boogieSnapshot.longestStreak)}
+              </div>
             </div>
           </div>
           <div style={H.boogieMetricTile}>
@@ -1474,6 +1588,7 @@ function BoogieStatsCard({
               <span style={H.boogieMetricIconWrap}><ListeningTimeIcon size={18} /></span>
               <div style={H.boogieMetricLabel}>Listening time</div>
             </div>
+            <DailyListeningBars seconds={boogieSnapshot.dailySeconds} labels={boogieSnapshot.dailyLabels} />
             <div style={H.boogieMetricValue}>
               <AnimatedMetricNumber
                 value={totalMinutes}
@@ -1483,16 +1598,39 @@ function BoogieStatsCard({
               />
             </div>
           </div>
-          <div style={H.boogieMetricTile}>
-            <div style={H.boogieMetricHead}>
-              <span style={H.boogieMetricIconWrap}><TopArtistIcon size={18} /></span>
-              <div style={H.boogieMetricLabel}>Top artist</div>
+          <div
+            style={{ ...H.boogieMetricTile, ...H.boogieArtistTile, ...(showTopArtistPhoto ? H.boogieArtistTileLit : null) }}
+            data-testid="boogie-top-artist-tile"
+            data-photo={showTopArtistPhoto ? 'true' : 'false'}
+          >
+            {topArtistId != null && (
+              <div style={{ ...H.boogieArtistPhotoLayer, opacity: topArtistPhotoLoaded ? 1 : 0 }} aria-hidden="true">
+                <ArtImage
+                  key={String(topArtistId)}
+                  src={api.artistPhotoUrl(topArtistId, 300)}
+                  alt=""
+                  imgStyle={H.boogieArtistPhoto}
+                  wrapperStyle={{ width: '100%', height: '100%' }}
+                  onLoadStateChange={(state) => setTopArtistPhotoLoaded(state === 'loaded')}
+                />
+                <div style={H.boogieArtistPhotoShade} />
+              </div>
+            )}
+            <div style={{ ...H.boogieMetricHead, ...H.boogieArtistTileLayer }}>
+              <span style={{ ...H.boogieMetricIconWrap, ...(showTopArtistPhoto ? H.boogieMetricIconWrapLit : null) }}>
+                <TopArtistIcon size={18} />
+              </span>
+              <div style={{ ...H.boogieMetricLabel, ...(showTopArtistPhoto ? H.boogieLitMuted : null) }}>Top artist</div>
             </div>
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, ...H.boogieArtistTileLayer }}>
               {canOpenTopArtist ? (
                 <button
                   type="button"
-                  style={{ ...H.boogieMetricArtistValue, ...H.boogieMetricArtistButton }}
+                  style={{
+                    ...H.boogieMetricArtistValue,
+                    ...H.boogieMetricArtistButton,
+                    ...(showTopArtistPhoto ? H.boogieLitText : null),
+                  }}
                   title={`Open ${boogieSnapshot.topArtist}`}
                   aria-label={topArtistAriaLabel(boogieSnapshot.topArtist)}
                   onClick={openTopArtist}
@@ -1504,7 +1642,7 @@ function BoogieStatsCard({
                   {boogieSnapshot.topArtist}
                 </div>
               )}
-              <div style={H.boogieMetricSubValue}>
+              <div style={{ ...H.boogieMetricSubValue, ...(showTopArtistPhoto ? H.boogieLitMuted : null) }}>
                 <AnimatedMetricNumber
                   value={boogieSnapshot.topArtistPlays}
                   reducedMotion={reducedMotion}
@@ -2883,6 +3021,87 @@ const H: Record<string, React.CSSProperties> = {
     justifyContent: 'center',
     background: 'color-mix(in srgb, var(--accent) 16%, var(--bg))',
     color: 'var(--accent)',
+  },
+  boogieChain: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+    gap: 6,
+    maxWidth: 196,
+  },
+  boogieChainDot: {
+    aspectRatio: '1',
+    borderRadius: '50%',
+    background: 'color-mix(in srgb, var(--border) 80%, transparent)',
+    transition: 'background-color 0.3s ease',
+  },
+  boogieChainDotOn: {
+    background: 'var(--accent)',
+  },
+  boogieChainDotToday: {
+    boxShadow: '0 0 0 2px var(--bg), 0 0 0 3px color-mix(in srgb, var(--accent) 60%, transparent)',
+  },
+  boogieChainDotTodayOn: {
+    boxShadow: '0 0 0 2px var(--bg), 0 0 0 3px var(--accent), 0 0 12px color-mix(in srgb, var(--accent) 70%, transparent)',
+  },
+  boogieRing: {
+    alignSelf: 'center',
+    flexShrink: 0,
+  },
+  boogieBars: {
+    display: 'flex',
+    alignItems: 'flex-end',
+    height: 64,
+  },
+  boogieBar: {
+    flex: 1,
+    minWidth: 0,
+    borderRadius: '3px 3px 0 0',
+    background: 'color-mix(in srgb, var(--border) 80%, transparent)',
+    transition: 'height 0.4s ease',
+  },
+  boogieBarOn: {
+    background: 'color-mix(in srgb, var(--accent) 85%, transparent)',
+  },
+  boogieArtistTile: {
+    position: 'relative',
+    overflow: 'hidden',
+    transition: 'border-color 0.3s ease',
+  },
+  boogieArtistTileLit: {
+    borderColor: 'color-mix(in srgb, var(--accent) 45%, transparent)',
+  },
+  boogieArtistTileLayer: {
+    position: 'relative',
+    zIndex: 1,
+  },
+  boogieArtistPhotoLayer: {
+    position: 'absolute',
+    inset: 0,
+    transition: 'opacity 0.4s ease',
+  },
+  boogieArtistPhoto: {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    objectPosition: 'center 25%',
+    display: 'block',
+  },
+  boogieArtistPhotoShade: {
+    position: 'absolute',
+    inset: 0,
+    background: 'linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.05) 40%, rgba(0,0,0,0.82) 100%)',
+  },
+  boogieMetricIconWrapLit: {
+    background: 'rgba(0,0,0,0.45)',
+    backdropFilter: 'blur(6px)',
+  },
+  boogieLitText: {
+    color: '#fff',
+    textShadow: '0 1px 3px rgba(0,0,0,0.6)',
+  },
+  boogieLitMuted: {
+    color: 'rgba(255,255,255,0.82)',
+    textShadow: '0 1px 3px rgba(0,0,0,0.6)',
   },
   boogieStatsPanel: {
     display: 'flex',

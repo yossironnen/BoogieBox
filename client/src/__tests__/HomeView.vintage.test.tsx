@@ -20,6 +20,7 @@ const { apiMock } = vi.hoisted(() => ({
     homeGenres: vi.fn(),
     genres: vi.fn(),
     recentlyPlayed: vi.fn(),
+    userListening: vi.fn(() => Promise.resolve({ days: [], top_artist: null })),
     topPlayedTracks: vi.fn(),
     mostPlayedArtists: vi.fn(),
     scanJobs: { active: vi.fn() },
