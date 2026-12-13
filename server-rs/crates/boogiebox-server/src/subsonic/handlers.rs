@@ -63,6 +63,7 @@ const EXTENSIONS: &[(&str, &[i64])] = &[
     ("transcodeOffset", &[1]),
     ("indexBasedQueue", &[1]),
     ("apiKeyAuthentication", &[1]),
+    ("sonicSimilarity", &[1]),
 ];
 
 /// Per-request context.
@@ -233,6 +234,8 @@ pub async fn handle(name: &str, ctx: &Ctx) -> Result<Reply, SubsonicError> {
         "getAlbumInfo" | "getAlbumInfo2" => info::album_info(ctx).await?,
         "getSimilarSongs" => info::similar_songs(ctx, true).await?,
         "getSimilarSongs2" => info::similar_songs(ctx, false).await?,
+        "getSonicSimilarTracks" => info::sonic_similar_tracks(ctx).await?,
+        "findSonicPath" => info::find_sonic_path(ctx).await?,
         "getTopSongs" => info::top_songs(ctx).await?,
         "getInternetRadioStations" => radio::stations(ctx).await?,
         "createInternetRadioStation" => radio::create(ctx).await?,
@@ -885,6 +888,8 @@ mod tests {
             "getAlbumInfo2",
             "getSimilarSongs",
             "getSimilarSongs2",
+            "getSonicSimilarTracks",
+            "findSonicPath",
             "getTopSongs",
             "search2",
             "search3",

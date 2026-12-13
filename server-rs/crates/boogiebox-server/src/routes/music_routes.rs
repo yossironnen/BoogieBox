@@ -113,6 +113,7 @@ pub fn music_router(state: SharedState) -> Router {
         .route("/api/tracks/{id}/credits", get(track_credits_handler))
         .route("/api/tracks/{id}/sounds-like", get(sounds_like_handler))
         .route("/api/tracks/{id}/sound-radio", get(sound_radio_handler))
+        .route("/api/tracks/{id}/journey", get(journey_handler))
         // Library radio ("Play library radio"). `/api/auto-dj/tracks` is the pre-0.9.57 path, kept one release.
         .route("/api/library-radio/tracks", get(library_radio_handler))
         .route("/api/auto-dj/tracks", get(library_radio_handler))
@@ -430,6 +431,98 @@ async fn sound_radio_handler(
     let mut tracks = vec![seed.clone()];
     tracks.extend(ordered.into_iter().take(limit).map(|(c, _)| c.track));
     (StatusCode::OK, Json(SoundRadioResponse { seed, tracks })).into_response()
+}
+
+#[derive(Deserialize)]
+struct JourneyQuery {
+    to: Option<String>,
+    count: Option<String>,
+    library_ids: Option<String>,
+    library_id: Option<String>,
+}
+
+#[derive(Serialize)]
+struct JourneyTrackOut {
+    #[serde(flatten)]
+    track: boogiebox_db::music::TrackRow,
+    /// How alike it sounds to the start and to the end: library percentiles (0–1, -1 without a library scale).
+    to_start: f64,
+    to_end: f64,
+}
+
+#[derive(Serialize)]
+struct JourneyResponse {
+    /// The start first and the end last.
+    tracks: Vec<JourneyTrackOut>,
+}
+
+/// Default journey length (the two ends included).
+const JOURNEY_DEFAULT: i64 = 25;
+
+/// `GET /api/tracks/{id}/journey?to={trackId}`: a path of tracks from this track to `to` through sound profiles.
+/// 404 for an unknown track; 409 `no_profile_start` / `no_profile_end` / `same_song`.
+async fn journey_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<JourneyQuery>,
+) -> axum::response::Response {
+    use crate::sound_journey::{journey, End, Journey, MAX_TRACKS, MIN_TRACKS};
+    let Some(db) = get_db(&state) else {
+        return setup_required();
+    };
+    let Some(to) = q.to.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return bad_request("to is required");
+    };
+    let count = q
+        .count
+        .as_deref()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(JOURNEY_DEFAULT)
+        .clamp(MIN_TRACKS as i64, MAX_TRACKS as i64) as usize;
+    let libraries: Vec<String> =
+        parse_library_ids(q.library_ids.as_deref(), q.library_id.as_deref())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    let libraries = (!libraries.is_empty()).then(|| libraries.into_iter().collect());
+    let stops = match journey(&db, &user.id, &id, to, count, libraries).await {
+        Ok(Journey::Path(stops)) => stops,
+        Ok(Journey::Unknown(_)) => return not_found("Track not found"),
+        Ok(Journey::SameSong) => return conflict("same_song"),
+        Ok(Journey::NoProfile(End::Start)) => return conflict("no_profile_start"),
+        Ok(Journey::NoProfile(End::End)) => return conflict("no_profile_end"),
+        Err(e) => {
+            tracing::warn!("[sound-profiles] journey failed: {e}");
+            return internal_error();
+        }
+    };
+    let ids: Vec<String> = stops.iter().map(|s| s.id.clone()).collect();
+    let user_id = user.id.clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        boogiebox_db::sound_profiles::sound_candidates(&conn, &user_id, &ids)
+    })
+    .await;
+    let rows = match rows {
+        Ok(Ok(rows)) => rows,
+        _ => return internal_error(),
+    };
+    let mut by_id: std::collections::HashMap<String, boogiebox_db::music::TrackRow> = rows
+        .into_iter()
+        .map(|c| (c.track.id.to_string(), c.track))
+        .collect();
+    let tracks = stops
+        .into_iter()
+        .filter_map(|s| {
+            by_id.remove(&s.id).map(|track| JourneyTrackOut {
+                track,
+                to_start: s.to_start,
+                to_end: s.to_end,
+            })
+        })
+        .collect();
+    (StatusCode::OK, Json(JourneyResponse { tracks })).into_response()
 }
 
 // -- Helpers -------------------------------------------------------------------
@@ -2836,11 +2929,67 @@ mod sounds_like_route_tests {
     }
 
     #[tokio::test]
+    async fn journey_runs_from_the_track_to_the_destination_with_the_picking_rules() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let app = app();
+        let (status, body) = get(&app, "/api/tracks/seed/journey?to=z1&count=4").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let path = ids(&body["tracks"]);
+        assert_eq!(path.len(), 4, "{path:?}");
+        assert_eq!((path[0], path[3]), ("seed", "z1"));
+        // The start's album, the same song elsewhere and copies stay out; never one artist twice in a row.
+        for left_out in ["s2", "dup", "seed-copy", "bare"] {
+            assert!(!path.contains(&left_out), "{path:?}");
+        }
+        assert_ne!(path[1].chars().next(), path[2].chars().next(), "{path:?}");
+        assert_eq!(body["tracks"][0]["to_start"], 1.0);
+        assert_eq!(body["tracks"][3]["to_end"], 1.0);
+        assert_eq!(body["tracks"][0]["artist"], "Ay");
+
+        // The library filter applies to the tracks between the ends.
+        let (_, lib) = get(
+            &app,
+            "/api/tracks/seed/journey?to=z1&count=5&library_ids=lib",
+        )
+        .await;
+        assert!(!ids(&lib["tracks"]).contains(&"c1"));
+
+        let conflict = |error: &str| (StatusCode::CONFLICT, serde_json::json!({ "error": error }));
+        assert_eq!(
+            get(&app, "/api/tracks/seed/journey?to=seed").await,
+            conflict("same_song")
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/seed/journey?to=seed-copy").await,
+            conflict("same_song")
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/seed/journey?to=bare").await,
+            conflict("no_profile_end")
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/bare/journey?to=seed").await,
+            conflict("no_profile_start")
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/seed/journey?to=nope").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&app, "/api/tracks/seed/journey").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
     async fn sounds_like_routes_require_authentication() {
         let app = app();
         for uri in [
             "/api/tracks/seed/sounds-like",
             "/api/tracks/seed/sound-radio",
+            "/api/tracks/seed/journey?to=z1",
         ] {
             let response = app
                 .clone()

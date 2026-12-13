@@ -49,7 +49,8 @@ import { activeCount } from './activity/activityTypes';
 import { ContextMenuRoot, KebabButton, TRACK_INFO_EVENT, type ContextMenuAction } from './components/ContextMenu';
 import TrackInfoModal from './components/TrackInfoModal';
 import SoundsLikePanel from './soundsLike/SoundsLikePanel';
-import { SOUNDS_LIKE_EVENT, type SoundsLikeRequest } from './soundsLike/soundsLike';
+import { JOURNEY_EVENT, SOUNDS_LIKE_EVENT, type JourneyRequest, type SoundsLikeRequest } from './soundsLike/soundsLike';
+import JourneyPanel from './soundsLike/JourneyPanel';
 import StarRating from './components/StarRating';
 import { APP_VERSION } from './version';
 import { parseServerDate } from './utils';
@@ -1164,6 +1165,7 @@ export default function App() {
     useState<{ playlistName: string; token: number } | null>(null);
   const [infoTrackId, setInfoTrackId] = useState<ClientEntityId | null>(null);
   const [soundsLikeRequest, setSoundsLikeRequest] = useState<SoundsLikeRequest | null>(null);
+  const [journeyRequest, setJourneyRequest] = useState<JourneyRequest | null>(null);
   const [playbackSnapshot, setPlaybackSnapshot] = useState<PlaybackSnapshot | null>(null);
   const lastRecordedPlayKeyRef = useRef<string>('');
   const scrobbleTrackerRef = useRef(createScrobbleTracker());
@@ -1347,6 +1349,15 @@ export default function App() {
     };
     window.addEventListener(SOUNDS_LIKE_EVENT, onSoundsLike);
     return () => window.removeEventListener(SOUNDS_LIKE_EVENT, onSoundsLike);
+  }, []);
+
+  // Sound journeys: same pattern, one panel for both shells.
+  useEffect(() => {
+    const onJourney = (e: Event) => {
+      setJourneyRequest({ ...(e as CustomEvent<JourneyRequest>).detail });
+    };
+    window.addEventListener(JOURNEY_EVENT, onJourney);
+    return () => window.removeEventListener(JOURNEY_EVENT, onJourney);
   }, []);
 
   // Vinyl mode preferences (hardcore/needle-drop/analog FX) are per-user: localStorage for instant
@@ -1779,6 +1790,16 @@ export default function App() {
           onClose={() => setSoundsLikeRequest(null)}
         />
       )}
+      {journeyRequest && (
+        <JourneyPanel
+          request={journeyRequest}
+          variant="sheet"
+          queue={playOn.playerState.queue.slice(playOn.playerState.currentIndex + 1)}
+          onPlay={(tracks, start, source) => playTrack(start, tracks, source)}
+          onQueue={(tracks) => tracks.forEach(addToQueue)}
+          onClose={() => setJourneyRequest(null)}
+        />
+      )}
       </PlayOnContext.Provider>
     );
   }
@@ -2206,6 +2227,16 @@ export default function App() {
           variant="modal"
           onPlay={(tracks, start, source) => playTrack(start, tracks, source)}
           onClose={() => setSoundsLikeRequest(null)}
+        />
+      )}
+      {journeyRequest && (
+        <JourneyPanel
+          request={journeyRequest}
+          variant="modal"
+          queue={playOn.playerState.queue.slice(playOn.playerState.currentIndex + 1)}
+          onPlay={(tracks, start, source) => playTrack(start, tracks, source)}
+          onQueue={(tracks) => tracks.forEach(addToQueue)}
+          onClose={() => setJourneyRequest(null)}
         />
       )}
     </div>

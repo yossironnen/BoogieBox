@@ -46,7 +46,7 @@ export function SoundWaveIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-function formatDuration(seconds: number | null | undefined): string {
+export function formatDuration(seconds: number | null | undefined): string {
   if (!seconds || seconds <= 0) return '';
   const total = Math.round(seconds);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
@@ -192,7 +192,8 @@ export default function SoundsLikePanel({ request, variant, onPlay, onClose }: P
   );
 }
 
-const S: Record<string, React.CSSProperties> = {
+/** Shared with the journey panel. */
+export const soundPanelStyles: Record<string, React.CSSProperties> = {
   overlay: {
     position: 'fixed', inset: 0, zIndex: 2000, background: 'rgba(0,0,0,0.65)',
     display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24,
@@ -231,3 +232,4 @@ const S: Record<string, React.CSSProperties> = {
   rowMeta: { fontSize: 12.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   rowTime: { fontSize: 12.5, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums', flexShrink: 0 },
 };
+const S = soundPanelStyles;

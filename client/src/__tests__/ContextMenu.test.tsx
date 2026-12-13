@@ -182,9 +182,17 @@ describe('ContextMenuRoot', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Sound Radio/ }));
     window.removeEventListener(SOUNDS_LIKE_EVENT, listener);
     expect(seen).toEqual([{ trackId: '7', mode: 'list' }, { trackId: '7', mode: 'radio' }]);
+    const journeys: string[] = [];
+    const onJourney = (e: Event) => journeys.push(String((e as CustomEvent<{ trackId: string }>).detail.trackId));
+    window.addEventListener('boogiebox:journey', onJourney);
+    await open({ kind: 'track', trackId: '7', title: 'Song' });
+    fireEvent.click(await screen.findByRole('button', { name: /Journey from here…/ }));
+    window.removeEventListener('boogiebox:journey', onJourney);
+    expect(journeys).toEqual(['7']);
     // A BoogieMix render is not a library track.
     await open({ kind: 'track', trackId: 'boogiemix:3', title: 'Mix' });
     expect(screen.queryByRole('button', { name: /Sound Radio/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Journey from here/ })).toBeNull();
     resetSoundProfilesAvailability();
   });
 

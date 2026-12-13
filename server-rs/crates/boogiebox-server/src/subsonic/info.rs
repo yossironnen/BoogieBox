@@ -270,8 +270,18 @@ pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicErro
     let Some(seed) = seed else {
         return Ok(Node::new("payload").object(Node::new(container)));
     };
+    let ids = artist_radio_ids(ctx, &seed, count as usize).await?;
+    songs_payload(ctx, container, ids).await
+}
+
+/// Up to `count` track ids from an Artist Radio queue seeded by `artist_id`.
+async fn artist_radio_ids(
+    ctx: &Ctx,
+    artist_id: &str,
+    count: usize,
+) -> Result<Vec<String>, SubsonicError> {
     let options = RadioOptions {
-        limit: count.max(10) as usize,
+        limit: count.max(10),
         focus: Focus::Similar,
         moods: Vec::new(),
         variety: DEFAULT_VARIETY,
@@ -280,7 +290,7 @@ pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicErro
         &ctx.db,
         &ctx.http_client(),
         &ctx.user.id,
-        &coerce_entity_id(&seed),
+        &coerce_entity_id(artist_id),
         &options,
         SIMILAR_BUDGET,
     )
@@ -289,17 +299,179 @@ pub async fn similar_songs(ctx: &Ctx, legacy: bool) -> Result<Node, SubsonicErro
         tracing::warn!(error = %err, "Subsonic similar songs: radio build failed");
         SubsonicError::generic("Could not build similar songs")
     })?;
-    let ids: Vec<String> = built
+    Ok(built
         .map(|b| {
             b.plan
                 .tracks
                 .iter()
-                .take(count as usize)
+                .take(count)
                 .map(|p| p.track.track.id.to_string())
                 .collect()
         })
-        .unwrap_or_default();
-    songs_payload(ctx, container, ids).await
+        .unwrap_or_default())
+}
+
+/// `similarity` for a song with no sound to compare (OpenSubsonic `sonicMatch`: "not provided").
+const NO_SIMILARITY: f64 = -1.0;
+/// "Sounds Like This" rules for `getSonicSimilarTracks`: at most this many tracks per artist.
+const SONIC_PER_ARTIST: usize = 2;
+
+/// A cosine as `sonicMatch.similarity`: the library percentile (1.0 = as alike as any two songs get), 3 decimals.
+pub fn sonic_similarity(
+    scale: Option<&crate::sound_profiles::SimilarityScale>,
+    cosine: f32,
+) -> f64 {
+    match scale {
+        Some(scale) => (scale.percentile(cosine) * 1000.0).round() / 1000.0,
+        None => NO_SIMILARITY,
+    }
+}
+
+/// OpenSubsonic `getSonicSimilarTracks` (`sonicSimilarity` extension): songs that sound like the song, most alike
+/// first, each with its `similarity`. A song without a sound profile gets an Artist Radio list with similarity -1.
+pub async fn sonic_similar_tracks(ctx: &Ctx) -> Result<Node, SubsonicError> {
+    let id = required_id(&ctx.params, "id")?;
+    let count = ctx.params.clamped("count", 10, 1, MAX_SIMILAR)? as usize;
+    let seed_id = id.clone();
+    let artist = ctx
+        .db(
+            move |conn| match sdb::resolve_item_kind(conn, &seed_id).map_err(db_err)? {
+                Some(ItemKind::Track) => Ok(sdb::get_song(conn, &seed_id)
+                    .map_err(db_err)?
+                    .and_then(|s| s.artist_id)),
+                _ => Err(SubsonicError::not_found("Song")),
+            },
+        )
+        .await?;
+    let options = PickOptions {
+        limit: count,
+        per_artist: SONIC_PER_ARTIST,
+    };
+    let found = match crate::sound_profiles::sounds_like(
+        &ctx.db,
+        &ctx.user.id,
+        SoundSeed::Track(id),
+        None,
+        options,
+    )
+    .await
+    {
+        Ok(found) => found.filter(|f| !f.tracks.is_empty()),
+        Err(err) => {
+            tracing::warn!(error = %err, "Subsonic sonic similar tracks: sound profiles failed");
+            None
+        }
+    };
+    let matches: Vec<(String, f64)> = match found {
+        Some(found) => {
+            let scale = crate::sound_profiles::library_scale(&ctx.db)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(error = %err, "Subsonic sonic similar tracks: no library scale");
+                    None
+                });
+            found
+                .tracks
+                .iter()
+                .map(|(c, cosine)| {
+                    (
+                        c.track.id.to_string(),
+                        sonic_similarity(scale.as_deref(), *cosine),
+                    )
+                })
+                .collect()
+        }
+        None => match artist {
+            Some(artist) => artist_radio_ids(ctx, &artist, count)
+                .await?
+                .into_iter()
+                .map(|id| (id, NO_SIMILARITY))
+                .collect(),
+            None => Vec::new(),
+        },
+    };
+    sonic_match_payload(ctx, matches).await
+}
+
+/// OpenSubsonic `findSonicPath` (`sonicSimilarity` extension): a path of songs from `startSongId` to
+/// `endSongId` through sound profiles, the start first and the end last, each `similarity` to the start.
+pub async fn find_sonic_path(ctx: &Ctx) -> Result<Node, SubsonicError> {
+    use crate::sound_journey::{journey, End, Journey, MAX_TRACKS, MIN_TRACKS};
+    let start = required_id(&ctx.params, "startSongId")?;
+    let end = required_id(&ctx.params, "endSongId")?;
+    let count = ctx
+        .params
+        .clamped("count", 25, MIN_TRACKS as i64, MAX_TRACKS as i64)? as usize;
+    let (s, e) = (start.clone(), end.clone());
+    ctx.db(move |conn| {
+        for id in [&s, &e] {
+            if sdb::resolve_item_kind(conn, id).map_err(db_err)? != Some(ItemKind::Track) {
+                return Err(SubsonicError::not_found("Song"));
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let found = journey(&ctx.db, &ctx.user.id, &start, &end, count, None)
+        .await
+        .map_err(|err| {
+            tracing::warn!(error = %err, "Subsonic sonic path failed");
+            SubsonicError::generic("Could not build the path")
+        })?;
+    let which = |end: End| match end {
+        End::Start => "start",
+        End::End => "end",
+    };
+    let stops = match found {
+        Journey::Path(stops) => stops,
+        Journey::Unknown(_) => return Err(SubsonicError::not_found("Song")),
+        Journey::SameSong => {
+            return Err(SubsonicError::generic(
+                "The start and end are the same song",
+            ))
+        }
+        Journey::NoProfile(end) => {
+            return Err(SubsonicError::generic(format!(
+                "No sound profile for the {} song yet",
+                which(end)
+            )))
+        }
+    };
+    sonic_match_payload(ctx, stops.into_iter().map(|s| (s.id, s.to_start)).collect()).await
+}
+
+/// The `sonicMatch` list for these (track id, similarity) pairs, in order.
+async fn sonic_match_payload(
+    ctx: &Ctx,
+    matches: Vec<(String, f64)>,
+) -> Result<Node, SubsonicError> {
+    let user = ctx.user_id();
+    let ids: Vec<String> = matches.iter().map(|(id, _)| id.clone()).collect();
+    let (songs, ann) = ctx
+        .db(move |conn| {
+            let songs = sdb::songs_by_ids(conn, &ids).map_err(db_err)?;
+            let ann = song_annotations(conn, &user, &songs)?;
+            Ok((songs, ann))
+        })
+        .await?;
+    let similarity: HashMap<&str, f64> = matches.iter().map(|(id, s)| (id.as_str(), *s)).collect();
+    let items = songs
+        .iter()
+        .map(|song| {
+            let mut entry = song_node(song, &ann);
+            entry.name = "entry";
+            Node::new("sonicMatch")
+                .attr(
+                    "similarity",
+                    similarity
+                        .get(song.id.as_str())
+                        .copied()
+                        .unwrap_or(NO_SIMILARITY),
+                )
+                .object(entry)
+        })
+        .collect();
+    Ok(Node::new("payload").list("sonicMatch", items))
 }
 
 /// Track ids that sound like the seed, in Sound Radio order; `None` when the seed has no sound profile (or the

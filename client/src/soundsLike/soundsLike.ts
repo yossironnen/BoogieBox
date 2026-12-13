@@ -33,6 +33,18 @@ export function startSoundRadio(trackId: ClientEntityId) {
   dispatch({ trackId, mode: 'radio' });
 }
 
+export const JOURNEY_EVENT = 'boogiebox:journey';
+
+export interface JourneyRequest {
+  /** Where the journey starts; the destination is picked in the panel. */
+  trackId: ClientEntityId;
+}
+
+/** Opens a sound journey from a track (the panel asks where to). */
+export function openJourney(trackId: ClientEntityId) {
+  window.dispatchEvent(new CustomEvent<JourneyRequest>(JOURNEY_EVENT, { detail: { trackId } }));
+}
+
 /** How long the "any profiles yet" answer is kept. */
 const AVAILABILITY_TTL_MS = 5 * 60_000;
 let cached: { at: number; available: boolean } | null = null;

@@ -957,7 +957,7 @@ async fn mix_pass(
     stored
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     db: &DbPool,
     work: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
 ) -> Result<T, String> {
@@ -1013,6 +1013,11 @@ impl SoundIndex {
                 self.vectors.extend_from_slice(&vector);
             }
         }
+    }
+
+    /// The profiled track ids, in index order.
+    pub fn ids(&self) -> &[String] {
+        &self.ids
     }
 
     pub fn vector(&self, id: &str) -> Option<&[f32]> {
@@ -1345,26 +1350,51 @@ async fn load_mix_affinity(db: &DbPool, track_ids: &[String]) -> Result<SoundAff
     if vectors.iter().filter(|v| v.is_some()).count() < 2 {
         return Ok(SoundAffinity::default());
     }
-    let scale = match sample {
-        Some(sample) => {
-            let Some(scale) =
-                tokio::task::spawn_blocking(move || SimilarityScale::from_vectors(&sample))
-                    .await
-                    .map_err(|e| e.to_string())?
-            else {
-                return Ok(SoundAffinity::default());
-            };
-            let scale = std::sync::Arc::new(scale);
-            *lock(&SCALE) = Some(CachedScale {
-                source,
-                len,
-                scale: scale.clone(),
-            });
-            scale
-        }
-        None => cached_scale(source, len).ok_or("library scale went away")?,
+    let Some(scale) = settle_scale(source, len, sample).await? else {
+        return Ok(SoundAffinity::default());
     };
     Ok(SoundAffinity::new(&vectors, &scale))
+}
+
+/// The cached scale, or one measured from `sample` (and cached) when the cache was stale. `None` under two
+/// profiles.
+async fn settle_scale(
+    source: usize,
+    len: usize,
+    sample: Option<Vec<Vec<f32>>>,
+) -> Result<Option<std::sync::Arc<SimilarityScale>>, String> {
+    let Some(sample) = sample else {
+        return cached_scale(source, len)
+            .map(Some)
+            .ok_or_else(|| "library scale went away".to_string());
+    };
+    let Some(scale) = tokio::task::spawn_blocking(move || SimilarityScale::from_vectors(&sample))
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let scale = std::sync::Arc::new(scale);
+    *lock(&SCALE) = Some(CachedScale {
+        source,
+        len,
+        scale: scale.clone(),
+    });
+    Ok(Some(scale))
+}
+
+/// The library's similarity scale (cached; measured again after the index changes by more than 2 %). `None` under
+/// two profiles.
+pub async fn library_scale(db: &DbPool) -> Result<Option<std::sync::Arc<SimilarityScale>>, String> {
+    let source = db_key(db);
+    let (sample, len) = with_index(db, move |index| {
+        let sample = cached_scale(source, index.len())
+            .is_none()
+            .then(|| index.spread_sample(SCALE_SAMPLE));
+        (sample, index.len())
+    })
+    .await?;
+    settle_scale(source, len, sample).await
 }
 
 // ── Sounds like ────────────────────────────────────────────────────────────────
@@ -1408,7 +1438,7 @@ pub fn title_key(title: &str) -> String {
 }
 
 /// The artist a per-artist cap counts: the credited name, folded ("André Moret" = "Andre Moret"), else the id.
-fn artist_key(c: &boogiebox_db::sound_profiles::SoundCandidate) -> String {
+pub(crate) fn artist_key(c: &boogiebox_db::sound_profiles::SoundCandidate) -> String {
     c.track
         .artist
         .as_deref()
@@ -1686,6 +1716,57 @@ pub(crate) fn test_profile(second: u16) -> Vec<u8> {
     out[..2].copy_from_slice(&0x3C00u16.to_le_bytes());
     out[2..4].copy_from_slice(&second.to_le_bytes());
     out
+}
+
+/// A candidate row for tests: 200 s long, credited to `artist` (also its id).
+#[cfg(test)]
+pub(crate) fn test_candidate(
+    id: &str,
+    artist: &str,
+    album: &str,
+    title: &str,
+    library: &str,
+) -> boogiebox_db::sound_profiles::SoundCandidate {
+    use boogiebox_db::music::EntityId;
+    let track = boogiebox_db::music::TrackRow {
+        id: EntityId::Str(id.to_owned()),
+        file_name: None,
+        file_size: None,
+        format: None,
+        duration: Some(200.0),
+        bitrate: None,
+        sample_rate: None,
+        channels: None,
+        bits_per_sample: None,
+        title: Some(title.to_owned()),
+        track_number: None,
+        disc_number: None,
+        year: None,
+        genre: None,
+        composer: None,
+        comment: None,
+        bpm: None,
+        bpm_detected: None,
+        bpm_source: None,
+        bpm_confidence: None,
+        scanned_at: None,
+        last_played_at: None,
+        play_count: None,
+        album_id: Some(EntityId::Str(album.to_owned())),
+        artist: Some(artist.to_owned()),
+        album: None,
+        library_name: None,
+        rating: None,
+        has_deep_analysis: false,
+        file_path: None,
+        artists: None,
+        copies: None,
+    };
+    boogiebox_db::sound_profiles::SoundCandidate {
+        track,
+        artist_id: Some(artist.to_string()),
+        library_id: Some(library.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -2415,49 +2496,7 @@ mod tests {
         title: &str,
         library: &str,
     ) -> (boogiebox_db::sound_profiles::SoundCandidate, f32) {
-        use boogiebox_db::music::EntityId;
-        let track = boogiebox_db::music::TrackRow {
-            id: EntityId::Str(id.to_owned()),
-            file_name: None,
-            file_size: None,
-            format: None,
-            duration: Some(200.0),
-            bitrate: None,
-            sample_rate: None,
-            channels: None,
-            bits_per_sample: None,
-            title: Some(title.to_owned()),
-            track_number: None,
-            disc_number: None,
-            year: None,
-            genre: None,
-            composer: None,
-            comment: None,
-            bpm: None,
-            bpm_detected: None,
-            bpm_source: None,
-            bpm_confidence: None,
-            scanned_at: None,
-            last_played_at: None,
-            play_count: None,
-            album_id: Some(EntityId::Str(album.to_owned())),
-            artist: Some(artist.to_owned()),
-            album: None,
-            library_name: None,
-            rating: None,
-            has_deep_analysis: false,
-            file_path: None,
-            artists: None,
-            copies: None,
-        };
-        (
-            boogiebox_db::sound_profiles::SoundCandidate {
-                track,
-                artist_id: Some(artist.to_string()),
-                library_id: Some(library.to_string()),
-            },
-            0.9,
-        )
+        (test_candidate(id, artist, album, title, library), 0.9)
     }
 
     fn picked_ids(picked: &[(boogiebox_db::sound_profiles::SoundCandidate, f32)]) -> Vec<String> {

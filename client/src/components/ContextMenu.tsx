@@ -10,7 +10,8 @@ import type { EntityId } from '../entityId';
 import { useFavourites, type FavouriteKind } from '../favourites';
 import { HeartIcon } from './FavouriteIcons';
 import { isLibraryTrackId } from '../radioStations';
-import { canSoundsLike, openSoundsLike, soundProfilesAvailable, startSoundRadio } from '../soundsLike/soundsLike';
+import { canSoundsLike, openJourney, openSoundsLike, soundProfilesAvailable, startSoundRadio } from '../soundsLike/soundsLike';
+import { JOURNEY_MENU_LABEL } from '../soundsLike/JourneyPanel';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -644,6 +645,9 @@ export function ContextMenuRoot() {
           <button style={CM.item} onClick={() => { startSoundRadio(target.trackId); close(); }}>
             <SoundRadioSVG /> Sound Radio
           </button>
+          <button style={CM.item} onClick={() => { openJourney(target.trackId); close(); }}>
+            <JourneySVG /> {JOURNEY_MENU_LABEL}
+          </button>
         </>
       )}
 
@@ -770,6 +774,7 @@ const ScanSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none
 const CancelSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none"/></svg>;
 const SoundWaveSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ flexShrink: 0 }}><path d="M3 12h1M7 8v8M11 4v16M15 7v10M19 10v4"/></svg>;
 const SoundRadioSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ flexShrink: 0 }}><circle cx="12" cy="12" r="2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>;
+const JourneySVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/><path d="M7 19h7a3.5 3.5 0 0 0 0-7h-4a3.5 3.5 0 0 1 0-7h7"/></svg>;
 const DeepAnalysisSVG = () => <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" style={{ flexShrink: 0 }}><path d="M2 12h3l2-6 3 12 3-14 3 14 2-6h4"/></svg>;
 
 function ContextActionSVG({ icon }: { icon: ContextActionIcon }) {

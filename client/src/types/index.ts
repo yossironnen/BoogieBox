@@ -904,6 +904,14 @@ export interface SoundsLikeResult {
   tracks: SoundsLikeTrack[];
 }
 
+/** A stop on a sound journey: how alike it sounds to the start and to the end (library percentiles, 0–1). */
+export type SoundJourneyTrack = Track & { to_start: number; to_end: number };
+
+/** `GET /tracks/{id}/journey?to=`: the start first and the end last. */
+export interface SoundJourneyResult {
+  tracks: SoundJourneyTrack[];
+}
+
 /** `GET /tracks/{id}/sound-radio`: `tracks` starts with the seed. */
 export interface SoundRadioResult {
   seed: Track;

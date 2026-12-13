@@ -12,7 +12,7 @@ import MobileBottomSheet from './MobileBottomSheet';
 import { useFavourites } from '../../favourites';
 import { isLibraryTrackId } from '../../radioStations';
 import { ArtistChooser } from '../../credits/ArtistChooser';
-import { canSoundsLike, openSoundsLike, startSoundRadio, useSoundProfilesAvailable } from '../../soundsLike/soundsLike';
+import { canSoundsLike, openJourney, openSoundsLike, startSoundRadio, useSoundProfilesAvailable } from '../../soundsLike/soundsLike';
 
 type TrackLike = Track | PlaylistTrack;
 
@@ -291,6 +291,15 @@ export function MobileTrackActionsSheet({
             >
               <span style={styles.actionTitle}>Sound Radio</span>
               <span style={styles.actionMeta}>Play this track, then similar ones</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Journey From Here"
+              style={styles.actionButton}
+              onClick={() => { openJourney(trackId); onClose(); }}
+            >
+              <span style={styles.actionTitle}>Journey From Here</span>
+              <span style={styles.actionMeta}>A path of tracks to a song you pick</span>
             </button>
           </>
         ) : null}

@@ -206,6 +206,11 @@ async fn extensions_are_listed_without_credentials_when_enabled() {
     let root = &json_body(&body)["subsonic-response"];
     assert_eq!(root["status"], "ok");
     assert_eq!(root["openSubsonicExtensions"][0]["versions"][0], 1);
+    assert!(root["openSubsonicExtensions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["name"] == "sonicSimilarity" && x["versions"][0] == 1));
     // Everything else still needs credentials.
     let (_, body) = send(
         fx.app.clone(),
@@ -1707,5 +1712,201 @@ async fn instant_mix_uses_sound_profiles_when_the_seed_has_one() {
     assert_eq!(ids(&album, "similarSongs"), ["t4", "t5"]);
     let artist = fx.rest("getSimilarSongs2", "id=ar1&count=5").await;
     assert_eq!(ids(&artist, "similarSongs2"), ["t2", "t4", "t5"]);
+    crate::sound_profiles::reset_index();
+}
+
+/// Records `test_profile` tilts for these tracks (t4/t5 on a second album by ar2 are added first).
+fn seed_sound_profiles(fx: &Fixture, tilts: &[(&str, u16)]) {
+    let conn = fx.pool.lock().unwrap();
+    conn.execute_batch(
+        "INSERT INTO albums(id, title, artist_id) VALUES ('al2', 'Other Album', 'ar2');
+         INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, duration)
+           VALUES ('t4', 'lib1', 'ar2', 'al2', 'Near', '/x/t4.mp3', 10),
+                  ('t5', 'lib1', 'ar2', 'al2', 'Nearer', '/x/t5.mp3', 10);",
+    )
+    .unwrap();
+    let profiles: Vec<(String, Vec<u8>)> = tilts
+        .iter()
+        .map(|(id, tilt)| (id.to_string(), crate::sound_profiles::test_profile(*tilt)))
+        .collect();
+    boogiebox_db::sound_profiles::record_profiles(
+        &conn,
+        crate::sound_profiles::MODEL_ID,
+        crate::sound_profiles::MODEL_VERSION,
+        &profiles,
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sonic_similar_tracks_lists_sound_matches_with_similarity() {
+    let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+    crate::sound_profiles::reset_index();
+    let fx = Fixture::new("subsonic-sonic-similar").await;
+    seed_sound_profiles(
+        &fx,
+        &[
+            ("t1", 0u16),
+            ("t2", 0x2E66),
+            ("t3", 0x3266),
+            ("t4", 0x3800),
+            ("t5", 0x34CD),
+        ],
+    );
+
+    // The seed's own album is left out; the rest come most alike first, each a full song entry.
+    let value = fx.rest("getSonicSimilarTracks", "id=t1&count=5").await;
+    let matches = value["sonicMatch"].as_array().expect("sonicMatch array");
+    let ids: Vec<&str> = matches
+        .iter()
+        .map(|m| m["entry"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t5", "t4"]);
+    let scores: Vec<f64> = matches
+        .iter()
+        .map(|m| m["similarity"].as_f64().unwrap())
+        .collect();
+    assert!(scores.iter().all(|s| (0.0..=1.0).contains(s)), "{scores:?}");
+    assert!(scores[0] >= scores[1], "{scores:?}");
+    assert_eq!(matches[0]["entry"]["title"], "Nearer");
+    assert!(matches[0]["entry"]["isDir"].is_boolean());
+
+    // count limits the list.
+    let one = fx.rest("getSonicSimilarTracks", "id=t1&count=1").await;
+    assert_eq!(one["sonicMatch"].as_array().unwrap().len(), 1);
+
+    // XML: <sonicMatch similarity="…"><entry id="t5" …/></sonicMatch>.
+    let (status, _, body) = call(
+        &fx,
+        "GET",
+        &format!(
+            "/rest/getSonicSimilarTracks?u=u1&p={}&v=1.16.1&c=test&id=t1&count=5",
+            urlencode(PASSWORD)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let xml = String::from_utf8(body).unwrap();
+    assert!(xml.contains("<sonicMatch similarity=\""), "{xml}");
+    assert!(xml.contains("><entry id=\"t5\""), "{xml}");
+    assert!(xml.contains("</entry></sonicMatch>"), "{xml}");
+
+    // Only songs: an album id, an unknown id and a missing id are errors.
+    assert_eq!(
+        fx.rest("getSonicSimilarTracks", "id=al1").await["error"]["code"],
+        70
+    );
+    assert_eq!(
+        fx.rest("getSonicSimilarTracks", "id=nope").await["error"]["code"],
+        70
+    );
+    assert_eq!(
+        fx.rest("getSonicSimilarTracks", "").await["error"]["code"],
+        10
+    );
+    crate::sound_profiles::reset_index();
+}
+
+#[tokio::test]
+async fn sonic_similar_tracks_without_a_profile_fall_back_to_artist_radio() {
+    let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+    crate::sound_profiles::reset_index();
+    let fx = Fixture::new("subsonic-sonic-fallback").await;
+    let value = fx.rest("getSonicSimilarTracks", "id=t1&count=5").await;
+    let matches = value["sonicMatch"].as_array().expect("sonicMatch array");
+    assert!(!matches.is_empty());
+    for m in matches {
+        assert_eq!(m["similarity"].as_f64(), Some(-1.0));
+        assert!(["t1", "t2", "t3"].contains(&m["entry"]["id"].as_str().unwrap()));
+    }
+    crate::sound_profiles::reset_index();
+}
+
+#[tokio::test]
+async fn find_sonic_path_walks_from_the_start_song_to_the_end_song() {
+    let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+    crate::sound_profiles::reset_index();
+    let fx = Fixture::new("subsonic-sonic-path").await;
+    {
+        let conn = fx.pool.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO artists(id, name) VALUES ('ar3', 'Three'), ('ar4', 'Four'), ('ar5', 'Five');
+             INSERT INTO albums(id, title, artist_id) VALUES ('al3', 'A3', 'ar3'), ('al4', 'A4', 'ar4'),
+                                                             ('al5', 'A5', 'ar5');
+             INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, duration)
+               VALUES ('t6', 'lib1', 'ar3', 'al3', 'Step One', '/x/t6.mp3', 10),
+                      ('t7', 'lib1', 'ar4', 'al4', 'Step Two', '/x/t7.mp3', 10),
+                      ('t8', 'lib1', 'ar5', 'al5', 'Step Three', '/x/t8.mp3', 10),
+                      ('t9', 'lib1', 'ar5', 'al5', 'Unheard', '/x/t9.mp3', 10);",
+        )
+        .unwrap();
+    }
+    // Tilts (f16): t1 0, t6 0.1, t7 0.25, t8 0.375, t4 0.5; t2/t3 share the start's album, t5 the end's.
+    seed_sound_profiles(
+        &fx,
+        &[
+            ("t1", 0u16),
+            ("t2", 0x2E66),
+            ("t3", 0x3266),
+            ("t4", 0x3800),
+            ("t5", 0x34CD),
+            ("t6", 0x2E66),
+            ("t7", 0x3400),
+            ("t8", 0x3600),
+        ],
+    );
+
+    let value = fx
+        .rest("findSonicPath", "startSongId=t1&endSongId=t4&count=5")
+        .await;
+    let matches = value["sonicMatch"].as_array().expect("sonicMatch array");
+    let ids: Vec<&str> = matches
+        .iter()
+        .map(|m| m["entry"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["t1", "t6", "t7", "t8", "t4"]);
+    let scores: Vec<f64> = matches
+        .iter()
+        .map(|m| m["similarity"].as_f64().unwrap())
+        .collect();
+    assert_eq!(scores[0], 1.0);
+    assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
+
+    // Fewer usable tracks than asked: still start … end.
+    let long = fx
+        .rest("findSonicPath", "startSongId=t1&endSongId=t4&count=40")
+        .await;
+    let long_ids: Vec<&str> = long["sonicMatch"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["entry"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(long_ids.first(), Some(&"t1"));
+    assert_eq!(long_ids.last(), Some(&"t4"));
+
+    let error = |v: &Json| (v["error"]["code"].clone(), v["error"]["message"].clone());
+    let no_profile = fx
+        .rest("findSonicPath", "startSongId=t1&endSongId=t9")
+        .await;
+    assert_eq!(error(&no_profile).0, 0);
+    assert!(error(&no_profile).1.as_str().unwrap().contains("end song"));
+    let same = fx
+        .rest("findSonicPath", "startSongId=t1&endSongId=t1")
+        .await;
+    assert_eq!(error(&same).0, 0);
+    assert_eq!(
+        error(
+            &fx.rest("findSonicPath", "startSongId=al1&endSongId=t4")
+                .await
+        )
+        .0,
+        70
+    );
+    assert_eq!(
+        error(&fx.rest("findSonicPath", "startSongId=t1").await).0,
+        10
+    );
     crate::sound_profiles::reset_index();
 }

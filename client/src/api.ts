@@ -589,6 +589,16 @@ export const api = {
       limit,
       library_ids: encodeLibraryIdsParam(libraryIds),
     }),
+  /**
+   * A sound journey from one track to another (both ends included). Rejects with `no_profile_start`,
+   * `no_profile_end` or `same_song`.
+   */
+  soundJourney: (trackId: ApiEntityId, to: ApiEntityId, count?: number, libraryIds?: ApiEntityId[]) =>
+    get<import('./types').SoundJourneyResult>(`/tracks/${trackId}/journey`, {
+      to: String(to),
+      count,
+      library_ids: encodeLibraryIdsParam(libraryIds),
+    }),
   artistRadio: (artistId: ApiEntityId, options: Partial<ArtistRadioOptions> & { limit?: number } = {}) =>
     get<ArtistRadioResponse>(`/artists/${artistId}/radio`, {
       limit: options.limit ?? 100,

@@ -176,6 +176,8 @@ describe('MobileActionSheets', () => {
     expect(await screen.findByRole('button', { name: 'Sounds Like This' })).toBeInTheDocument();
     expect(screen.getByText('Tracks with a similar sound')).toBeInTheDocument();
     expect(screen.getByText('Play this track, then similar ones')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Journey From Here' })).toBeInTheDocument();
+    expect(screen.getByText('A path of tracks to a song you pick')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sound Radio' }));
     window.removeEventListener(SOUNDS_LIKE_EVENT, listener);
     expect(seen).toEqual([{ trackId: '22', mode: 'radio' }]);

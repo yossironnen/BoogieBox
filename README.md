@@ -133,6 +133,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 ### 🌌 Discover More Music
 
 - Smart playlists pick tracks by rules you set (genre, rating, plays, date added and more) and stay up to date on their own; start one from a genre or an idea on the home screen
+- Sounds Like This, Sound Radio and Sound Journeys find music by how it sounds, from the sound profiles of Deep Analysis 2.0: a Sound Journey builds a path of tracks from one song to another, a small step at a time
 - Genre Galaxy visualizes relationships between your favorite genres and artists
 - Artist bios, top songs and similar artists from MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB
 - Personalized home screen featuring listening trends, statistics, and recommendations
@@ -206,7 +207,7 @@ BoogieBox speaks the Subsonic/OpenSubsonic API, so apps built for Subsonic serve
 
 - **Turn it on:** an admin enables it in Settings → Advanced → Subsonic apps. It is off by default.
 - **Sign in:** each user sets a Subsonic password in User Settings → Connected apps (it is separate from the PIN). Apps that support OpenSubsonic API keys can use a key created there instead. Connected apps also shows the server address and username to enter.
-- **What works:** browsing, search, streaming (original file, or MP3, Opus or AAC at a lower bitrate), offline downloads, cover art, playlists, stars (BoogieBox Favourites), ratings, lyrics, Instant Mix, scrobbling, now playing, internet radio, a play queue that follows you between apps and the BoogieBox web player, library rescans, your rendered BoogieMix mixes, and a jukebox mode that plays on a Play On speaker.
+- **What works:** browsing, search, streaming (original file, or MP3, Opus or AAC at a lower bitrate), offline downloads, cover art, playlists, stars (BoogieBox Favourites), ratings, lyrics, Instant Mix, sound-alike songs and song-to-song paths (OpenSubsonic `sonicSimilarity`), scrobbling, now playing, internet radio, a play queue that follows you between apps and the BoogieBox web player, library rescans, your rendered BoogieMix mixes, and a jukebox mode that plays on a Play On speaker.
 - **Tested with:** Amperfy (iOS). Other Subsonic apps such as Symfonium, Feishin and DSub should work but have not been tested yet.
 - **Away from home:** download music in the app while you are on your home network. BoogieBox is not meant to be reachable from the internet (see the Security Notice).
 
