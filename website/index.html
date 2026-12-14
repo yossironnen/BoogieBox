@@ -33,14 +33,14 @@
 
     <main id="top">
       <section class="hero" aria-labelledby="hero-title">
-        <img class="hero-image" src="assets/screenshots/home_screen1.png" alt="BoogieBox home dashboard showing music recommendations and library activity">
+        <img class="hero-image" src="assets/screenshots/home_screen1.png" alt="BoogieBox Home with the album you were last playing, recent albums, and Let's Boogie! listening streaks, time, and top artist">
         <div class="hero-shade"></div>
         <div class="hero-content">
           <div class="hero-mark">
             <img src="assets/boogiebox.png" alt="">
             <span>Self-hosted music for Windows &amp; Linux</span>
           </div>
-          <a class="hero-news" href="#boogiemix"><strong>New</strong> Deep Analysis 2.0: a smarter BoogieMix and Sounds Like This →</a>
+          <a class="hero-news" href="#boogiemix"><strong>New</strong> Sound Journeys: a path of tracks from one song to another →</a>
           <h1 id="hero-title">BoogieBox</h1>
           <p>Self hosted music server with AI DJ Mix builder.</p>
           <div class="hero-actions">
@@ -59,7 +59,7 @@
           <article>
             <span class="feature-number">01</span>
             <h3>Rediscover</h3>
-            <p>Explore artists, albums, listening history, ratings, favourites, and genres, or start an Artist Radio built from similar artists and matching moods.</p>
+            <p>Explore artists, albums, listening history, ratings, favourites, and genres, start an Artist Radio built from similar artists and matching moods, or take a Sound Journey from one song to another.</p>
           </article>
           <article>
             <span class="feature-number">02</span>
@@ -69,7 +69,7 @@
           <article>
             <span class="feature-number">03</span>
             <h3>Keep it local</h3>
-            <p>Run it on Windows or Linux, stream across your local network to browsers, phone apps, and speakers, and enrich your library with optional metadata providers - no fees required.</p>
+            <p>Run it on Windows or Linux, stream across your local network to browsers, phone apps, and speakers, and get album covers, artist photos, and album details from free sources, no keys or fees required.</p>
           </article>
         </div>
       </section>
@@ -88,7 +88,7 @@
             <li>Precise vocal cue points so transitions never cut mid-lyric</li>
             <li>Choose mix style (club, long build, and other)</li>
             <li>Set up deep analysis from Settings, with GPU support</li>
-            <li>Play the mixes or download them</li>
+            <li>Play the mixes or download them, as MP3 or lossless FLAC</li>
           </ul>
         </div>
         <button class="image-button" type="button" data-lightbox="assets/screenshots/boogiemix.png" aria-label="Open BoogieMix screenshot">
@@ -102,10 +102,10 @@
             <figcaption><strong>Sounds Like This</strong><span>Pick a track and get the 50 that sound closest to it, or start Sound Radio.</span></figcaption>
           </figure>
           <figure>
-            <button class="image-button" type="button" data-lightbox="assets/screenshots/deep_analysis_2.png" aria-label="Open Deep Analysis 2.0 settings screenshot">
-              <img src="assets/screenshots/deep_analysis_2.png" alt="The Deep Analysis 2.0 card in Settings: Ready on the GPU, sound model ready, 1,600 of 4,668 tracks have a sound profile">
+            <button class="image-button" type="button" data-lightbox="assets/screenshots/sound_journey.png" aria-label="Open Sound Journey screenshot">
+              <img src="assets/screenshots/sound_journey.png" alt="A Sound Journey from Kate Bush's Running Up That Hill to Portishead's Glory Box: 25 tracks, with buttons to play, queue, or save it as a playlist">
             </button>
-            <figcaption><strong>Deep Analysis 2.0</strong><span>Set it up in Settings and watch the sound profiles fill in.</span></figcaption>
+            <figcaption><strong>Sound Journeys</strong><span>Pick where you want to end up and get a path of tracks that changes a little at a time.</span></figcaption>
           </figure>
         </div>
       </section>
@@ -446,9 +446,9 @@
         <div class="gallery">
           <figure>
             <button class="image-button" type="button" data-lightbox="assets/screenshots/home_screen2.png" aria-label="Open home dashboard screenshot">
-              <img src="assets/screenshots/home_screen2.png" alt="BoogieBox home dashboard with playlists, top rated, and genres">
+              <img src="assets/screenshots/home_screen2.png" alt="BoogieBox Home with playlists, favourites, top rated, and genres">
             </button>
-            <figcaption><strong>Start at home</strong><span>Playlists, top rated picks, and your genres on one dashboard.</span></figcaption>
+            <figcaption><strong>Start at home</strong><span>Playlists, favourites, top rated picks, and your genres on one dashboard.</span></figcaption>
           </figure>
           <figure>
             <button class="image-button" type="button" data-lightbox="assets/screenshots/artist_credits.png" aria-label="Open artist credits screenshot">
@@ -514,7 +514,7 @@
         </div>
         <div class="detail-list">
           <div><span>Playback</span><p>MP3, FLAC, M4A (AAC and ALAC), OGG, OPUS, WAV, AAC, WMA, and AIFF. Hi-Res and bit-perfect output to your DAC in the Windows desktop app.</p></div>
-          <div><span>Analysis</span><p>Waveforms, BPM and key detection, Sonic Fingerprint stem analysis, listening history, and optional Deep Analysis 2.0 with Demucs: beat grids, stems, and sound profiles for BoogieMix and Sounds Like This.</p></div>
+          <div><span>Analysis</span><p>Waveforms, BPM and key detection, Sonic Fingerprint stem analysis, listening history, and optional Deep Analysis 2.0 with Demucs: beat grids, stems, and sound profiles for BoogieMix, Sounds Like This, and Sound Journeys.</p></div>
           <div><span>Connected</span><p>Subsonic/OpenSubsonic apps, Play On to UPnP/DLNA speakers, a built-in DLNA server, Libre.fm, ListenBrainz, and own-server scrobbling, internet radio, lyrics, metadata enrichment, and mobile access.</p></div>
           <div><span>Library care</span><p>Automatic backups with one-click restore, M3U/M3U8 playlist import, volume levelling with ReplayGain, and scans that never wipe tracks from an offline drive.</p></div>
           <div><span>Built with</span><p>Rust, React, TypeScript, Tauri 2, SQLite, and FFmpeg.</p></div>

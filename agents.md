@@ -81,6 +81,9 @@ loudness_analysis.rs — volume levelling: ebur128 measurement of untagged track
 lane_failures.rs — waveform/BPM/loudness lanes give up on a file after 3 failures (until restart)  
 post_scan.rs — async post-scan lanes (art caching, artist ids, lyrics, Discogs album metadata)  
 mix_worker.rs — BoogieMix render + AI planner + deep-analysis Python orchestration  
+demucs_host.rs — resident Demucs process(es) for deep analysis (model loaded once; worker requests relayed over stdio)  
+sound_profiles.rs — Deep Analysis 2.0 sound profiles: background lane, in-memory index, Sounds Like This / Sound Radio, BoogieMix sound term  
+sound_journey.rs — Sound Journeys: path of tracks between two songs (`/api/tracks/{id}/journey`, Subsonic `findSonicPath`)  
 musicbrainz_gate.rs — one paced queue for every MusicBrainz request (user lookups before background passes)  
 dlna.rs — SSDP + Axum DLNA server, ContentDirectory Browse, audio streaming  
 media_serve.rs — shared ranged serving + MP3/WAV transcodes (browser, DLNA, Play On)  
@@ -95,11 +98,14 @@ shutdown_event.rs — lets the Windows tray launcher stop the server
 bin/boogiebox.rs — Windows tray launcher (`boogiebox.exe`)  
 activity.rs — admin Activity page: live transfer tracking (byte-counted responses), download sessions, web player heartbeats, persisted 7-day history, snapshot builder  
 scrobbling/ — Libre.fm, ListenBrainz and own-server (Maloja, Koito) scrobble forwarder (encrypted per-user accounts, queued delivery with retries, Libre.fm sign-in)  
-providers.rs — Discogs, Deezer, Spotify, LRCLIB, lyrics.ovh  
+providers.rs — Discogs, Deezer, Spotify, Cover Art Archive, LRCLIB, lyrics.ovh  
+provider_order.rs — metadata source order per data kind (built-in or the admin's custom order; ADR-0016)  
+album_art_sources.rs / artist_photo_sources.rs — album cover and artist photo chains (local first, then providers in order)  
+album_details.rs — album release type, label, styles, year from providers in order (radio metadata scheduler)  
 artwork_cache.rs — SHA-1 cache-key shards, UUID v7 markers, folder.jpg discovery  
 image_thumb.rs — JPEG thumbnail generation (pure Rust `image` crate)  
 deep_analysis.rs — Python/Demucs/Torch capability detection and job orchestration  
-routes/ — Axum route modules per domain (admin, auth, settings, library [libraries/scans/schedules], music, playlist, playback, crossfade, artwork, provider, boogiemix, dlna, remote, remote_session, subsonic [Subsonic password + API key management], favourites, radio [internet radio + stream relay], scrobble [scrobbling accounts], activity [admin Activity snapshot + SSE, heartbeat, admin mix cancel], backup, log [admin Logs], loudness)
+routes/ — Axum route modules per domain (admin, auth, settings, library [libraries/scans/schedules], music, playlist, playback, crossfade, artwork, provider, boogiemix, dlna, remote, remote_session, subsonic [Subsonic password + API key management], favourites, radio [internet radio + stream relay], scrobble [scrobbling accounts], activity [admin Activity snapshot + SSE, heartbeat, admin mix cancel], backup, log [admin Logs], loudness, play_queue [saved play queue shared with Subsonic])
 
 
 ### Client (`client/src`)
@@ -113,6 +119,9 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `components/SettingsPage.tsx` — settings/admin surfaces  
 `components/ActivityView.tsx` — admin Activity page (desktop)  
 `activity/` — Activity feed (SSE + polling fallback), web player heartbeat, types, wording  
+`playQueue/` — saved play queue: restore paused after sign-in, saves, position beacons, pick-up from another device  
+`soundsLike/` — Sounds Like This, Sound Radio, Sound Journey panel (desktop + mobile)  
+`components/SettingsNav.tsx` — Settings section list in the left bar (Personal/Server/System, Advanced drill-down with status hints) + settings search  
 `smartPlaylistRules.ts` — smart playlist rule model, validation, wording (desktop + mobile)  
 `components/SmartPlaylistEditor.tsx` — smart playlist rules editor with live preview  
 `components/PlaylistImport.tsx` — M3U/M3U8 import preview  

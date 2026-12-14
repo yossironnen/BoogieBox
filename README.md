@@ -30,6 +30,10 @@ Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSu
 
 ![BoogieMix](docs/Screenshots/boogiemix.png)
 
+### Sound Journeys
+
+![A Sound Journey from Running Up That Hill to Glory Box, 25 tracks that move a little at a time](docs/Screenshots/sound_journey.png)
+
 ### Smart Playlists
 
 ![Smart playlist rules editor with a live preview](docs/Screenshots/smart_playlist_rules.png)
@@ -97,7 +101,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - AI-assisted mix generation
 - Optional deep-analysis mode for advanced track matching
 - Fully local processing
-- Downloadable rendered mixes
+- Downloadable rendered mixes, as MP3 or lossless FLAC
 
 ---
 
@@ -136,7 +140,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - Sounds Like This, Sound Radio and Sound Journeys find music by how it sounds, from the sound profiles of Deep Analysis 2.0: a Sound Journey builds a path of tracks from one song to another, a small step at a time
 - Genre Galaxy visualizes relationships between your favorite genres and artists
 - Artist bios, top songs and similar artists from MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB
-- Personalized home screen featuring listening trends, statistics, and recommendations
+- Personalized home screen: pick up the album you were last playing, your listening streaks and daily listening time, top artist, recent albums, and recommendations
 
 ### 📱 Mobile Friendly
 
@@ -170,7 +174,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - Local and network library support
 - Scheduled backups and one-click restore, including moving to a new machine
 - Safe scans: an offline drive or NAS never wipes its tracks from your library
-- Admin tools: a live Activity page and a server log viewer in Settings
+- Settings grouped in the sidebar with a search box; admin tools include a live Activity page and a server log viewer
 - Windows desktop app with automatic server discovery and a Hi-Res output: bit-perfect playback to your DAC at each file's own sample rate and bit depth (WASAPI exclusive mode), gapless, with Windows media controls
 
 ---

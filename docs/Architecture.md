@@ -27,7 +27,7 @@ Important server modules:
 
 - `src/main.rs`: process entry, Tokio runtime, and graceful shutdown.
 - `src/lib.rs`: `AppState`, route mounting, setup and database-switch flow, middleware, and static client delivery.
-- `src/routes/`: grouped API routes for auth, libraries/scans/schedules, music, playlists, settings, artwork, playback, crossfade, DLNA, Play On, providers, admin, BoogieMix, Subsonic credentials (passwords and API keys), favourites, internet radio, scrobbling accounts, Activity, backups, admin logs, and volume levelling.
+- `src/routes/`: grouped API routes for auth, libraries/scans/schedules, music, playlists, settings, artwork, playback, crossfade, DLNA, Play On, providers, admin, BoogieMix, Subsonic credentials (passwords and API keys), favourites, internet radio, scrobbling accounts, Activity, backups, admin logs, volume levelling, and the saved play queue (`routes/play_queue_routes.rs`: `GET`/`PUT /api/play-queue`, `POST /api/play-queue/position`; the web player's queue lives in the same per-user row as Subsonic's saved play queue, with a revision so a page that fell behind another device stops saving over it).
 - `src/auth.rs`: PIN hashing, sessions, brute-force tracking, and Axum auth extractors.
 - `src/cors.rs`: local/LAN origin allowlist.
 - `src/media_serve.rs`: shared ranged file serving and MP3/WAV transcodes for browser playback, DLNA, and Play On.
@@ -55,11 +55,14 @@ Important server modules:
 - `src/bpm_analysis.rs`: BPM analysis.
 - `src/loudness_analysis.rs`: volume levelling. Measures tracks without ReplayGain tags, and BoogieMix mixes, with FFmpeg's ebur128 filter into `track_loudness`; the web player applies the gain, and Play On and Subsonic transcodes can too.
 - `src/lane_failures.rs`: shared by the waveform, BPM and loudness passes: a file that fails 3 times is left alone until restart; a missing file is only skipped for an hour.
-- `src/mix_worker.rs`: BoogieMix planning and rendering.
+- `src/mix_worker.rs`: BoogieMix planning and rendering (MP3 320 or 16-bit FLAC per job); before ordering, a mix gives its own tracks sound profiles (`sound_profiles::profile_mix_tracks`, up to 180 s). The filter graph goes to FFmpeg in a temp file, so long playlists fit the Windows command line.
 - `src/beat_grid.rs`: beat-grid detection used for BoogieMix transitions.
 - `src/mix_priority_gate.rs`: BoogieMix job priority/concurrency gating.
 - `src/story_image.rs`: BoogieMix story image generation.
-- `src/deep_analysis.rs`: optional BoogieMix deep-analysis queueing and status.
+- `src/deep_analysis.rs`: optional BoogieMix deep-analysis queueing and status. The Python worker runs madmom (key + beat grid in one process, `madmom_runner.py`) beside the stem separation when the CPU has cores to spare.
+- `src/demucs_host.rs`: with a GPU, one resident Demucs process per running analysis (model loaded once; idle 5 min, replaced after 500 requests); the worker's separation requests are checked and relayed to it over stdio.
+- `src/sound_profiles.rs`: Deep Analysis 2.0 sound profiles (PANNs embeddings in `track_sound_profiles`): background lane, in-memory index, Sounds Like This / Sound Radio, library similarity percentiles, and the sound term in the BoogieMix order.
+- `src/sound_journey.rs`: Sound Journeys: a path of tracks between two songs along slerp waypoints between their profiles (progress + continuity scoring, at most 2 per artist, never twice in a row) for `/api/tracks/{id}/journey` and Subsonic `findSonicPath`.
 - `src/artist_radio.rs`: Artist Radio queue building.
 - `src/similar_artists.rs`: locally-owned similar-artist resolution.
 - `src/radio_metadata.rs`: background MusicBrainz/ListenBrainz tag, mood-tag and popularity collection.
@@ -97,6 +100,9 @@ Important client modules:
 - `client/src/smartPlaylistRules.ts`: smart playlist rule model, validation and wording, shared by the desktop and mobile editors.
 - `client/src/playlistImport.ts`: M3U/M3U8 import helpers.
 - `client/src/activity/`: Activity feed (SSE with polling fallback) and the web player heartbeat.
+- `client/src/playQueue/`: the saved play queue: restore after sign-in (paused at the saved position), debounced saves, position beacons, picking up a newer queue from another device.
+- `client/src/soundsLike/`: Sounds Like This, Sound Radio and the Sound Journey panel (desktop modal, mobile sheet).
+- `client/src/components/SettingsNav.tsx`: the Settings section list (Personal / Server / System, the Advanced drill-down with status hints) shown in the app's left bar, and the settings search.
 - `client/src/types/`: shared TypeScript payload types.
 - `client/src/version.ts`: app version displayed by the client.
 
