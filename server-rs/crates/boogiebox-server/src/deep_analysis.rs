@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, BufReader},
     process::Command,
     time::timeout,
 };
@@ -174,6 +174,8 @@ async fn run_tick(
     // leaves the environment alone.)
     if crate::boogiemix_setup::hub().is_rebuilding() {
         *last_runtime = None;
+        // Idle Demucs hosts run from the environment being rebuilt.
+        crate::demucs_host::shutdown_all();
         return;
     }
     let settings = match on_db(state, load_settings).await {
@@ -537,9 +539,9 @@ async fn process_job(
     // coupling never held technically either: madmom has no GPU backend, so the
     // GPU was never what made it affordable.
     //
-    // The cost is real but bounded and now parallelised over the model
-    // ensemble in the worker (~11-14s for a 9-minute track here, ~3x faster
-    // than before). `run_python_worker_with_debug` is already given a budget of
+    // The cost is real but bounded: the model ensemble runs side by side in
+    // one process (madmom_batch.py, ~4 s for a 4-minute track here), beside
+    // the separation when the machine has CPUs to spare. `run_python_worker_with_debug` is already given a budget of
     // `max(duration * 5s, base)`, so a machine slow enough to matter fails
     // cleanly on that timeout rather than hanging, and `boogiemixUseMadmom`
     // stays as the honest switch for anyone who still wants it off.
@@ -550,6 +552,8 @@ async fn process_job(
         job.id,
         settings.use_madmom
     );
+    // Demucs runs in a resident host process (demucs_host.rs) that keeps its model loaded between tracks.
+    let demucs_via_host = demucs_model != MODEL_HPSS && host_script_path().is_some();
     let payload = serde_json::json!({
         "track_id": job.track_id,
         "file_path": job.file_path,
@@ -560,6 +564,18 @@ async fn process_job(
         "use_madmom": use_madmom,
         "cleanup_temp": settings.cleanup_temp,
         "temp_root": settings.temp_dir,
+        "demucs_via_host": demucs_via_host,
+        // The worker sizes how much of one analysis runs at once by the CPUs per running analysis.
+        "max_concurrent": settings.max_concurrent,
+    });
+    let host = demucs_via_host.then(|| HostContext {
+        python: python.clone(),
+        rules: crate::demucs_host::RequestRules {
+            job_file: job.file_path.clone(),
+            temp_dir: settings.temp_dir.clone(),
+            model: demucs_model.to_string(),
+            device: if use_gpu { "cuda" } else { "cpu" }.to_string(),
+        },
     });
     let analysis_secs = job.duration.unwrap_or(300.0);
     let effective_timeout_ms = ((analysis_secs * 5_000.0) as u64).max(settings.timeout_ms);
@@ -588,6 +604,7 @@ async fn process_job(
         dbg,
         &job.id.to_string(),
         &cancel,
+        host,
     )
     .await?;
     let processing_ms = start.elapsed().as_millis().min(i64::MAX as u128) as i64;
@@ -889,6 +906,41 @@ fn json_field(output: &Value, key: &str, fallback: &str) -> String {
     }
 }
 
+/// What a job's worker needs to have its separations run on a resident Demucs host.
+struct HostContext {
+    python: PythonInvocation,
+    rules: crate::demucs_host::RequestRules,
+}
+
+/// The environment every BoogieMix Python process gets from the server (worker and Demucs host).
+fn apply_python_env(cmd: &mut Command) {
+    let model_cache_dir = model_cache_path();
+    cmd.env("TORCH_HOME", &model_cache_dir)
+        .env("XDG_CACHE_HOME", &model_cache_dir)
+        // Disable numba JIT to prevent LLVM cache-write hangs on first run on clean machines.
+        .env("NUMBA_DISABLE_JIT", "1")
+        // Prevent OpenBLAS/OMP from spinning up thread pools when spawned from Rust —
+        // on Windows this can deadlock during numpy initialization in a subprocess.
+        .env("OMP_NUM_THREADS", "1")
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .env("MKL_NUM_THREADS", "1")
+        .env("BLAS_NUM_THREADS", "1");
+    // madmom (the beat grid) and the worker's own ffmpeg/ffprobe calls run them by name, and the Windows service
+    // has no FFmpeg on PATH: without this every beat grid came back empty.
+    if let Some(path) = crate::ffmpeg::path_with_ffmpeg() {
+        cmd.env("PATH", path);
+    }
+}
+
+/// The Demucs host command (`demucs_host.py` beside the worker), or None when the script is missing.
+fn host_command(python: &PythonInvocation) -> Option<Command> {
+    let script = host_script_path()?;
+    let mut cmd = Command::new(&python.command);
+    cmd.args(&python.base_args).arg(script);
+    apply_python_env(&mut cmd);
+    Some(cmd)
+}
+
 async fn run_python_worker_with_debug(
     python: &PythonInvocation,
     payload: &Value,
@@ -896,12 +948,15 @@ async fn run_python_worker_with_debug(
     dbg: bool,
     job_id: &str,
     cancel: &CancellationToken,
+    host: Option<HostContext>,
 ) -> Result<Value, String> {
     use tokio::io::AsyncWriteExt;
     let script = worker_script_path().ok_or_else(|| "worker_script_missing".to_string())?;
     let mut args = python.base_args.clone();
     args.push(script.display().to_string());
-    let payload_bytes = payload.to_string().into_bytes();
+    // One line: with a Demucs host the worker keeps reading stdin for the host's replies.
+    let mut payload_bytes = payload.to_string().into_bytes();
+    payload_bytes.push(b'\n');
 
     dlog!(
         dbg,
@@ -918,12 +973,12 @@ async fn run_python_worker_with_debug(
         timeout_ms
     );
 
-    let model_cache_dir = model_cache_path();
     dlog!(
         dbg,
-        "[boogiemix:deep] job {} — TORCH_HOME={:?}",
+        "[boogiemix:deep] job {} — TORCH_HOME={:?} demucs_host={}",
         job_id,
-        model_cache_dir
+        model_cache_path(),
+        host.is_some()
     );
 
     let mut cmd = Command::new(&python.command);
@@ -931,22 +986,8 @@ async fn run_python_worker_with_debug(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env("TORCH_HOME", &model_cache_dir)
-        .env("XDG_CACHE_HOME", &model_cache_dir)
-        // Disable numba JIT to prevent LLVM cache-write hangs on first run on clean machines.
-        .env("NUMBA_DISABLE_JIT", "1")
-        // Prevent OpenBLAS/OMP from spinning up thread pools when spawned from Rust —
-        // on Windows this can deadlock during numpy initialization in a subprocess.
-        .env("OMP_NUM_THREADS", "1")
-        .env("OPENBLAS_NUM_THREADS", "1")
-        .env("MKL_NUM_THREADS", "1")
-        .env("BLAS_NUM_THREADS", "1");
-    // madmom (the beat grid) and the worker's own ffmpeg/ffprobe calls run them by name, and the Windows service
-    // has no FFmpeg on PATH: without this every beat grid came back empty.
-    if let Some(path) = crate::ffmpeg::path_with_ffmpeg() {
-        cmd.env("PATH", path);
-    }
+        .kill_on_drop(true);
+    apply_python_env(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|e| {
         tracing::error!("[boogiemix:deep] job {} — spawn failed: {e}", job_id);
@@ -960,15 +1001,20 @@ async fn run_python_worker_with_debug(
         pid
     );
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let write_result = stdin.write_all(&payload_bytes).await;
+    let mut stdin = child.stdin.take();
+    if let Some(writer) = stdin.as_mut() {
+        let write_result = writer.write_all(&payload_bytes).await;
+        let _ = writer.flush().await;
         dlog!(
             dbg,
             "[boogiemix:deep] job {} — stdin write result: {:?}",
             job_id,
             write_result.is_ok()
         );
-        // EOF signals the worker to start processing
+    }
+    if host.is_none() {
+        // EOF signals the worker to start processing; with a Demucs host stdin stays open for its replies.
+        stdin = None;
     }
     dlog!(
         dbg,
@@ -993,32 +1039,56 @@ async fn run_python_worker_with_debug(
         buf
     });
 
-    // Collect stdout and wait for exit under the timeout, unless higher-priority
-    // work preempts this job first.
-    let mut stdout_buf = Vec::new();
+    // Collect stdout (answering the worker's Demucs requests on the way) and wait for exit under the timeout,
+    // unless higher-priority work preempts this job first. A request still running on a host when the job is
+    // preempted or times out is dropped, which stops that host.
+    let stdout = child.stdout.take();
+    let host_ref = host.as_ref();
+    let serve = move |request| async move {
+        match host_ref {
+            Some(h) => {
+                crate::demucs_host::serve_request(
+                    &h.python.command,
+                    || host_command(&h.python),
+                    &h.rules,
+                    request,
+                )
+                .await
+            }
+            None => serde_json::json!({"ok": false, "error": "no demucs host for this job"}),
+        }
+    };
+    let mut worker_output = String::new();
     let wait_result = tokio::select! {
         biased;
         _ = cancel.cancelled() => None,
         result = timeout(Duration::from_millis(timeout_ms), async {
-            if let Some(mut stdout) = child.stdout.take() {
-                let _ = stdout.read_to_end(&mut stdout_buf).await;
+            if let Some(stdout) = stdout {
+                match crate::demucs_host::relay(BufReader::new(stdout), stdin.as_mut(), serve).await {
+                    Ok(output) => worker_output = output,
+                    Err(e) => tracing::warn!("[boogiemix:deep] job {} — reading the worker failed: {e}", job_id),
+                }
             }
             child.wait().await
         }) => Some(result),
     };
+    drop(stdin);
 
     let Some(wait_result) = wait_result else {
-        // Kill the worker so its slot (and CPU/GPU) frees up immediately; the job
+        // Kill the worker (and the madmom runs it started) so its slot (and CPU/GPU) frees up immediately; the job
         // itself is returned to the pending queue by the caller.
         tracing::info!(
             "[boogiemix:deep] job {} — preempted, killing python (pid={:?})",
             job_id,
             pid
         );
-        let _ = child.kill().await;
+        crate::boogiemix_setup::kill_tree(&mut child).await;
         let _ = stderr_task.await;
         return Err(PREEMPTED.to_string());
     };
+    if wait_result.is_err() {
+        crate::boogiemix_setup::kill_tree(&mut child).await;
+    }
 
     let stderr_raw = stderr_task.await.unwrap_or_default();
 
@@ -1037,7 +1107,7 @@ async fn run_python_worker_with_debug(
             Err(e.to_string())
         }
         Ok(Ok(status)) => {
-            let stdout_len = stdout_buf.len();
+            let stdout_len = worker_output.len();
             dlog!(
                 dbg,
                 "[boogiemix:deep] job {} — exit_status={} stdout_bytes={} stderr_bytes={}",
@@ -1047,7 +1117,7 @@ async fn run_python_worker_with_debug(
                 stderr_raw.len()
             );
             if status.success() {
-                let stdout = String::from_utf8_lossy(&stdout_buf);
+                let stdout = worker_output.as_str();
                 let parse_result = serde_json::from_str(stdout.trim());
                 match parse_result {
                     Ok(v) => {
@@ -1344,6 +1414,14 @@ fn worker_script_path() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// `demucs_host.py` beside the worker script (an install from before 0.9.228 has no host and keeps one Demucs
+/// process per separation).
+fn host_script_path() -> Option<PathBuf> {
+    worker_script_path()
+        .map(|worker| worker.with_file_name("demucs_host.py"))
+        .filter(|path| path.is_file())
 }
 
 pub(crate) fn model_cache_path() -> PathBuf {
@@ -1725,5 +1803,64 @@ mod tests {
         assert_eq!(updated.max_concurrent, 3);
         assert_eq!(updated.preferred_model, MODEL_LIGHT);
         assert_eq!(updated.background_mode, "all_music");
+    }
+    /// Two real deep analyses through the worker, the Demucs host and the relay, on the BoogieMix Python:
+    /// `BOOGIEMIX_REAL_TRACK=<audio file> cargo test -p boogiebox-server real_worker_with_a_demucs_host -- --ignored
+    /// --nocapture`. Needs a GPU. The second analysis reuses the host the first one started.
+    #[tokio::test]
+    #[ignore = "needs the BoogieMix Python, a GPU and BOOGIEMIX_REAL_TRACK"]
+    async fn real_worker_with_a_demucs_host() {
+        let track = std::env::var("BOOGIEMIX_REAL_TRACK").expect("BOOGIEMIX_REAL_TRACK");
+        let python = detect_python_with_debug(false)
+            .await
+            .expect("BoogieMix Python");
+        let temp_dir = std::env::temp_dir().join("boogiemix-demucs-harness");
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        for run in 1..=2 {
+            let payload = serde_json::json!({
+                "track_id": format!("harness-{run}"),
+                "file_path": track,
+                "demucs_model": MODEL_HEAVY,
+                "use_gpu": true,
+                "use_madmom": true,
+                "cleanup_temp": true,
+                "temp_root": temp_dir,
+                "demucs_via_host": true,
+                "max_concurrent": 1,
+            });
+            let host = HostContext {
+                python: python.clone(),
+                rules: crate::demucs_host::RequestRules {
+                    job_file: track.clone(),
+                    temp_dir: temp_dir.clone(),
+                    model: MODEL_HEAVY.into(),
+                    device: "cuda".into(),
+                },
+            };
+            let start = Instant::now();
+            let output = run_python_worker_with_debug(
+                &python,
+                &payload,
+                30 * 60_000,
+                false,
+                "harness",
+                &CancellationToken::new(),
+                Some(host),
+            )
+            .await
+            .expect("worker output");
+            println!(
+                "run {run}: {:.1} s, used_demucs={} beat_grid={} key={}",
+                start.elapsed().as_secs_f64(),
+                output["used_demucs"],
+                output["beat_grid_status"],
+                output["key_neural"]["camelot"],
+            );
+            assert_eq!(output["used_demucs"], serde_json::json!(true), "{output}");
+            assert_eq!(output["beat_grid_status"], serde_json::json!("ok"));
+            assert_eq!(crate::demucs_host::idle_count(), 1);
+        }
+        crate::demucs_host::shutdown_all();
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }

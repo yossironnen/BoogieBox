@@ -46,6 +46,7 @@ pub mod credit_tags;
 pub mod db_maintenance;
 pub mod db_warmup;
 pub mod deep_analysis;
+pub mod demucs_host;
 pub mod dlna;
 pub mod embedded_art;
 pub mod event_log;

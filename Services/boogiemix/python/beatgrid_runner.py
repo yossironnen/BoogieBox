@@ -83,8 +83,22 @@ def _pack(beats_list, downbeats, real):
     }
 
 
+def _rnn(processor):
+    """A madmom RNN processor with its network ensemble run side by side (madmom_batch.py) when it can be."""
+    try:
+        import madmom_batch
+        if not madmom_batch.batch_ensemble(processor):
+            print("[beatgrid] networks not batchable; using madmom's own loop", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - madmom's own loop still works
+        print(f"[beatgrid] batching failed, using madmom's own loop: {exc}", file=sys.stderr)
+    return processor
+
+
 def detect(file_path):
     """Real downbeats when the downbeat tracker works, beats-only otherwise.
+
+    `file_path` is an audio file or a madmom Signal already decoded at 44.1 kHz mono (madmom_runner.py decodes
+    once for the beat grid and the key).
 
     Downbeat tracking reports which beat of the bar each beat is, which is what
     a transition needs: the every-4th-beat approximation it replaces put bar one
@@ -93,10 +107,11 @@ def detect(file_path):
     fallback is flagged `downbeats_real: false` so the renderer knows not to
     claim the bars line up.
 
-    Deliberately sequential: madmom's `ParallelProcessor` splits the ensemble
+    One process, no pool: madmom's `ParallelProcessor` splits the ensemble
     with `multiprocessing.Pool`, which was measured 2.7x faster at 4 workers but
     intermittently deadlocked on Windows — one track sat for 10+ minutes having
-    burned only 23s of CPU. Wrong answers late beat right answers never.
+    burned only 23s of CPU. Wrong answers late beat right answers never. The
+    networks run side by side in this process instead (madmom_batch.py, ~4x).
     """
     try:
         import madmom.features.downbeats as md
@@ -104,7 +119,7 @@ def detect(file_path):
         if len(proc.hmms) != 1:
             raise RuntimeError(f"_single_hmm_map assumes one HMM, got {len(proc.hmms)}")
         proc.map = _single_hmm_map
-        act = md.RNNDownBeatProcessor()(file_path)
+        act = _rnn(md.RNNDownBeatProcessor())(file_path)
         tracked = proc(act)  # rows of [timestamp_sec, beat_number]
         if tracked is not None and len(tracked) >= 4:
             rows = tracked[:MAX_BEATS]  # ~26 min at 128 BPM
@@ -119,7 +134,7 @@ def detect(file_path):
 
     try:
         import madmom.features.beats as mb
-        beats = mb.DBNBeatTrackingProcessor(fps=100)(mb.RNNBeatProcessor()(file_path))
+        beats = mb.DBNBeatTrackingProcessor(fps=100)(_rnn(mb.RNNBeatProcessor())(file_path))
         if beats is None or len(beats) < 4:
             return None
         beats_list = [round(float(b), 3) for b in beats[:MAX_BEATS]]

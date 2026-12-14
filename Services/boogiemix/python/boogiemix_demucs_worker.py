@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -42,10 +43,11 @@ ANALYSIS_VERSION = 1
 ANALYSIS_SCHEMA_VERSION = 3
 DEFAULT_MODEL = "htdemucs"
 
-# Attempts allowed for the beat-grid subprocess before giving up on a track.
-# madmom crashes non-deterministically (0xC0000005) roughly 1 run in 4 under
-# load, so a couple of retries take grid coverage from ~75% to ~98%.
-BEAT_GRID_ATTEMPTS = 3
+# The beat grid and the CNN key run in one madmom process (madmom_runner.py), which is
+# run again, for whatever it hasn't printed yet, when it crashes. madmom crashes
+# non-deterministically (0xC0000005) roughly 1 run in 4 under load, so a couple of
+# retries take grid coverage from ~75% to ~98%.
+MADMOM_ATTEMPTS = 3
 
 # madmom's downbeat tracker keeps the whole track's activations and its Viterbi
 # table in memory, so memory grows with length: ~1 GB for a 5-minute track, and a
@@ -54,14 +56,19 @@ BEAT_GRID_ATTEMPTS = 3
 # tracked on their first BEAT_GRID_MAX_SEC only, which still holds 2000 beats
 # for anything from 100 BPM up.
 BEAT_GRID_MAX_SEC = 20 * 60
-# A 9-minute track takes ~40 s; a run this long is stuck, not slow. Not retried.
-BEAT_GRID_TIMEOUT_SEC = 15 * 60
-
-# madmom's CNN key model reads the first KEY_MAX_SEC (a DJ mix's key is its opening's at best), retried on the same
-# sporadic madmom crash as the beat grid.
+# madmom's CNN key model reads the first KEY_MAX_SEC (a DJ mix's key is its opening's at best).
 KEY_MAX_SEC = 10 * 60
-KEY_TIMEOUT_SEC = 5 * 60
-KEY_ATTEMPTS = 2
+# A 9-minute track takes ~15 s for both; a run this long is stuck, not slow. Not retried.
+MADMOM_TIMEOUT_SEC = 20 * 60
+
+# Logical CPUs left to the server and the OS when deciding how much of one deep
+# analysis runs at once (parallel_lanes).
+RESERVED_CPUS = 2
+
+# Set by main() when the server hosts Demucs (keeps it and its models loaded
+# between tracks): run_demucs then asks the server over stdout/stdin instead of
+# starting demucs_runner.py. {"in": <request reply stream>, "out": <stream>}.
+_DEMUCS_HOST = None
 
 # Demucs keeps the whole track in RAM (input, four output stems, overlap-add
 # buffers), and so did loading its four full-length stems afterwards: a 71-minute
@@ -123,8 +130,10 @@ def run_cmd(cmd, timeout=None):
     process is killed and the exit code is None."""
     # Explicit UTF-8: Demucs/tqdm emit UTF-8 progress bars, and Windows' default
     # cp1252 decode crashes the reader thread, silently dropping stderr.
+    # stdin is closed: it can be the server's reply channel (_DEMUCS_HOST), and
+    # ffmpeg reads stdin for keyboard commands.
     try:
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, "", f"timed out after {timeout:.0f}s"
@@ -153,6 +162,9 @@ def ffprobe_duration(file_path):
 
 def run_demucs(file_path, model, use_gpu, temp_root):
     out_dir = tempfile.mkdtemp(prefix="demucs-", dir=temp_root)
+    if _DEMUCS_HOST is not None:
+        ok, err = demucs_via_host(_DEMUCS_HOST, file_path, model, "cuda" if use_gpu else "cpu", out_dir)
+        return ok, out_dir, err
     runner = Path(__file__).resolve().parent / "demucs_runner.py"
     args = [
         sys.executable, str(runner), "-n", model,
@@ -161,6 +173,31 @@ def run_demucs(file_path, model, use_gpu, temp_root):
     ]
     code, _, err = run_cmd(args)
     return code == 0, out_dir, err
+
+
+def demucs_via_host(host, file_path, model, device, out_dir):
+    """Asks the server's resident Demucs (demucs_host.py) to separate file_path into out_dir; (ok, error).
+
+    The request is one JSON line on stdout and the reply one line on stdin. The host runs Demucs' own command line
+    with the arguments run_demucs gives demucs_runner.py, so the stems are the same; it only skips loading Python,
+    PyTorch and the model again for every track.
+    """
+    request = {"demucs_request": {"input": str(file_path), "out": str(out_dir), "model": model, "device": device}}
+    try:
+        host["out"].write(json.dumps(request) + "\n")
+        host["out"].flush()
+        line = host["in"].readline()
+    except (OSError, ValueError) as exc:
+        return False, f"demucs host unreachable: {exc}"
+    if not line:
+        return False, "demucs host closed the connection"
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        return False, f"bad reply from the demucs host: {line.strip()[:200]}"
+    if not isinstance(reply, dict):
+        return False, f"bad reply from the demucs host: {line.strip()[:200]}"
+    return bool(reply.get("ok")), str(reply.get("error") or "")
 
 
 def ffmpeg_decodes(file_path):
@@ -175,7 +212,7 @@ def ffmpeg_decodes(file_path):
         proc = subprocess.run(
             ["ffmpeg", "-v", "error", "-i", file_path, "-map", "0:a:0",
              "-t", "1", "-f", "s16le", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
         )
     except Exception:
         return True  # can't tell; let Demucs report its own error
@@ -847,113 +884,177 @@ def beat_grid_outcome(code, out, err):
     return None, "no_beats", ""
 
 
-def detect_beat_grid(file_path, use_madmom=True, duration_sec=0.0):
-    """Neural beat and downbeat tracking, run in an isolated subprocess.
+def madmom_unavailable(use_madmom=True):
+    """Why madmom can't run here, as (status, detail), or None when it can.
 
-    The tracking itself lives in `beatgrid_runner.py` and must stay in its own
-    process: madmom and librosa each load an OpenMP/BLAS runtime, and two of
-    those in one address space hard-crash Python on Windows with 0xC0000005 —
-    measured at roughly 1 run in 4 once the HPSS (librosa) path and madmom ran
-    together here. This mirrors how Demucs is already isolated via
-    `demucs_runner.py`.
-
-    Returns (grid, status, detail): the beat-grid dict or None, and why there is
-    none, for the server to warn about. Status: ok, no_beats (a track without a
-    beat), off, madmom_missing, ffmpeg_missing, failed, timeout.
-
-    The runner is retried on a hard crash. madmom still dies with 0xC0000005
-    now and then even in its own process — measured about 1 run in 4 under load
-    — and because the crash is not deterministic a plain re-run almost always
-    succeeds. Isolation already stopped that from taking the whole analysis
-    down with it; retrying keeps it from quietly costing the track its beat
-    grid, which is the one thing bar-accurate transitions depend on.
+    Status is what the server shows for a missing beat grid: off, madmom_missing or ffmpeg_missing. Without madmom
+    the key comes from Krumhansl-Schmuckler instead.
     """
     if not use_madmom:
-        return None, "off", ""
+        return "off", ""
     if not MADMOM_AVAILABLE:
-        return None, "madmom_missing", "madmom is not installed in this Python environment"
+        return "madmom_missing", "madmom is not installed in this Python environment"
     if not ffmpeg_reachable():
-        return None, "ffmpeg_missing", "ffmpeg is not on PATH; madmom reads audio through it"
-    if duration_sec > BEAT_GRID_MAX_SEC:
-        clip_dir = tempfile.mkdtemp(prefix="beatgrid-")
+        return "ffmpeg_missing", "ffmpeg is not on PATH; madmom reads audio through it"
+    return None
+
+
+def madmom_command(file_path, duration_sec, key=True, beat=True):
+    """The madmom_runner.py command for the parts asked for.
+
+    Tracks longer than the longest part reads are decoded only that far: madmom's downbeat tracker reads the first
+    BEAT_GRID_MAX_SEC and the key the first KEY_MAX_SEC.
+    """
+    runner = Path(__file__).resolve().parent / "madmom_runner.py"
+    cmd = [sys.executable, str(runner), str(file_path)]
+    longest = 0
+    if key:
+        cmd += ["--key", "--key-sec", str(KEY_MAX_SEC)]
+        longest = max(longest, KEY_MAX_SEC)
+    if beat:
+        cmd += ["--beat", "--beat-sec", str(BEAT_GRID_MAX_SEC)]
+        longest = max(longest, BEAT_GRID_MAX_SEC)
+    if duration_sec and duration_sec > longest:
+        cmd += ["--decode-sec", str(longest)]
+    return cmd
+
+
+def parse_madmom_lines(out):
+    """{"key": ..., "beat_grid": ...} for the lines madmom_runner.py printed (only the parts it got to)."""
+    found = {}
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
         try:
-            clip = os.path.join(clip_dir, "head.wav")
-            ok, err = extract_segment_clip(file_path, 0, BEAT_GRID_MAX_SEC, clip)
-            if not ok:
-                detail = (err or '').strip()[-300:]
-                print(f"[boogiemix] beat grid clip failed: {detail}", file=sys.stderr)
-                return None, "failed", f"clip failed: {detail}"
-            print(
-                f"[boogiemix] beat grid on the first {BEAT_GRID_MAX_SEC // 60} min "
-                f"of a {duration_sec / 60:.0f}-min track",
-                file=sys.stderr,
-            )
-            return detect_beat_grid(clip, use_madmom=use_madmom)
-        finally:
-            shutil.rmtree(clip_dir, ignore_errors=True)
-    runner = Path(__file__).resolve().parent / "beatgrid_runner.py"
-    outcome = (None, "failed", "")
-    for attempt in range(1, BEAT_GRID_ATTEMPTS + 1):
-        code, out, err = run_cmd([sys.executable, str(runner), file_path], timeout=BEAT_GRID_TIMEOUT_SEC)
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            for name in ("key", "beat_grid"):
+                if name in item:
+                    found[name] = item[name]
+    return found
+
+
+def run_madmom(file_path, duration_sec, key=True, beat=True):
+    """Runs madmom_runner.py for the key and/or the beat grid, re-running a crash for what it hasn't printed yet.
+
+    Returns {"key": dict or None} and/or {"beat": (grid, status, detail)} for the parts asked for; the beat status
+    is beat_grid_outcome's.
+    """
+    found, beat_err = {}, ""
+    code, err = 0, ""
+    for attempt in range(1, MADMOM_ATTEMPTS + 1):
+        want_key = key and "key" not in found
+        want_beat = beat and "beat_grid" not in found
+        code, out, err = run_cmd(madmom_command(file_path, duration_sec, want_key, want_beat),
+                                 timeout=MADMOM_TIMEOUT_SEC)
         for line in (err or "").strip().splitlines()[-5:]:
             if "UserWarning" in line or "pkg_resources" in line:
                 continue
             print(f"[boogiemix] {line}", file=sys.stderr)
-        outcome = beat_grid_outcome(code, out, err)
-        if code is None or code == 0:
+        printed = parse_madmom_lines(out)
+        if want_beat and "beat_grid" in printed:
+            beat_err = err
+        found.update({name: value for name, value in printed.items() if name not in found})
+        missing = (key and "key" not in found) or (beat and "beat_grid" not in found)
+        if code is None or code == 0 or not missing:
             # Done, or timed out: a re-run would take just as long.
-            return outcome
-        print(
-            f"[boogiemix] beat grid runner exited {code} "
-            f"(attempt {attempt}/{BEAT_GRID_ATTEMPTS})",
-            file=sys.stderr,
-        )
-    return outcome
+            break
+        print(f"[boogiemix] madmom runner exited {code} (attempt {attempt}/{MADMOM_ATTEMPTS})", file=sys.stderr)
+    result = {}
+    if key:
+        value = found.get("key")
+        result["key"] = value if isinstance(value, dict) and value.get("camelot") else None
+    if beat:
+        if "beat_grid" in found:
+            result["beat"] = beat_grid_outcome(0, json.dumps(found["beat_grid"]), beat_err)
+        else:
+            result["beat"] = beat_grid_outcome(code, "", err)
+    return result
 
 
-def detect_key(file_path, duration_sec, use_madmom=True):
-    """The track's key: madmom's CNN (method 'cnn'), else the Krumhansl-Schmuckler key (method 'ks').
+def parallel_lanes(max_concurrent=1, cpu_count=None):
+    """How many parts of one deep analysis may run at once.
+
+    1: one after another. 2: madmom (key + beat grid) beside the separation (Demucs on the GPU, or HPSS). 3: also
+    the key beside the beat grid, in two madmom processes. Each part is single-threaded; RESERVED_CPUS logical CPUs
+    stay free for the server, and the rest is shared between the analyses running at once.
+    """
+    cpus = cpu_count if cpu_count is not None else (os.cpu_count() or 1)
+    spare = max(0, cpus - RESERVED_CPUS) // max(1, int(max_concurrent or 1))
+    return max(1, min(3, spare))
+
+
+class _Background:
+    """Calls fn(*args) on a thread; result() waits for it."""
+
+    def __init__(self, fn, *args):
+        self._value = None
+        self._error = None
+        self._thread = threading.Thread(target=self._run, args=(fn, args), daemon=True)
+        self._thread.start()
+
+    def _run(self, fn, args):
+        try:
+            self._value = fn(*args)
+        except Exception as exc:  # noqa: BLE001 - surfaced by result()
+            self._error = exc
+
+    def result(self):
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._value
+
+
+class MadmomPlan:
+    """The key and the beat grid for one track, run beside the rest of the analysis when there are CPUs for it.
+
+    start() before the separation; finish() after it returns (cnn key or None, (grid, status, detail)).
+    """
+
+    def __init__(self, file_path, duration_sec, use_madmom=True, lanes=1):
+        self.file_path = file_path
+        self.duration_sec = duration_sec
+        self.unavailable = madmom_unavailable(use_madmom)
+        self.lanes = lanes
+        self._tasks = []
+
+    def start(self):
+        if self.unavailable is not None or self.lanes < 2:
+            return self
+        if self.lanes >= 3:
+            self._tasks = [_Background(run_madmom, self.file_path, self.duration_sec, True, False),
+                           _Background(run_madmom, self.file_path, self.duration_sec, False, True)]
+        else:
+            self._tasks = [_Background(run_madmom, self.file_path, self.duration_sec, True, True)]
+        return self
+
+    def finish(self):
+        if self.unavailable is not None:
+            status, detail = self.unavailable
+            return None, (None, status, detail)
+        result = {}
+        if self._tasks:
+            for task in self._tasks:
+                try:
+                    result.update(task.result())
+                except Exception as exc:  # noqa: BLE001 - one bad run must not lose the analysis
+                    print(f"[boogiemix] madmom run failed: {exc}", file=sys.stderr)
+        else:
+            result = run_madmom(self.file_path, self.duration_sec, True, True)
+        return result.get("key"), result.get("beat", (None, "failed", "madmom run failed"))
+
+
+def best_key(cnn_key, file_path, duration_sec):
+    """madmom's CNN key when it ran, else the Krumhansl-Schmuckler key.
 
     Against the key tags on 84 files of a real library the CNN found the same key for 54 % and a compatible one
     (same, relative or a fifth apart) for 64 %; Krumhansl-Schmuckler 31 % and 38 %.
     """
-    if use_madmom and MADMOM_AVAILABLE and ffmpeg_reachable():
-        key = detect_key_cnn(file_path, duration_sec)
-        if key:
-            return key
-    return detect_key_neural(file_path, duration_sec)
-
-
-def detect_key_cnn(file_path, duration_sec):
-    """madmom's CNN key in its own process (key_runner.py), on the first KEY_MAX_SEC; None when it can't run."""
-    if duration_sec > KEY_MAX_SEC:
-        clip_dir = tempfile.mkdtemp(prefix="key-")
-        try:
-            clip = os.path.join(clip_dir, "head.wav")
-            ok, err = extract_segment_clip(file_path, 0, KEY_MAX_SEC, clip)
-            if not ok:
-                print(f"[boogiemix] key clip failed: {(err or '').strip()[-300:]}", file=sys.stderr)
-                return None
-            return detect_key_cnn(clip, KEY_MAX_SEC)
-        finally:
-            shutil.rmtree(clip_dir, ignore_errors=True)
-    runner = Path(__file__).resolve().parent / "key_runner.py"
-    for attempt in range(1, KEY_ATTEMPTS + 1):
-        code, out, err = run_cmd([sys.executable, str(runner), file_path], timeout=KEY_TIMEOUT_SEC)
-        for line in (err or "").strip().splitlines()[-3:]:
-            if "UserWarning" in line or "pkg_resources" in line:
-                continue
-            print(f"[boogiemix] {line}", file=sys.stderr)
-        if code is None:
-            return None
-        if code == 0:
-            try:
-                key = json.loads(out) if (out or "").strip() else None
-            except Exception:
-                return None
-            return key if isinstance(key, dict) and key.get("camelot") else None
-        print(f"[boogiemix] key runner exited {code} (attempt {attempt}/{KEY_ATTEMPTS})", file=sys.stderr)
-    return None
+    return cnn_key or detect_key_neural(file_path, duration_sec)
 
 
 def key_pitch_classes(freqs):
@@ -1577,10 +1678,14 @@ def main():
     parser.add_argument("--payload", required=False)
     args = parser.parse_args()
 
+    global _DEMUCS_HOST
     if args.payload:
         payload = json.loads(args.payload)
     else:
-        payload = json.loads(sys.stdin.read())
+        # One line: when the server hosts Demucs it keeps stdin open for its replies.
+        payload = json.loads(sys.stdin.readline())
+        if payload.get("demucs_via_host"):
+            _DEMUCS_HOST = {"in": sys.stdin, "out": sys.stdout}
     file_path = payload.get("file_path", "")
     track_id = payload.get("track_id", 0)
     model = payload.get("demucs_model", DEFAULT_MODEL)
@@ -1616,6 +1721,12 @@ def main():
     duration = float(payload.get("duration_sec") or 0.0)
     if duration <= 0:
         duration = ffprobe_duration(local_audio_path)
+
+    # The key and beat grid (madmom, CPU) start now and run beside the separation
+    # when there are CPUs to spare; otherwise they run after it.
+    lanes = parallel_lanes(payload.get("max_concurrent") or 1)
+    print(f"[worker] madmom lanes={lanes} (cpus={os.cpu_count()})", file=sys.stderr, flush=True)
+    madmom = MadmomPlan(local_audio_path, duration, use_madmom=use_madmom, lanes=lanes).start()
 
     demucs_used = False
     demucs_error = None
@@ -1677,11 +1788,9 @@ def main():
         analysis = synthetic_fallback(duration, demucs_error, bpm_hint)
 
     # Run lightweight features that don't require Demucs stems.
-    print("[worker] detect_key...", file=sys.stderr, flush=True)
-    key_neural = detect_key(local_audio_path, duration, use_madmom=use_madmom)
-    print("[worker] detect_beat_grid...", file=sys.stderr, flush=True)
-    beat_grid, beat_grid_status, beat_grid_detail = detect_beat_grid(
-        local_audio_path, use_madmom=use_madmom, duration_sec=duration)
+    print("[worker] key + beat grid (madmom)...", file=sys.stderr, flush=True)
+    key_cnn, (beat_grid, beat_grid_status, beat_grid_detail) = madmom.finish()
+    key_neural = best_key(key_cnn, local_audio_path, duration)
     print("[worker] extract_neural_embedding...", file=sys.stderr, flush=True)
     neural_embedding = extract_neural_embedding(local_audio_path, duration)
     print("[worker] features done", file=sys.stderr, flush=True)

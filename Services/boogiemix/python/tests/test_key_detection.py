@@ -74,34 +74,29 @@ class CnnKeys(unittest.TestCase):
     def test_the_runner_output_is_the_key(self):
         cnn = {'key': 'A', 'mode': 'minor', 'confidence': 0.7, 'camelot': '8A', 'method': 'cnn'}
         import json
-        with mock.patch.object(worker, 'run_cmd', return_value=(0, json.dumps(cnn), '')):
-            self.assertEqual(worker.detect_key_cnn('x.flac', 200.0), cnn)
-        with mock.patch.object(worker, 'run_cmd', return_value=(0, 'null', '[keycnn] failed')):
-            self.assertIsNone(worker.detect_key_cnn('x.flac', 200.0))
-        runs = mock.Mock(side_effect=[(3221225477, '', 'crash'), (0, json.dumps(cnn), '')])
+        line = json.dumps({'key': cnn}) + '\n'
+        with mock.patch.object(worker, 'run_cmd', return_value=(0, line, '')):
+            self.assertEqual(worker.run_madmom('x.flac', 200.0, beat=False), {'key': cnn})
+        with mock.patch.object(worker, 'run_cmd', return_value=(0, '{"key": null}\n', '[keycnn] failed')):
+            self.assertEqual(worker.run_madmom('x.flac', 200.0, beat=False), {'key': None})
+        runs = mock.Mock(side_effect=[(3221225477, '', 'crash'), (0, line, '')])
         with mock.patch.object(worker, 'run_cmd', runs):
-            self.assertEqual(worker.detect_key_cnn('x.flac', 200.0), cnn)
+            self.assertEqual(worker.run_madmom('x.flac', 200.0, beat=False), {'key': cnn})
         with mock.patch.object(worker, 'run_cmd', return_value=(None, '', '')) as timed_out:
-            self.assertIsNone(worker.detect_key_cnn('x.flac', 200.0))
+            self.assertEqual(worker.run_madmom('x.flac', 200.0, beat=False), {'key': None})
             self.assertEqual(timed_out.call_count, 1)
 
     def test_the_cnn_key_comes_first_and_krumhansl_schmuckler_fills_in(self):
         cnn = {'camelot': '8A', 'method': 'cnn'}
         ks = {'camelot': '5A', 'method': 'ks'}
-        with mock.patch.object(worker, 'MADMOM_AVAILABLE', True), \
-                mock.patch.object(worker, 'ffmpeg_reachable', return_value=True), \
-                mock.patch.object(worker, 'detect_key_neural', return_value=ks), \
-                mock.patch.object(worker, 'detect_key_cnn', return_value=cnn) as run_cnn:
-            self.assertEqual(worker.detect_key('x.flac', 200.0), cnn)
-            run_cnn.return_value = None
-            self.assertEqual(worker.detect_key('x.flac', 200.0), ks)
-            run_cnn.return_value = cnn
-            self.assertEqual(worker.detect_key('x.flac', 200.0, use_madmom=False), ks)
-            with mock.patch.object(worker, 'ffmpeg_reachable', return_value=False):
-                self.assertEqual(worker.detect_key('x.flac', 200.0), ks)
-        with mock.patch.object(worker, 'MADMOM_AVAILABLE', False), \
-                mock.patch.object(worker, 'detect_key_neural', return_value=ks):
-            self.assertEqual(worker.detect_key('x.flac', 200.0), ks)
+        with mock.patch.object(worker, 'detect_key_neural', return_value=ks) as run_ks:
+            self.assertEqual(worker.best_key(cnn, 'x.flac', 200.0), cnn)
+            run_ks.assert_not_called()
+            self.assertEqual(worker.best_key(None, 'x.flac', 200.0), ks)
+        # Without madmom there is no CNN key: the plan reports none and Krumhansl-Schmuckler fills in.
+        with mock.patch.object(worker, 'MADMOM_AVAILABLE', False):
+            self.assertIsNone(worker.MadmomPlan('x.flac', 200.0, lanes=2).start().finish()[0])
+        self.assertIsNone(worker.MadmomPlan('x.flac', 200.0, use_madmom=False).start().finish()[0])
 
 
 if __name__ == '__main__':
