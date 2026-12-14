@@ -3,6 +3,11 @@
 ## Status
 Accepted 2026-11-26 (plan `wip/microsoft-store-distribution-plan.md`; decisions D1–D11 accepted as recommended by the user)
 
+Amended 2026-12-14 (user): the desktop installer is no longer one artifact for both channels. Microsoft's offline
+WebView2 installer had grown to ~295 MB, so the GitHub desktop installer embeds the WebView2 bootstrapper
+(`embedBootstrapper` in `tauri.conf.json`, ~1.8 MB; installs WebView2 online only when it's missing). A Store build
+adds `--config src-tauri/tauri.store.conf.json` (offline installer). The server installer stays one artifact.
+
 ## Context
 BoogieBox Server and the desktop app are only on GitHub Releases today (unsigned Inno Setup and Tauri NSIS installers).
 Listing them in the Microsoft Store makes them easier to find. Tauri can't produce MSIX, so the Store route is a Win32
@@ -47,7 +52,8 @@ satisfies the offline rule for both channels.
 - Daily GitHub release check with an admin update notice (can be turned off)
 - `publish-release.bat` creates the GitHub release and updates both Store submissions
 - Release assets a Store listing points to must never be deleted
-- Desktop installer grows by ~127 MB (offline WebView2)
+- Desktop installer grows by ~127 MB (offline WebView2); in practice ~295 MB, so since 2026-12-14 only the Store build
+  embeds it (see Status)
 
 ## Related
 - `wip/microsoft-store-distribution-plan.md`

@@ -95,7 +95,7 @@ export function notesPath(root, version) {
 export function expectedAssets(version, { noLinux = false } = {}) {
   const assets = [
     { role: 'server', path: `Releases/boogiebox-${version}-win-setup.exe` },
-    { role: 'desktop', path: `Releases/desktop/BoogieBox_${version}_x64-setup.exe` },
+    { role: 'desktop', path: `Releases/desktop/boogiebox-desktop-${version}-win-setup.exe` },
   ];
   if (!noLinux) assets.push({ role: 'linux', path: `Releases/boogiebox-${version}-linux-rs.tar.gz` });
   return assets;
@@ -287,7 +287,7 @@ async function main() {
     step(8, 'Microsoft Store (manual until the submission API is set up)');
     console.log('    Paste these into the Partner Center package URLs and submit:');
     console.log(`    BoogieBox Server: ${assetUrl(repo, version, `boogiebox-${version}-win-setup.exe`)}`);
-    console.log(`    BoogieBox:        ${assetUrl(repo, version, `BoogieBox_${version}_x64-setup.exe`)}`);
+    console.log(`    BoogieBox:        ${assetUrl(repo, version, `boogiebox-desktop-${version}-win-setup.exe`)}`);
     console.log('    Keep this release (and the previous one) until both submissions are certified.');
   }
   console.log(`\nDone: https://github.com/${repo}/releases/tag/${tag}`);

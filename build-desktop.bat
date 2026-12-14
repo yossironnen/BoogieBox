@@ -207,15 +207,19 @@ if "%SKIP_INSTALLER%"=="0" (
     if not exist "!INSTALLER_DIR!" mkdir "!INSTALLER_DIR!"
     del /q "!INSTALLER_DIR!\*.exe" >nul 2>&1
     del /q "!INSTALLER_DIR!\*.msi" >nul 2>&1
+    REM Tauri names them after productName, BoogieBox_VERSION_x64-setup.exe; the release files say "desktop",
+    REM like the server's boogiebox-VERSION-win-setup.exe.
+    set "DESKTOP_SETUP=boogiebox-desktop-%APP_VERSION%-win-setup.exe"
+    set "DESKTOP_MSI=boogiebox-desktop-%APP_VERSION%-win.msi"
     if exist "%BUNDLE_DIR%\nsis" (
-        xcopy /y /q "%BUNDLE_DIR%\nsis\*%APP_VERSION%*.exe" "!INSTALLER_DIR!\" >nul 2>&1
-        if errorlevel 1 ( echo [ERROR] Current-version NSIS installer not found & exit /b 1 )
-        echo [OK] NSIS installer copied to Releases\desktop\
+        for %%F in ("%BUNDLE_DIR%\nsis\*_%APP_VERSION%_*.exe") do copy /y "%%~fF" "!INSTALLER_DIR!\!DESKTOP_SETUP!" >nul
+        if not exist "!INSTALLER_DIR!\!DESKTOP_SETUP!" ( echo [ERROR] Current-version NSIS installer not found & exit /b 1 )
+        echo [OK] NSIS installer: Releases\desktop\!DESKTOP_SETUP!
     )
     if exist "%BUNDLE_DIR%\msi" (
-        xcopy /y /q "%BUNDLE_DIR%\msi\*%APP_VERSION%*.msi" "!INSTALLER_DIR!\" >nul 2>&1
-        if errorlevel 1 ( echo [ERROR] Current-version MSI installer not found & exit /b 1 )
-        echo [OK] MSI installer copied to Releases\desktop\
+        for %%F in ("%BUNDLE_DIR%\msi\*_%APP_VERSION%_*.msi") do copy /y "%%~fF" "!INSTALLER_DIR!\!DESKTOP_MSI!" >nul
+        if not exist "!INSTALLER_DIR!\!DESKTOP_MSI!" ( echo [ERROR] Current-version MSI installer not found & exit /b 1 )
+        echo [OK] MSI installer: Releases\desktop\!DESKTOP_MSI!
     )
 )
 

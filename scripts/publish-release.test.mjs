@@ -70,7 +70,7 @@ describe('release pieces', () => {
   it('lists the installers, Linux optional', () => {
     assert.deepEqual(expectedAssets('1.2.3').map((a) => a.path), [
       'Releases/boogiebox-1.2.3-win-setup.exe',
-      'Releases/desktop/BoogieBox_1.2.3_x64-setup.exe',
+      'Releases/desktop/boogiebox-desktop-1.2.3-win-setup.exe',
       'Releases/boogiebox-1.2.3-linux-rs.tar.gz',
     ]);
     assert.equal(expectedAssets('1.2.3', { noLinux: true }).length, 2);
@@ -82,8 +82,8 @@ describe('release pieces', () => {
 
   it('builds versioned download links, never /latest/', () => {
     assert.equal(
-      assetUrl('owner/BoogieBox', '1.2.3', 'BoogieBox_1.2.3_x64-setup.exe'),
-      'https://github.com/owner/BoogieBox/releases/download/v1.2.3/BoogieBox_1.2.3_x64-setup.exe',
+      assetUrl('owner/BoogieBox', '1.2.3', 'boogiebox-desktop-1.2.3-win-setup.exe'),
+      'https://github.com/owner/BoogieBox/releases/download/v1.2.3/boogiebox-desktop-1.2.3-win-setup.exe',
     );
   });
 
