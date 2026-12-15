@@ -4,7 +4,7 @@
 
 import type { LoudnessPrefs } from '../audio/loudness';
 import type { RadioStation } from '../radioStations';
-import type { AppSettings, Artist, Album, AuthUser, ClientEntityId, Library, Playlist, PlaylistTrack, QueueSource, Track } from '../types';
+import type { AppSettings, Artist, Album, AuthUser, ClientEntityId, Library, Playlist, PlaylistTrack, QueueSource, Stats, Track } from '../types';
 import type { PlaybackSnapshot, PlayerState } from '../components/Player';
 import type { EntityId } from '../entityId';
 import type { HybridThemeMode } from '../hybridPreview';
@@ -23,6 +23,8 @@ export interface MobileActiveVideo {
 export interface MobileSharedProps {
   currentUser: AuthUser;
   libraries: Library[];
+  /** Library totals; null until loaded. Home shows the no-music picture when there are no tracks. */
+  stats?: Stats | null;
   settings: AppSettings;
   hybridThemeMode: HybridThemeMode;
   adaptiveAccentEnabled: boolean;

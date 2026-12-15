@@ -1751,6 +1751,7 @@ export default function App() {
       <MobileApp
         currentUser={currentUser as AuthUser}
         libraries={libraries}
+        stats={stats}
         settings={settings}
         hybridThemeMode={hybridThemeMode}
         adaptiveAccentEnabled={adaptiveAccentEnabled}

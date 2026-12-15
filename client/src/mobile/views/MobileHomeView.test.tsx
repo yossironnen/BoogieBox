@@ -121,6 +121,28 @@ describe('MobileHomeView', () => {
     expect(screen.queryByText('Top Rated')).not.toBeInTheDocument();
     expect(screen.queryByText('Your Playlists')).not.toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('Home is quiet right now');
+    expect(screen.queryByTestId('mobile-home-no-music')).toBeNull();
     unmount();
+  });
+
+  it('shows the no-music picture instead of the quiet note when the library has no tracks', async () => {
+    apiMock.latestAlbums.mockResolvedValue([]);
+    apiMock.homeTopRated.mockResolvedValue({ artists: [], albums: [], tracks: [] });
+    apiMock.playlists.list.mockResolvedValue([]);
+    apiMock.recentlyPlayed.mockResolvedValue([]);
+    apiMock.topPlayedTracks.mockResolvedValue([]);
+    render(
+      <MobileHomeView
+        noMusic
+        onOpenAlbum={vi.fn()}
+        onOpenPlaylist={vi.fn()}
+        onOpenBrowse={vi.fn()}
+        onPlayTrack={vi.fn()}
+      />,
+    );
+    const picture = await screen.findByRole('img', { name: 'No music in your library. How sad!' });
+    expect(picture).toHaveAttribute('src', '/no_music.webp');
+    expect(screen.getByText('Add a library and run a scan.')).toBeInTheDocument();
+    expect(screen.queryByText('Home is quiet right now')).not.toBeInTheDocument();
   });
 });

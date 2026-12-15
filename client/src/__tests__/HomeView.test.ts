@@ -264,7 +264,7 @@ describe('HomeView Dashboard', () => {
         [played('a', null, null, '2026-12-13'), played('b', 'alb-2', 'Second', '2026-12-12'), played('c', 'alb-3', 'Third', '2026-12-11')],
         [],
       );
-      expect(hero).toEqual({ albumId: 'alb-2', title: 'Second', artist: 'Artist', album: null });
+      expect(hero).toEqual({ albumId: 'alb-2', title: 'Second', artist: 'Artist', album: null, label: 'Continue listening' });
     });
 
     it('reuses the Recent Albums entry when the album is there', () => {
@@ -272,8 +272,18 @@ describe('HomeView Dashboard', () => {
       expect(pickHeroAlbum([played('b', 'alb-2', 'Second', '2026-12-12')], latest)?.album).toBe(latest[0]);
     });
 
-    it('shows nothing when no played track has an album', () => {
-      expect(pickHeroAlbum([played('a', null, null, '2026-12-13'), played('u', 'alb-1', 'Unplayed', null)], [])).toBeNull();
+    it('falls back to the newest album when no played track has an album', () => {
+      const latest = [
+        { id: 'new-1', title: 'Fresh', artist: 'Track Artist', album_artist: 'Album Artist' },
+        { id: 'new-2', title: 'Older' },
+      ] as unknown as LatestAlbum[];
+      const hero = pickHeroAlbum([played('a', null, null, '2026-12-13'), played('u', 'alb-1', 'Unplayed', null)], latest);
+      expect(hero).toEqual({ albumId: 'new-1', title: 'Fresh', artist: 'Album Artist', album: latest[0], label: 'New in your library' });
+      expect(pickHeroAlbum([], [{ id: 'x', title: 'X', artist: null, album_artist: null }] as unknown as LatestAlbum[])?.artist).toBe('Unknown Artist');
+    });
+
+    it('shows nothing when nothing was played and there are no albums', () => {
+      expect(pickHeroAlbum([played('a', null, null, '2026-12-13')], [])).toBeNull();
     });
   });
 });

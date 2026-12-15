@@ -111,18 +111,18 @@ describe('HomeView Recent Albums scan refresh', () => {
   it('pulls newly scanned albums in while a scan is running', async () => {
     apiMock.scanJobs.active.mockResolvedValue([{ id: 'job-1', status: 'running' }]);
     renderHome();
-    await screen.findByTitle(/Night Drive/);
+    await screen.findByTitle(/^Night Drive —/);
 
     apiMock.latestAlbums.mockResolvedValue([album('2', 'OutRun'), album('1', 'Night Drive')]);
     await vi.advanceTimersByTimeAsync(5000);
 
-    await waitFor(() => expect(screen.getByTitle(/OutRun/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTitle(/^OutRun —/)).toBeInTheDocument());
   });
 
   it('refreshes once more after the scan finishes, then stops refetching', async () => {
     apiMock.scanJobs.active.mockResolvedValueOnce([{ id: 'job-1', status: 'running' }]);
     renderHome();
-    await screen.findByTitle(/Night Drive/);
+    await screen.findByTitle(/^Night Drive —/);
 
     await vi.advanceTimersByTimeAsync(5000); // scan active -> refetch
     await vi.advanceTimersByTimeAsync(5000); // scan just ended -> final refetch
@@ -134,7 +134,7 @@ describe('HomeView Recent Albums scan refresh', () => {
 
   it('does not poll albums when no scan is running', async () => {
     renderHome();
-    await screen.findByTitle(/Night Drive/);
+    await screen.findByTitle(/^Night Drive —/);
     const initialCalls = apiMock.latestAlbums.mock.calls.length;
 
     await vi.advanceTimersByTimeAsync(15000);

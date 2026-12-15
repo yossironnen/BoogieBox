@@ -16,6 +16,8 @@ type Props = {
   onOpenPlaylist: (playlistId: ClientEntityId) => void;
   onOpenBrowse: () => void;
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
+  /** True only once the library is known to hold no tracks: shows the no-music picture. */
+  noMusic?: boolean;
 };
 
 function Section({
@@ -99,12 +101,22 @@ function RowArtwork({
   );
 }
 
+const noMusicStyles = {
+  card: {
+    margin: 0, padding: 12, display: 'grid', justifyItems: 'center', gap: 12,
+    background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16,
+  },
+  // Small enough that the caption clears the tab bar on a typical phone without scrolling.
+  image: { display: 'block', width: '100%', maxWidth: 240, height: 'auto', borderRadius: 10 },
+} as const;
+
 /** Mobile Home View is part of this module's public API. */
 export default function MobileHomeView({
   onOpenAlbum,
   onOpenPlaylist,
   onOpenBrowse,
   onPlayTrack,
+  noMusic = false,
 }: Props) {
   const [refreshKey, setRefreshKey] = useState(0);
   const albumsQuery = useHomeData<LatestAlbum[]>('latest:8', () => api.latestAlbums(8), [], refreshKey);
@@ -298,7 +310,14 @@ export default function MobileHomeView({
         </Section>
       ) : null}
 
-      {!loading && !hasHomeContent ? (
+      {!loading && noMusic ? (
+        <figure style={noMusicStyles.card} data-testid="mobile-home-no-music">
+          <img src="/no_music.webp" alt="No music in your library. How sad!" style={noMusicStyles.image} />
+          <figcaption style={hybridMobileContentStyles.emptyBody}>Add a library and run a scan.</figcaption>
+        </figure>
+      ) : null}
+
+      {!loading && !noMusic && !hasHomeContent ? (
         <div role="status" style={hybridMobileContentStyles.empty}>
           <div style={hybridMobileContentStyles.emptyTitle}>Home is quiet right now</div>
           <p style={hybridMobileContentStyles.emptyBody}>

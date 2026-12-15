@@ -1239,21 +1239,37 @@ interface HeroAlbum {
   artist: string;
   /** Present when the album is in the Recent Albums list; otherwise fetched on open. */
   album: Album | null;
+  /** Pill text and region name: the last played album, or the newest one when nothing was played. */
+  label: 'Continue listening' | 'New in your library';
 }
 
-/** Picks the album of the last played track; null when nothing with an album was played yet. */
+/**
+ * Picks the album of the last played track; with no played album, the newest album
+ * in the library so the card never sits empty. Null only when there are no albums.
+ */
 export function pickHeroAlbum(recent: Track[], latest: LatestAlbum[]): HeroAlbum | null {
   const last = selectRecentlyPlayedTracks(recent, recent.length).find(track => track.album_id);
-  if (!last?.album_id) return null;
+  if (last?.album_id) {
+    return {
+      albumId: last.album_id,
+      title: last.album || last.title || last.file_name,
+      artist: last.artist || 'Unknown Artist',
+      album: latest.find(album => album.id === last.album_id) ?? null,
+      label: 'Continue listening',
+    };
+  }
+  const newest = latest[0];
+  if (!newest) return null;
   return {
-    albumId: last.album_id,
-    title: last.album || last.title || last.file_name,
-    artist: last.artist || 'Unknown Artist',
-    album: latest.find(album => album.id === last.album_id) ?? null,
+    albumId: newest.id,
+    title: newest.title,
+    artist: newest.album_artist || newest.artist || 'Unknown Artist',
+    album: newest,
+    label: 'New in your library',
   };
 }
 
-/** Home's lead: the album you were last listening to, with Play and Shuffle. */
+/** Home's lead: the album you were last listening to (or the newest one), with Play and Shuffle. */
 function ContinueListeningHero({
   refreshKey,
   onOpenAlbum,
@@ -1291,7 +1307,7 @@ function ContinueListeningHero({
   };
 
   return (
-    <section aria-label="Continue listening" style={H.hero}>
+    <section aria-label={hero.label} style={H.hero}>
       <div aria-hidden="true" style={H.heroGlow} />
       <button
         type="button"
@@ -1307,7 +1323,7 @@ function ContinueListeningHero({
       <div style={H.heroBody}>
         <span style={H.heroPill}>
           <span aria-hidden="true" style={H.heroPillDot} />
-          Continue listening
+          {hero.label}
         </span>
         <button type="button" onClick={() => { void open(); }} style={H.heroTitle} title={`Open ${hero.title}`}>
           {hero.title}
@@ -2083,7 +2099,14 @@ export default function HomeView({
   );
 
   if (stats && stats.total_tracks === 0) {
-    return <div style={H.empty}>No media found yet. Add a library and run a scan.</div>;
+    return (
+      <div style={H.empty}>
+        <figure style={H.noMusicCard} data-testid="home-no-music">
+          <img src="/no_music.webp" alt="No music in your library. How sad!" style={H.noMusicImage} />
+          <figcaption style={H.noMusicHint}>Add a library and run a scan.</figcaption>
+        </figure>
+      </div>
+    );
   }
 
   return (
@@ -2171,7 +2194,18 @@ const H: Record<string, React.CSSProperties> = {
   },
   empty: {
     flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
-    color: 'var(--text-muted)',
+    color: 'var(--text-muted)', padding: 24,
+  },
+  noMusicCard: {
+    margin: 0, padding: 16, maxWidth: 460, width: '100%',
+    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14,
+    background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 16,
+  },
+  noMusicImage: {
+    display: 'block', width: '100%', height: 'auto', borderRadius: 10,
+  },
+  noMusicHint: {
+    fontSize: 14, color: 'var(--text-muted)', textAlign: 'center',
   },
   smartHeaderActions: {
     display: 'flex',

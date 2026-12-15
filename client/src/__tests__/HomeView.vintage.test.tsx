@@ -96,7 +96,7 @@ describe('HomeView — Vintage Record Shop', () => {
 
   it('draws each recent album as a sleeve with a record labelled by a round crop of the cover', async () => {
     const { container } = renderHome(true);
-    const tile = await screen.findByTitle(/Night Drive/);
+    const tile = await screen.findByTitle(/^Night Drive —/);
 
     const record = container.querySelector('[data-vintage-record="1"]') as HTMLElement;
     expect(record).not.toBeNull();
@@ -113,7 +113,7 @@ describe('HomeView — Vintage Record Shop', () => {
 
   it('Hi-Fi Console: the record rises out of the top', async () => {
     const { container } = renderHome(true, VINTAGE_STYLES.hificonsole);
-    const tile = await screen.findByTitle(/Night Drive/);
+    const tile = await screen.findByTitle(/^Night Drive —/);
 
     const record = container.querySelector('[data-vintage-record="1"]') as HTMLElement;
     expect(record.style.top).toBe('-22%');
@@ -123,7 +123,7 @@ describe('HomeView — Vintage Record Shop', () => {
 
   it('keeps the standard look outside Vintage', async () => {
     const { container } = renderHome(false);
-    await screen.findByTitle(/Night Drive/);
+    await screen.findByTitle(/^Night Drive —/);
 
     expect(container.querySelector('[data-vintage-record]')).toBeNull();
   });

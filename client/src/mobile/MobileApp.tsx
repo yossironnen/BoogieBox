@@ -84,6 +84,7 @@ export default function MobileApp(props: MobileSharedProps) {
 
       {tab === 'home' && (
         <MobileHomeView
+          noMusic={props.stats?.total_tracks === 0}
           onOpenAlbum={(album) => {
             setBrowseSelection({ artist: null, album, tracks: [] });
             setTab('browse');

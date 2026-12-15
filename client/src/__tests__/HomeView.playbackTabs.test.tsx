@@ -701,11 +701,28 @@ describe('HomeView playback activity tabs', () => {
     expect(first).toBe(queue[0]);
   });
 
-  it('has no hero until something with an album was played, and View all opens Browse', async () => {
+  it('shows the no-music picture only when the library has no tracks', () => {
+    const props = {
+      onOpenAlbum: () => {}, onOpenArtist: () => {}, onOpenGenre: () => {}, onBrowseMusic: () => {},
+      onOpenPlaylist: () => {}, onPlayTrack: () => {}, onOpenPlaylists: () => {}, onPlayPlaylist: () => {},
+    };
+    const view = render(<HomeView stats={{ ...STATS, total_tracks: 0 }} {...props} />);
+    expect(screen.getByRole('img', { name: 'No music in your library. How sad!' })).toHaveAttribute('src', '/no_music.webp');
+    expect(screen.getByText('Add a library and run a scan.')).toBeInTheDocument();
+    expect(screen.queryByTestId('home-bento')).toBeNull();
+
+    view.rerender(<HomeView stats={STATS} {...props} />);
+    expect(screen.queryByTestId('home-no-music')).toBeNull();
+    view.rerender(<HomeView stats={null} {...props} />);
+    expect(screen.queryByTestId('home-no-music')).toBeNull();
+  });
+
+  it('has no hero without plays or albums, and View all opens Browse', async () => {
     const onBrowseMusic = vi.fn();
     renderHome(undefined, undefined, 0, onBrowseMusic);
     await waitFor(() => expect(apiMock.recentlyPlayed).toHaveBeenCalled());
     expect(screen.queryByRole('region', { name: 'Continue listening' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'New in your library' })).toBeNull();
     fireEvent.click(await screen.findByRole('button', { name: 'View all' }));
     expect(onBrowseMusic).toHaveBeenCalled();
   });
@@ -749,7 +766,12 @@ describe('HomeView playback activity tabs', () => {
     );
 
     await waitFor(() => expect(apiMock.latestAlbums).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByText('Fresh Arrival')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTitle('Fresh Arrival — New Artist')).toBeInTheDocument());
+    // Nothing played yet: the newest album leads the card.
+    const hero = screen.getByRole('region', { name: 'New in your library' });
+    expect(within(hero).getByRole('button', { name: 'Fresh Arrival' })).toBeInTheDocument();
+    expect(within(hero).getByText('New Artist')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Continue listening' })).toBeNull();
   });
 
   it('persists collapsed dashboard panes and expands a previously collapsed pane', async () => {
