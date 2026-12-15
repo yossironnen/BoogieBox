@@ -93,6 +93,12 @@ else
   fi
 fi
 
+# Debug incremental caches (from tests, clippy, dev runs) grow on every build and are never pruned.
+if [ -d "server-rs/target/debug/incremental" ]; then
+  echo " Clearing Rust debug incremental cache..."
+  rm -rf "server-rs/target/debug/incremental"
+fi
+
 # ------------------------------------------------------------------
 # [2/8] React client build
 # ------------------------------------------------------------------

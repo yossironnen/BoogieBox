@@ -50,6 +50,10 @@ if errorlevel 1 (
     echo [py %1] WARN: could not create temp venv
     exit /b 1
 )
+REM A new venv gets the pip bundled with that Python, which is usually behind. Upgrade it first
+REM (through python.exe: pip.exe cannot replace itself on Windows). Not fatal if offline.
+"%BUILD_VENV%\Scripts\python.exe" -m pip install -q --upgrade --disable-pip-version-check pip
+if errorlevel 1 echo [py %1] WARN: could not upgrade pip, continuing with the bundled version
 "%BUILD_VENV%\Scripts\pip.exe" install -q "Cython>=3" "numpy>=1.24" "setuptools" "wheel" "torch"
 if errorlevel 1 (
     echo [py %1] WARN: failed to install build dependencies

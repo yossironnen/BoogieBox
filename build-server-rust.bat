@@ -83,6 +83,18 @@ if "%SKIP_TESTS%"=="1" (
   )
 )
 
+REM Debug incremental caches (from tests, clippy, dev runs) grow on every build and are never pruned.
+if exist "server-rs\target\debug\incremental" (
+  echo  Clearing Rust debug incremental cache...
+  rmdir /s /q "server-rs\target\debug\incremental" 2>nul
+)
+for %%I in ("desktop\src-tauri\target\debug\incremental" "desktop\src-tauri\target\release\incremental") do (
+  if exist "%%~I" (
+    echo  Clearing desktop incremental cache %%~I...
+    rmdir /s /q "%%~I" 2>nul
+  )
+)
+
 echo.
 echo  [2/8] Building React client...
 call npm.cmd --prefix client run build

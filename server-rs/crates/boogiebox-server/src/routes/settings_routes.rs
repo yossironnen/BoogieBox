@@ -259,7 +259,7 @@ async fn playback_settings_handler(State(state): State<SharedState>) -> impl Int
                 "transcodeQuality".to_string(),
                 map.get("transcodeQuality")
                     .cloned()
-                    .unwrap_or_else(|| "low".into()),
+                    .unwrap_or_else(|| "high".into()),
             );
             public.insert(
                 "replayGainEnabled".to_string(),
@@ -558,7 +558,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let json = json_body(&body);
-        assert_eq!(json["transcodeQuality"], "low");
+        assert_eq!(json["transcodeQuality"], "high");
         assert!(json.get("lastfmConfigured").is_none());
         assert_eq!(json["loudnessPlayOnMode"], "off");
     }

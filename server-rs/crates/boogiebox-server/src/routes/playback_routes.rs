@@ -205,10 +205,10 @@ async fn stream_track_handler(
                     [],
                     |r| r.get::<_, String>(0),
                 )
-                .unwrap_or_else(|_| "low".into())
+                .unwrap_or_else(|_| "high".into())
             })
             .await
-            .unwrap_or_else(|_| "low".into())
+            .unwrap_or_else(|_| "high".into())
         };
         let kbps = ffmpeg::bitrate_for_quality(&quality);
         let resp = media_serve::serve_mp3_transcode(media_serve::Mp3Transcode {

@@ -148,6 +148,14 @@ if "%SKIP_INSTALLER%"=="1" (
 )
 if errorlevel 1 ( echo [ERROR] Tauri build failed & exit /b 1 )
 
+:: Incremental caches (from checks/tests and the build) grow on every run and are never pruned.
+for %%I in ("%ROOT_DIR%desktop\src-tauri\target\debug\incremental" "%ROOT_DIR%desktop\src-tauri\target\release\incremental") do (
+    if exist "%%~I" (
+        echo Clearing desktop incremental cache %%~I...
+        rmdir /s /q "%%~I" 2>nul
+    )
+)
+
 echo.
 echo -- Step 5: Copy artifacts -----------------------------------
 

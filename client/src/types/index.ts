@@ -617,7 +617,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   crossfadeMode:     'off',
   crossfadeDuration: '2',
   vinylMode: 'standard',
-  transcodeQuality: 'low',
+  transcodeQuality: 'high',
   replayGainEnabled: 'false',
   waveformGenerateOnMissing: 'true',
   waveformBackgroundEnabled: 'false',

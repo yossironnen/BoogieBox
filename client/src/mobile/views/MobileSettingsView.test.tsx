@@ -96,7 +96,7 @@ describe('MobileSettingsView', () => {
       />,
     );
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'Transcode quality' })).toHaveValue('low');
+    expect(screen.getByRole('combobox', { name: 'Transcode quality' })).toHaveValue('high');
     fireEvent.click(screen.getByRole('switch', { name: 'Crossfade' }));
     await waitFor(() => {
       expect(api.settings.update).toHaveBeenCalledWith({ crossfadeMode: 'auto' });

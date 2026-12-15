@@ -174,7 +174,7 @@ pub async fn stream(ctx: &Ctx, download: bool) -> Result<Response, SubsonicError
                 None => Vec::new(),
             };
             let get = |key: &str| boogiebox_db::artwork::get_setting(conn, key);
-            let quality = get("transcodeQuality").unwrap_or_else(|| "low".into());
+            let quality = get("transcodeQuality").unwrap_or_else(|| "high".into());
             // Server-side levelling of Subsonic transcodes is off unless the admin turns it on: apps
             // that read the `replayGain` values would otherwise level the stream twice (plan D6).
             let mode = get("loudnessSubsonicTranscodeMode").unwrap_or_else(|| "off".into());

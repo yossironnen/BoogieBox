@@ -44,7 +44,7 @@ describe('DEFAULT_SETTINGS', () => {
     expect(DEFAULT_SETTINGS.dlnaEnabled).toBe('false');
     expect(DEFAULT_SETTINGS.dlnaFriendlyName).toBe('BoogieBox');
     expect(DEFAULT_SETTINGS.dlnaPort).toBe('8200');
-    expect(DEFAULT_SETTINGS.transcodeQuality).toBe('low');
+    expect(DEFAULT_SETTINGS.transcodeQuality).toBe('high');
   });
 
   it('has waveform generation enabled on missing tracks and background mapping disabled by default', () => {

@@ -1129,7 +1129,7 @@ export default function SettingsPage({
   const [spotifyConnected, setSpotifyConnected] = useState<boolean | null>(null);
   const [spotifyHelpOpen, setSpotifyHelpOpen] = useState(false);
   const [streamDirect, setStreamDirectState] = useState(() => getStreamDirect());
-  const [transcodeQuality, setTranscodeQuality] = useState<'low' | 'high'>(settings.transcodeQuality === 'high' ? 'high' : 'low');
+  const [transcodeQuality, setTranscodeQuality] = useState<'low' | 'high'>((settings.transcodeQuality ?? 'high') === 'high' ? 'high' : 'low');
   const [transcodeQualitySaving, setTranscodeQualitySaving] = useState(false);
   const [transcodeQualityResult, setTranscodeQualityResult] = useState<string | null>(null);
 
@@ -1212,7 +1212,7 @@ export default function SettingsPage({
 
   useEffect(() => {
     setLocal(settings);
-    setTranscodeQuality(settings.transcodeQuality === 'high' ? 'high' : 'low');
+    setTranscodeQuality((settings.transcodeQuality ?? 'high') === 'high' ? 'high' : 'low');
     setWaveformGenerateOnMissing(settings.waveformGenerateOnMissing !== 'false');
     setWaveformBackgroundEnabled(settings.waveformBackgroundEnabled === 'true');
     setWaveformFrequencyHours(Number(settings.waveformBackgroundFrequencyHours) || 24);
@@ -1362,7 +1362,7 @@ export default function SettingsPage({
         setDlnaEnabled(s.dlnaEnabled === 'true');
         setDlnaFriendlyName(s.dlnaFriendlyName || 'BoogieBox');
         setDlnaPort(s.dlnaPort || '8200');
-        setTranscodeQuality((s.transcodeQuality ?? 'low') === 'high' ? 'high' : 'low');
+        setTranscodeQuality((s.transcodeQuality ?? 'high') === 'high' ? 'high' : 'low');
         setWaveformGenerateOnMissing((s.waveformGenerateOnMissing ?? 'true') === 'true');
         setWaveformBackgroundEnabled((s.waveformBackgroundEnabled ?? 'false') === 'true');
         setWaveformFrequencyHours(Number(s.waveformBackgroundFrequencyHours ?? '24') || 24);

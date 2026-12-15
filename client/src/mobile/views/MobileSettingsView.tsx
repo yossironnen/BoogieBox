@@ -331,7 +331,7 @@ export default function MobileSettingsView({
             </span>
             <select
               aria-label="Transcode quality"
-              value={settings.transcodeQuality || 'low'}
+              value={settings.transcodeQuality || 'high'}
               disabled={busyKey === 'transcodeQuality'}
               onChange={(event) => void updateSetting('transcodeQuality', event.target.value)}
               style={styles.select}
