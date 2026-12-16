@@ -78,7 +78,7 @@ mod tray {
     /// Window class of the hidden window that owns the tray icon; `--exit` finds it by this name.
     const WINDOW_CLASS: &str = "BoogieBoxTrayWindow";
     const MUTEX_NAME: &str = "Local\\BoogieBoxTray";
-    const TOOLTIP: &str = "BoogieBox Server";
+    const TOOLTIP: &str = concat!("BoogieBox ", env!("CARGO_PKG_VERSION"));
     const CRASH_MESSAGE: &str = "BoogieBox Server stopped unexpectedly.";
 
     const WM_TRAY: u32 = WM_APP + 1;
@@ -229,8 +229,10 @@ mod tray {
         /// Shows the icon that matches the server state.
         fn update_icon(&self) {
             let mut data = self.notify_data();
-            data.uFlags = NIF_ICON;
+            // NOTIFYICON_VERSION_4 hides the standard tooltip on any modify without NIF_SHOWTIP.
+            data.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
             data.hIcon = self.current_icon();
+            copy_into(&mut data.szTip, TOOLTIP);
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
         }
 
