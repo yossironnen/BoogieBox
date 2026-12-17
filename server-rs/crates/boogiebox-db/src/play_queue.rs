@@ -103,10 +103,7 @@ pub fn save_web_play_queue(
     save: WebQueueSave<'_>,
 ) -> rusqlite::Result<i64> {
     if save.ids.is_empty() {
-        conn.execute(
-            "DELETE FROM subsonic_play_queues WHERE user_id = ?1",
-            [user_id],
-        )?;
+        clear_play_queue(conn, user_id)?;
         return Ok(0);
     }
     let (start, end) = kept_window(save.ids.len(), save.current_idx);
@@ -147,6 +144,44 @@ pub fn save_web_play_queue(
         [user_id],
         |row| row.get(0),
     )
+}
+
+/// Empties the user's saved queue. The row stays with an empty list (read as "no queue") so the revision keeps
+/// counting up: a client still holding an older revision can't write into the next queue.
+pub(crate) fn clear_play_queue(conn: &Connection, user_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE subsonic_play_queues
+            SET track_ids = '[]', current_idx = NULL, position_ms = 0, device_id = NULL, web_state = NULL,
+                changed_at = datetime('now'), revision = revision + 1
+          WHERE user_id = ?1",
+        [user_id],
+    )?;
+    Ok(())
+}
+
+/// Stores the queue without its entries that no longer exist, if `revision` is still the saved queue's, and
+/// returns the new revision (`None`: another client changed it first). Who saved it last and when stay as
+/// they were. Positions the web player sends count only the entries it was given, so the stored list must
+/// match them.
+pub fn store_cleaned_queue(
+    conn: &Connection,
+    user_id: &str,
+    revision: i64,
+    stored_ids: &[String],
+    current_idx: Option<usize>,
+    position_ms: i64,
+) -> rusqlite::Result<Option<i64>> {
+    let ids = serde_json::to_string(stored_ids).unwrap_or_else(|_| "[]".to_owned());
+    let current = current_idx
+        .filter(|i| *i < stored_ids.len())
+        .map(|i| i as i64);
+    let changed = conn.execute(
+        "UPDATE subsonic_play_queues
+            SET track_ids = ?3, current_idx = ?4, position_ms = ?5, revision = revision + 1
+          WHERE user_id = ?1 AND revision = ?2",
+        params![user_id, revision, ids, current, position_ms.max(0)],
+    )?;
+    Ok((changed > 0).then_some(revision + 1))
 }
 
 /// Moves the saved queue's current entry and position, if `revision` is still the saved queue's. Returns
@@ -199,7 +234,7 @@ pub fn get_web_play_queue(
 ) -> rusqlite::Result<Option<SavedWebQueue>> {
     conn.query_row(
         "SELECT track_ids, current_idx, position_ms, changed_at, changed_by, device_id, web_state, revision
-           FROM subsonic_play_queues WHERE user_id = ?1",
+           FROM subsonic_play_queues WHERE user_id = ?1 AND json_array_length(track_ids) > 0",
         [user_id],
         |row| {
             let raw: String = row.get(0)?;

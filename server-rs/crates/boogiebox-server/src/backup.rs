@@ -359,24 +359,45 @@ pub fn backup_dir(conn: &Connection, paths: &DataPaths) -> PathBuf {
 
 // ── Data-folder lock ─────────────────────────────────────────────────────────
 
-static DATA_LOCK: Mutex<Option<fs::File>> = Mutex::new(None);
+static DATA_LOCK: Mutex<Option<(PathBuf, fs::File)>> = Mutex::new(None);
 
-/// Holds `boogiebox.lock` in `data_dir` until the next call (or exit), so the CLI won't restore under a server.
-pub fn hold_data_lock(data_dir: &Path) {
-    let path = data_dir.join(LOCK_FILE);
-    let mut held = DATA_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    *held = None;
-    match fs::OpenOptions::new()
+/// Takes `boogiebox.lock` in `data_dir`: `Ok(None)` when another process (or handle) holds it. The lock lasts
+/// as long as the returned file.
+fn try_lock_data_folder(data_dir: &Path) -> std::io::Result<Option<fs::File>> {
+    let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)
-    {
-        Ok(file) => match file.try_lock() {
-            Ok(()) => *held = Some(file),
-            Err(err) => tracing::warn!("Could not lock {}: {err}", path.display()),
-        },
-        Err(err) => tracing::warn!("Could not create {}: {err}", path.display()),
+        .open(data_dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
+/// Holds `boogiebox.lock` in `data_dir` until a call for another folder (or exit), so the CLI won't restore
+/// under a server. Returns whether this process holds it; a second call for the same folder keeps the lock.
+pub fn hold_data_lock(data_dir: &Path) -> bool {
+    let mut held = DATA_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if held.as_ref().is_some_and(|(dir, _)| dir == data_dir) {
+        return true;
+    }
+    *held = None;
+    let path = data_dir.join(LOCK_FILE);
+    match try_lock_data_folder(data_dir) {
+        Ok(Some(file)) => {
+            *held = Some((data_dir.to_path_buf(), file));
+            true
+        }
+        Ok(None) => {
+            tracing::warn!("{} is held by another BoogieBox process", path.display());
+            false
+        }
+        Err(err) => {
+            tracing::warn!("Could not lock {}: {err}", path.display());
+            false
+        }
     }
 }
 
@@ -1089,14 +1110,15 @@ pub async fn restore_live(
     }
     if Arc::strong_count(&db) > 1 {
         let pending = PendingRestore { bundle, remaps };
-        let marker = paths.data_dir.join(PENDING_RESTORE_FILE);
-        let _ = fs::write(
-            &marker,
-            serde_json::to_vec_pretty(&pending).unwrap_or_default(),
-        );
+        let written = write_pending_marker(&paths.data_dir, &pending);
         reactivate(state, db, &db_folder);
         hub.set_restoring(false);
-        return Err(RestoreError::Pending);
+        return Err(match written {
+            Ok(()) => RestoreError::Pending,
+            Err(err) => RestoreError::Failed(format!(
+                "The database is busy and the restore could not be saved for the next start: {err}"
+            )),
+        });
     }
     let conn = match Arc::try_unwrap(db) {
         Ok(mutex) => mutex.into_inner().unwrap_or_else(|p| p.into_inner()),
@@ -1124,6 +1146,8 @@ pub async fn restore_live(
         .and_then(|r| r.map_err(|e| e.to_string()));
     let result = match (swap, reopened) {
         (Ok((saved, _)), Ok(initialized)) => {
+            // This restore supersedes one an earlier attempt left for the next start.
+            discard_pending_marker(&paths.data_dir);
             let pool = Arc::new(Mutex::new(initialized.connection));
             let mut s = state.write().unwrap_or_else(|p| p.into_inner());
             crate::activate_db(&mut s, pool, db_folder.clone());
@@ -1164,6 +1188,22 @@ pub async fn restore_live(
     result
 }
 
+/// Saves a restore for the next start; an error means it was not saved.
+fn write_pending_marker(data_dir: &Path, pending: &PendingRestore) -> std::io::Result<()> {
+    let body = serde_json::to_vec_pretty(pending).map_err(std::io::Error::other)?;
+    fs::write(data_dir.join(PENDING_RESTORE_FILE), body)
+}
+
+/// Drops a restore saved for the next start (a newer restore replaced it).
+fn discard_pending_marker(data_dir: &Path) {
+    let marker = data_dir.join(PENDING_RESTORE_FILE);
+    match fs::remove_file(&marker) {
+        Ok(()) => tracing::info!("Dropped the older pending restore {}", marker.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!("Could not remove {}: {err}", marker.display()),
+    }
+}
+
 fn reactivate(state: &SharedState, db: DbPool, db_folder: &Path) {
     let mut s = state.write().unwrap_or_else(|p| p.into_inner());
     crate::activate_db(&mut s, db, db_folder.to_path_buf());
@@ -1199,12 +1239,23 @@ pub fn restore_into_new_folder(
     Ok(paths)
 }
 
-/// Finishes a restore a live attempt left pending. Runs before the database is opened at startup.
+/// Finishes a restore a live attempt left pending. Runs before the database is opened at startup, and only
+/// while this process holds the data-folder lock (another process may be using the folder otherwise).
 pub fn complete_pending_restore(db_folder: &Path) {
     let Some(paths) = DataPaths::for_folder(db_folder) else {
         return;
     };
     let marker = paths.data_dir.join(PENDING_RESTORE_FILE);
+    if !marker.exists() {
+        return;
+    }
+    if !hold_data_lock(&paths.data_dir) {
+        tracing::error!(
+            "Not finishing the pending restore in {}: another process holds the data folder",
+            paths.data_dir.display()
+        );
+        return;
+    }
     let Ok(raw) = fs::read(&marker) else {
         return;
     };
@@ -1359,10 +1410,18 @@ pub fn run_cli(args: &[String]) -> Option<i32> {
             }
         }
     }
-    if data_folder_in_use(&paths.data_dir) {
-        eprintln!("BoogieBox is running on {}. Stop it first, or restore from Settings › Advanced › Backup.", paths.data_dir.display());
-        return Some(1);
-    }
+    // Held until the restore is done, so a server can't start on the folder halfway through.
+    let _lock = match try_lock_data_folder(&paths.data_dir) {
+        Ok(Some(file)) => file,
+        Ok(None) => {
+            eprintln!("BoogieBox is running on {}. Stop it first, or restore from Settings › Advanced › Backup.", paths.data_dir.display());
+            return Some(1);
+        }
+        Err(err) => {
+            eprintln!("Cannot lock {}: {err}", paths.data_dir.display());
+            return Some(1);
+        }
+    };
     let manifest = match inspect(&bundle) {
         Ok(m) => m,
         Err(err) => {
@@ -1814,6 +1873,28 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0))
             .unwrap();
         assert_eq!(playlists, 1);
+    }
+
+    #[tokio::test]
+    async fn a_live_restore_drops_an_older_pending_restore() {
+        let f = fixture("bk-supersede");
+        let entry = backup_now(&f);
+        let Fixture {
+            db, paths, state, ..
+        } = f;
+        let marker = paths.data_dir.join(PENDING_RESTORE_FILE);
+        write_pending_marker(
+            &paths.data_dir,
+            &PendingRestore {
+                bundle: entry.path.clone(),
+                remaps: Vec::new(),
+            },
+        )
+        .unwrap();
+        drop(db);
+        let result = restore_live(&state, entry.path.clone(), Vec::new()).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(!marker.exists(), "the older pending restore is gone");
     }
 
     #[test]

@@ -240,6 +240,20 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         )?;
     }
 
+    if cfg!(windows) {
+        // A file renamed by case only keeps its track row (Windows paths ignore case).
+        let scanned: Vec<String> = files
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        let moved =
+            boogiebox_db::jobs::adopt_case_renamed_paths(&conn, &claimed.library_id, &scanned)?;
+        if moved > 0 {
+            tracing::info!("Scan matched {moved} track(s) renamed by letter case only");
+        }
+    }
+
     // Parse and write in small batches so UNC scans show steady progress instead of waiting
     // for every remote file read to finish before files_scanned can move.
     const PROGRESS_BATCH: usize = 100;
@@ -249,9 +263,8 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
             .iter()
             .map(|path| {
                 let path_string = path.to_string_lossy().into_owned();
-                let path_lower = path_string.to_ascii_lowercase();
-                seen_paths.insert(path_lower.clone());
-                (path_lower, build_track_input(&claimed.library_id, path))
+                seen_paths.insert(boogiebox_db::jobs::scan_path_identity(&path_string));
+                (path_string, build_track_input(&claimed.library_id, path))
             })
             .collect::<Vec<_>>();
         let conn = db.lock().map_err(|_| {
@@ -268,7 +281,7 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         }
         conn.execute_batch("BEGIN")?;
         let batch = (|| -> Result<(), JobError> {
-            for (path_lower, result) in &parsed {
+            for (path_string, result) in &parsed {
                 match result {
                     Ok(input) => {
                         boogiebox_db::jobs::upsert_scanned_track_with(&conn, input, &credit_ctx)?;
@@ -276,7 +289,7 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
                     }
                     Err(err) => {
                         counters.errors += 1;
-                        counters.messages.push(format!("{path_lower}: {err}"));
+                        counters.messages.push(format!("{path_string}: {err}"));
                     }
                 }
             }
@@ -309,6 +322,11 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         brake_min_tracks: prune_brake_min_tracks(),
     };
     let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+    // A cancel that landed after the last batch must stop the prune too; holding the lock from here to
+    // `mark_scan_done` keeps a later cancel out until the job is finished.
+    if boogiebox_db::jobs::is_scan_cancelled(&conn, &claimed.job_id)? {
+        return Err(JobError::ScanCancelled);
+    }
     let outcome =
         boogiebox_db::jobs::prune_missing_tracks(&conn, &claimed.library_id, &seen_paths, &guard)?;
     record_prune_outcome(&conn, &claimed.library_id, &mut counters, &outcome)?;

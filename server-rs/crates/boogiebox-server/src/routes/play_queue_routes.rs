@@ -147,7 +147,32 @@ async fn get_handler(State(state): State<SharedState>, user: AuthenticatedUser) 
             return Ok(None);
         };
         let resolved = play_queue::resolve_entries(&conn, &user.id, &saved.ids)?;
-        Ok::<_, rusqlite::Error>(Some(queue_body(saved, resolved)))
+        let kept: Option<Vec<String>> = resolved.iter().any(Option::is_none).then(|| {
+            saved
+                .ids
+                .iter()
+                .zip(&resolved)
+                .filter(|(_, entry)| entry.is_some())
+                .map(|(id, _)| id.clone())
+                .collect()
+        });
+        let revision = saved.revision;
+        let mut body = queue_body(saved, resolved);
+        if let Some(kept) = kept {
+            // Store what the page is given, so the positions it sends back point at the same entries.
+            let position_ms = (body.position_sec * 1000.0).round() as i64;
+            if let Some(next) = play_queue::store_cleaned_queue(
+                &conn,
+                &user.id,
+                revision,
+                &kept,
+                body.current_index,
+                position_ms,
+            )? {
+                body.revision = next;
+            }
+        }
+        Ok::<_, rusqlite::Error>(Some(body))
     })
     .await;
     match result {
@@ -405,7 +430,7 @@ mod tests {
         );
         assert_eq!(queue["deviceId"], "dev-b");
 
-        // Clearing deletes it.
+        // Clearing empties it.
         let clear = serde_json::json!({ "ids": [], "currentIndex": null, "deviceId": "dev-a" });
         let (_, body) = send(
             app.clone(),
@@ -452,6 +477,85 @@ mod tests {
         let queue = &json_body(&body)["queue"];
         assert_eq!(queue["currentIndex"], 0);
         assert_eq!(queue["entries"][0]["id"], "t1");
+    }
+
+    #[tokio::test]
+    async fn positions_after_a_deleted_entry_land_on_the_entry_the_page_shows() {
+        let (app, pool) = new_test_app_with_pool("play-queue-shift");
+        seed(&pool);
+        let user = seed_user_session(&pool, "u1");
+        let save = serde_json::json!({ "ids": ["t1", "t2", "t3"], "currentIndex": 2, "positionSec": 5, "deviceId": "d" });
+        send(
+            app.clone(),
+            request("PUT", "/api/play-queue", Some(&user), Some(save)),
+        )
+        .await;
+        pool.lock()
+            .unwrap()
+            .execute("DELETE FROM tracks WHERE id = 't1'", [])
+            .unwrap();
+        let (_, body) = send(
+            app.clone(),
+            request("GET", "/api/play-queue", Some(&user), None),
+        )
+        .await;
+        let queue = &json_body(&body)["queue"];
+        assert_eq!(queue["revision"], 2, "the cleaned queue is stored");
+        assert_eq!(queue["currentIndex"], 1);
+        assert_eq!(queue["positionSec"], 5.0);
+
+        let position = serde_json::json!({ "revision": 2, "currentIndex": 1, "positionSec": 30, "deviceId": "d" });
+        let (_, body) = send(
+            app.clone(),
+            request(
+                "POST",
+                "/api/play-queue/position",
+                Some(&user),
+                Some(position),
+            ),
+        )
+        .await;
+        assert_eq!(json_body(&body)["saved"], true);
+        let (_, body) = send(app, request("GET", "/api/play-queue", Some(&user), None)).await;
+        let queue = &json_body(&body)["queue"];
+        assert_eq!(queue["revision"], 2);
+        assert_eq!(
+            queue["entries"][queue["currentIndex"].as_u64().unwrap() as usize]["id"],
+            "t3"
+        );
+        assert_eq!(queue["positionSec"], 30.0);
+    }
+
+    #[tokio::test]
+    async fn a_stale_revision_cannot_write_into_a_queue_saved_after_a_clear() {
+        let (app, pool) = new_test_app_with_pool("play-queue-clear-revision");
+        seed(&pool);
+        let user = seed_user_session(&pool, "u1");
+        let put = |ids: Value| {
+            request(
+                "PUT",
+                "/api/play-queue",
+                Some(&user),
+                Some(serde_json::json!({
+                    "ids": ids,
+                    "currentIndex": if ids.as_array().unwrap().is_empty() { Value::Null } else { 0.into() },
+                    "deviceId": "d"
+                })),
+            )
+        };
+        let (_, body) = send(app.clone(), put(serde_json::json!(["t1", "t2"]))).await;
+        assert_eq!(json_body(&body)["revision"], 1);
+        send(app.clone(), put(serde_json::json!([]))).await;
+        let (_, body) = send(app.clone(), put(serde_json::json!(["t3", "t2"]))).await;
+        assert_eq!(json_body(&body)["revision"], 3);
+
+        let stale = serde_json::json!({ "revision": 1, "currentIndex": 1, "positionSec": 9, "deviceId": "old" });
+        let (_, body) = send(
+            app,
+            request("POST", "/api/play-queue/position", Some(&user), Some(stale)),
+        )
+        .await;
+        assert_eq!(json_body(&body)["saved"], false);
     }
 
     #[tokio::test]

@@ -634,27 +634,32 @@ pub fn batch_add_tracks(
     if !editable_playlist(conn, playlist_id, user_id)? {
         return Ok(None);
     }
-    let max_pos: i64 = conn.query_row(
+    // All or nothing; ids of tracks that no longer exist are skipped, as in `create_playlist_with_tracks`.
+    let tx = conn.unchecked_transaction()?;
+    let max_pos: i64 = tx.query_row(
         "SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id=?",
         rusqlite::params![playlist_id],
         |row| row.get(0),
     )?;
     let mut pos = max_pos + 1;
     let mut added: i64 = 0;
-    for tid in track_ids {
-        let changes = conn.execute(
-            "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position) VALUES(?,?,?)",
-            rusqlite::params![playlist_id, tid, pos],
+    {
+        let mut insert = tx.prepare(
+            "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position)
+             SELECT ?1, id, ?3 FROM tracks WHERE id = ?2",
         )?;
-        if changes > 0 {
-            pos += 1;
-            added += 1;
+        for tid in track_ids {
+            if insert.execute(rusqlite::params![playlist_id, tid, pos])? > 0 {
+                pos += 1;
+                added += 1;
+            }
         }
     }
-    conn.execute(
+    tx.execute(
         "UPDATE playlists SET updated_at=datetime('now') WHERE id=?",
         rusqlite::params![playlist_id],
     )?;
+    tx.commit()?;
     Ok(Some(added))
 }
 
@@ -719,16 +724,34 @@ pub fn reorder_playlist_tracks(
     if !editable_playlist(conn, playlist_id, user_id)? {
         return Ok(false);
     }
-    for (pos, tid) in track_ids.iter().enumerate() {
-        conn.execute(
-            "UPDATE playlist_tracks SET position=? WHERE playlist_id=? AND track_id=?",
-            rusqlite::params![pos as i64, playlist_id, tid],
-        )?;
+    // Listed tracks take the first positions in the given order; tracks the list leaves out follow in
+    // their old order; unknown ids are ignored. Positions stay unique, and it applies all or nothing.
+    let tx = conn.unchecked_transaction()?;
+    let current: Vec<EntityId> = tx
+        .prepare(
+            "SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position, rowid",
+        )?
+        .query_map(rusqlite::params![playlist_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let members: std::collections::HashSet<&EntityId> = current.iter().collect();
+    let mut placed: std::collections::HashSet<&EntityId> = std::collections::HashSet::new();
+    let order: Vec<&EntityId> = track_ids
+        .iter()
+        .chain(&current)
+        .filter(|tid| members.contains(*tid) && placed.insert(*tid))
+        .collect();
+    {
+        let mut update =
+            tx.prepare("UPDATE playlist_tracks SET position=? WHERE playlist_id=? AND track_id=?")?;
+        for (pos, tid) in order.iter().enumerate() {
+            update.execute(rusqlite::params![pos as i64, playlist_id, tid])?;
+        }
     }
-    conn.execute(
+    tx.execute(
         "UPDATE playlists SET updated_at=datetime('now') WHERE id=?",
         rusqlite::params![playlist_id],
     )?;
+    tx.commit()?;
     Ok(true)
 }
 
@@ -984,13 +1007,28 @@ pub fn update_album_metadata(
         .unwrap_or(&current_album_artist)
         .to_owned();
 
-    let conflicting_album: Option<EntityId> = conn
-        .query_row(
+    // Only a changed identity can collide with another album, and only with the same edition (ADR-0013):
+    // a year-only edit must never fold one edition into its sibling.
+    let identity_changed =
+        next_title != current_title.trim() || next_album_artist != current_album_artist.trim();
+    let conflicting_album: Option<EntityId> = if !identity_changed {
+        None
+    } else if crate::column_exists(conn, "albums", "edition_key")? {
+        conn.query_row(
+            "SELECT id FROM albums WHERE id != ?1 AND title = ?2 AND album_artist = ?3
+               AND edition_key = (SELECT edition_key FROM albums WHERE id = ?1)",
+            rusqlite::params![album_id, next_title, next_album_artist],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        conn.query_row(
             "SELECT id FROM albums WHERE id != ? AND title = ? AND album_artist = ?",
             rusqlite::params![album_id, next_title, next_album_artist],
             |row| row.get(0),
         )
-        .optional()?;
+        .optional()?
+    };
 
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> rusqlite::Result<Option<EntityId>> {
@@ -1187,15 +1225,21 @@ pub fn set_album_rating(
     let Some((title, album_artist)) = album else {
         return Ok(None);
     };
+    // Duplicate rows of this album share the rating; other editions (ADR-0013) keep their own.
+    let same_edition = if crate::column_exists(conn, "albums", "edition_key")? {
+        " AND edition_key = (SELECT edition_key FROM albums WHERE id = ?3)"
+    } else {
+        " AND ?3 IS NOT NULL"
+    };
     let album_ids: Vec<EntityId> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT id
              FROM albums
-             WHERE LOWER(title)=LOWER(?)
-               AND COALESCE(album_artist, '')=COALESCE(?, '')",
-        )?
+             WHERE LOWER(title)=LOWER(?1)
+               AND COALESCE(album_artist, '')=COALESCE(?2, ''){same_edition}"
+        ))?
         .query_map(
-            rusqlite::params![title, album_artist.unwrap_or_default()],
+            rusqlite::params![title, album_artist.unwrap_or_default(), album_id],
             |row| row.get(0),
         )?
         .collect::<rusqlite::Result<_>>()?;
@@ -1600,5 +1644,142 @@ mod tests {
             .expect("track album");
         assert_eq!(remaining, 0);
         assert_eq!(track_album, "album-2");
+    }
+
+    #[test]
+    fn batch_add_skips_missing_tracks_and_partial_reorder_keeps_positions_unique() {
+        let conn = fixture_db();
+        let playlist = create_playlist(&conn, "Mix", "", "user-1").expect("playlist");
+        let id = |s: &str| EntityId::Str(s.to_owned());
+        let added = batch_add_tracks(
+            &conn,
+            &playlist.id,
+            &[id("track-1"), id("gone"), id("track-2")],
+            "user-1",
+        )
+        .expect("batch add")
+        .expect("playlist exists");
+        assert_eq!(added, 2);
+
+        reorder_playlist_tracks(&conn, &playlist.id, &[id("track-2"), id("gone")], "user-1")
+            .expect("reorder");
+        let order: Vec<(EntityId, i64)> = list_playlist_tracks(&conn, &playlist.id, "user-1")
+            .expect("tracks")
+            .expect("playlist exists")
+            .into_iter()
+            .map(|t| (t.id, t.position))
+            .collect();
+        assert_eq!(order, vec![(id("track-2"), 0), (id("track-1"), 1)]);
+    }
+
+    /// Two editions of one album (same title and artist, different `edition_key`), each rated and with a track.
+    fn editions_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("memory db");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE albums (
+              id TEXT PRIMARY KEY,
+              title TEXT NOT NULL,
+              album_artist TEXT NOT NULL DEFAULT '',
+              year INTEGER,
+              genre TEXT,
+              description TEXT,
+              release_type TEXT NOT NULL DEFAULT 'album',
+              metadata_locked INTEGER NOT NULL DEFAULT 0,
+              edition_key TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE tracks (
+              artist_credit TEXT NOT NULL DEFAULT '',
+              id TEXT PRIMARY KEY,
+              album_id TEXT
+            );
+            CREATE TABLE album_ratings (
+              user_id TEXT NOT NULL,
+              album_id TEXT NOT NULL,
+              rating REAL NOT NULL,
+              updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+              PRIMARY KEY (user_id, album_id)
+            );
+            INSERT INTO albums(id, title, album_artist, year, edition_key) VALUES
+              ('orig', 'Album', 'Artist', 2001, ''),
+              ('deluxe', 'Album', 'Artist', 2011, 'v:deluxe');
+            INSERT INTO tracks(id, album_id) VALUES ('t-orig', 'orig'), ('t-deluxe', 'deluxe');
+            INSERT INTO album_ratings(user_id, album_id, rating) VALUES
+              ('u1', 'orig', 3), ('u1', 'deluxe', 5);
+            "#,
+        )
+        .expect("seed");
+        conn
+    }
+
+    fn rating_of(conn: &Connection, album: &str) -> Option<f64> {
+        conn.query_row(
+            "SELECT rating FROM album_ratings WHERE user_id = 'u1' AND album_id = ?1",
+            [album],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("rating")
+    }
+
+    #[test]
+    fn album_year_edit_leaves_the_other_edition_alone() {
+        let conn = editions_db();
+        let result = update_album_metadata(
+            &conn,
+            &EntityId::Str("orig".to_owned()),
+            AlbumMetadataUpdate {
+                year: Some(1999),
+                ..AlbumMetadataUpdate::default()
+            },
+        )
+        .expect("update")
+        .expect("found");
+
+        assert_eq!(result.merged_into, None);
+        let years: Vec<(String, i64)> = conn
+            .prepare("SELECT id, year FROM albums ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            years,
+            vec![("deluxe".to_owned(), 2011), ("orig".to_owned(), 1999)]
+        );
+        let track_album = |id: &str| -> String {
+            conn.query_row("SELECT album_id FROM tracks WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(track_album("t-orig"), "orig");
+        assert_eq!(track_album("t-deluxe"), "deluxe");
+        assert_eq!(rating_of(&conn, "orig"), Some(3.0));
+        assert_eq!(rating_of(&conn, "deluxe"), Some(5.0));
+    }
+
+    #[test]
+    fn album_rating_stays_within_one_edition() {
+        let conn = editions_db();
+        conn.execute(
+            "INSERT INTO albums(id, title, album_artist, edition_key) VALUES ('orig-copy', 'album', 'Artist', '')",
+            [],
+        )
+        .unwrap();
+        let result = set_album_rating(&conn, &EntityId::Str("orig".to_owned()), "u1", Some(4.0))
+            .expect("rate")
+            .expect("found");
+        assert_eq!(result.updated, Some(2));
+        assert_eq!(rating_of(&conn, "orig"), Some(4.0));
+        assert_eq!(rating_of(&conn, "orig-copy"), Some(4.0));
+        assert_eq!(rating_of(&conn, "deluxe"), Some(5.0));
+
+        set_album_rating(&conn, &EntityId::Str("deluxe".to_owned()), "u1", None)
+            .expect("clear")
+            .expect("found");
+        assert_eq!(rating_of(&conn, "deluxe"), None);
+        assert_eq!(rating_of(&conn, "orig"), Some(4.0));
     }
 }

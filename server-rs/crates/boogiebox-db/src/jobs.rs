@@ -694,7 +694,7 @@ pub fn mark_scan_done(
         "UPDATE scan_jobs
          SET status='done', finished_at=datetime('now'), updated_at=datetime('now'),
              files_found=?1, files_scanned=?2, errors=?3, error_log=?4
-         WHERE id=?5",
+         WHERE id=?5 AND status <> 'cancelled'",
         params![files_found, files_scanned, errors, error_log, job_id],
     )?;
     conn.execute(
@@ -1066,6 +1066,65 @@ pub fn normalize_scan_path(path: &str) -> String {
     normalized
 }
 
+/// How the file system tells paths apart: case-insensitive on Windows, exact elsewhere (`Song.flac` and
+/// `song.flac` are two files on Linux). Scans compare seen and stored paths by this.
+pub fn scan_path_identity(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Points tracks whose file was renamed by case only (`song.flac` → `Song.flac`, Windows) at the new
+/// spelling, so the scan updates the same row (id, ratings, plays) instead of adding a duplicate. A no-op
+/// where paths are case-sensitive. Returns how many rows moved.
+pub fn adopt_case_renamed_paths(
+    conn: &Connection,
+    library_id: &EntityId,
+    scanned: &[String],
+) -> Result<usize, JobError> {
+    if !cfg!(windows) {
+        return Ok(0);
+    }
+    adopt_renamed_paths_by(conn, library_id, scanned, scan_path_identity)
+}
+
+fn adopt_renamed_paths_by(
+    conn: &Connection,
+    library_id: &EntityId,
+    scanned: &[String],
+    identity: fn(&str) -> String,
+) -> Result<usize, JobError> {
+    let stored: Vec<String> = conn
+        .prepare("SELECT file_path FROM tracks WHERE library_id=?1")?
+        .query_map([library_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let exact: std::collections::HashSet<&str> = stored.iter().map(String::as_str).collect();
+    // identity -> the one stored spelling (None when two stored rows share it: leave those alone).
+    let mut by_identity: std::collections::HashMap<String, Option<&str>> =
+        std::collections::HashMap::new();
+    for path in &stored {
+        by_identity
+            .entry(identity(path))
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(path.as_str()));
+    }
+    let mut moved = 0;
+    for new_path in scanned {
+        if exact.contains(new_path.as_str()) {
+            continue;
+        }
+        if let Some(Some(old_path)) = by_identity.get(&identity(new_path)) {
+            moved += conn.execute(
+                "UPDATE tracks SET file_path=?1 WHERE file_path=?2 AND library_id=?3",
+                params![new_path, old_path, library_id],
+            )?;
+        }
+    }
+    Ok(moved)
+}
+
 fn is_under_prefix(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || prefix.ends_with('/'))
@@ -1095,7 +1154,7 @@ pub fn prune_missing_tracks(
     };
     let mut doomed = Vec::new();
     for (track_id, file_path, track_rowid) in existing {
-        if seen_paths.contains(&file_path.to_ascii_lowercase()) {
+        if seen_paths.contains(&scan_path_identity(&file_path)) {
             continue;
         }
         let normalized = normalize_scan_path(&file_path);
@@ -2230,6 +2289,56 @@ mod tests {
 
         let result = update_scan_progress(&f.conn, &job_id, 1, 1, 0);
         assert!(matches!(result, Err(JobError::ScanCancelled)));
+    }
+
+    #[test]
+    fn mark_scan_done_keeps_a_cancelled_status() {
+        let f = fixture("scan-done-after-cancel");
+        let job_id = enqueue_scan_job(&f.conn, &f.library_id.to_string()).unwrap();
+        claim_scan_job(&f.conn, &job_id).unwrap();
+        mark_scan_cancelled(&f.conn, &job_id, "user requested").unwrap();
+        mark_scan_done(&f.conn, &job_id, &f.library_id, 1, 1, 0, None).unwrap();
+        assert!(is_scan_cancelled(&f.conn, &job_id).unwrap());
+    }
+
+    #[test]
+    fn case_only_rename_reuses_the_track_row() {
+        let f = fixture("case-rename");
+        let old = upsert_scanned_track(
+            &f.conn,
+            &scanned_track(&f.library_id, "D:/Music/song.flac", "Song"),
+        )
+        .unwrap();
+        let scanned = vec!["D:/Music/Song.flac".to_string()];
+        let moved =
+            adopt_renamed_paths_by(&f.conn, &f.library_id, &scanned, |p| p.to_lowercase()).unwrap();
+        assert_eq!(moved, 1);
+        let renewed = upsert_scanned_track(
+            &f.conn,
+            &scanned_track(&f.library_id, "D:/Music/Song.flac", "Song"),
+        )
+        .unwrap();
+        assert_eq!(renewed, old);
+        let count: i64 = f
+            .conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn case_variants_are_separate_files_where_paths_are_case_sensitive() {
+        let f = fixture("case-variants");
+        for (path, title) in [("/music/Song.flac", "A"), ("/music/song.flac", "B")] {
+            upsert_scanned_track(&f.conn, &scanned_track(&f.library_id, path, title)).unwrap();
+        }
+        let seen: std::collections::HashSet<String> = [scan_path_identity("/music/song.flac")]
+            .into_iter()
+            .collect();
+        let outcome =
+            prune_missing_tracks(&f.conn, &f.library_id, &seen, &PruneGuard::default()).unwrap();
+        assert_eq!(outcome.removed, 1);
     }
 
     #[test]

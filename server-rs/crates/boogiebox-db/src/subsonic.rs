@@ -2006,11 +2006,7 @@ pub fn save_play_queue(
     client: Option<&str>,
 ) -> rusqlite::Result<()> {
     if track_ids.is_empty() {
-        conn.execute(
-            "DELETE FROM subsonic_play_queues WHERE user_id = ?1",
-            [user_id],
-        )?;
-        return Ok(());
+        return crate::play_queue::clear_play_queue(conn, user_id);
     }
     let stored = &track_ids[..track_ids.len().min(MAX_PLAY_QUEUE)];
     let ids = serde_json::to_string(stored).unwrap_or_else(|_| "[]".to_owned());
@@ -2033,7 +2029,7 @@ pub fn save_play_queue(
 pub fn get_play_queue(conn: &Connection, user_id: &str) -> rusqlite::Result<Option<PlayQueue>> {
     conn.query_row(
         "SELECT track_ids, current_idx, position_ms, changed_at, changed_by
-         FROM subsonic_play_queues WHERE user_id = ?1",
+         FROM subsonic_play_queues WHERE user_id = ?1 AND json_array_length(track_ids) > 0",
         [user_id],
         |row| {
             let raw: String = row.get(0)?;

@@ -300,6 +300,19 @@ fn restore_response(result: Result<PathBuf, RestoreError>) -> Response {
     }
 }
 
+/// Runs a live restore on its own task: a request dropped mid-restore (closed tab, lost connection) must not
+/// cancel it after the database has been taken out of service.
+async fn run_restore(
+    state: &SharedState,
+    bundle: PathBuf,
+    remaps: Vec<PathRemap>,
+) -> Result<PathBuf, RestoreError> {
+    let state = state.clone();
+    tokio::spawn(async move { backup::restore_live(&state, bundle, remaps).await })
+        .await
+        .unwrap_or_else(|err| Err(RestoreError::Failed(format!("The restore stopped: {err}"))))
+}
+
 async fn restore_handler(
     _admin: AdminUser,
     State(state): State<SharedState>,
@@ -326,7 +339,7 @@ async fn restore_handler(
     let Some(bundle) = found else {
         return error(StatusCode::NOT_FOUND, "Backup not found");
     };
-    restore_response(backup::restore_live(&state, bundle, body.remaps).await)
+    restore_response(run_restore(&state, bundle, body.remaps).await)
 }
 
 async fn restore_from_handler(
@@ -345,7 +358,7 @@ async fn restore_from_handler(
     if let Err(resp) = check_remaps(&body.remaps) {
         return *resp;
     }
-    restore_response(backup::restore_live(&state, PathBuf::from(path), body.remaps).await)
+    restore_response(run_restore(&state, PathBuf::from(path), body.remaps).await)
 }
 
 fn setup_only(state: &SharedState) -> Result<(), Box<Response>> {

@@ -153,7 +153,11 @@ fn bridge_child(
 ) -> DuplexStream {
     let (read_side, write_side) = tokio::io::duplex(64 * 1024);
     let mut child_stdout = child.stdout.take().expect("stdout piped");
-    let mut child_stderr = child.stderr.take();
+    // Read stderr while the audio flows: a full error pipe would block ffmpeg, and the bridge with it.
+    let stderr_tail = child
+        .stderr
+        .take()
+        .map(|stderr| std::thread::spawn(move || read_tail(stderr, STDERR_TAIL_BYTES)));
     tokio::task::spawn_blocking(move || {
         use std::io::{Read, Write};
         let mut sync_writer = tokio_util::io::SyncIoBridge::new(write_side);
@@ -198,11 +202,11 @@ fn bridge_child(
             // Client went away or the range is complete: stop the encoder instead of waiting for it.
             let _ = child.kill();
         }
-        let mut stderr_text = String::new();
-        if let Some(ref mut e) = child_stderr {
-            let _ = e.read_to_string(&mut stderr_text);
-        }
-        match child.wait() {
+        let status = child.wait();
+        let stderr_text = stderr_tail
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default();
+        match status {
             Ok(s) if !s.success() && open => tracing::warn!(
                 track_id = %log_id,
                 ext = %log_ext,
@@ -229,6 +233,26 @@ fn bridge_child(
         }
     });
     read_side
+}
+
+/// The most of ffmpeg's error output kept for the log.
+const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// Reads `reader` to the end, keeping only its last `max` bytes (as text).
+fn read_tail(mut reader: impl std::io::Read, max: usize) -> String {
+    let mut tail: std::collections::VecDeque<u8> = std::collections::VecDeque::with_capacity(max);
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                tail.extend(&buf[..n]);
+                let excess = tail.len().saturating_sub(max);
+                tail.drain(..excess);
+            }
+        }
+    }
+    String::from_utf8_lossy(tail.make_contiguous()).into_owned()
 }
 
 /// Parameters for the constant-bitrate MP3 transcode.
@@ -656,6 +680,14 @@ pub async fn serve_wav_transcode(req: WavTranscode<'_>) -> Response {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[test]
+    fn read_tail_keeps_only_the_last_bytes_of_a_long_error_stream() {
+        let noise = "x".repeat(200_000) + "the real error";
+        let tail = read_tail(noise.as_bytes(), 64);
+        assert_eq!(tail.len(), 64);
+        assert!(tail.ends_with("the real error"));
+    }
 
     fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("bb-media-serve-{}", uuid::Uuid::now_v7()));
