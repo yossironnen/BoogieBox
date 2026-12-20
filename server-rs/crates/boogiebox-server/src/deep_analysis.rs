@@ -1513,7 +1513,7 @@ where
 /// unreadable) value means 15 here too; it used to mean "no limit", which queued hour-long DJ mixes.
 const DEFAULT_MAX_DURATION_MINS: f64 = 15.0;
 
-fn max_duration_secs_from_setting(raw: Option<&str>) -> Option<f64> {
+pub(crate) fn max_duration_secs_from_setting(raw: Option<&str>) -> Option<f64> {
     let mins = raw
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|mins| *mins > 0.0)

@@ -112,6 +112,12 @@ struct DeepAnalysisStatusResponse {
     /// Why recent tracks got no beat grid, while that lasts.
     #[serde(rename = "beatGrid")]
     beat_grid: Option<crate::deep_analysis::BeatGridWarning>,
+    /// Tracks the background mode still has to analyse (`?remaining=true` only; null when the mode is off).
+    #[serde(
+        rename = "backgroundRemaining",
+        skip_serializing_if = "Option::is_none"
+    )]
+    background_remaining: Option<Option<i64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +125,40 @@ struct DeepAnalysisStatusResponse {
 struct DeepAnalysisControls {
     background_mode: String,
     pause_background: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DeepAnalysisStatusQuery {
+    #[serde(default)]
+    remaining: bool,
+}
+
+/// How long a remaining count is reused. Counting takes about 160 ms on a 59,000-track library and holds the
+/// database the whole time, while Settings asks for the status every 3 s during analysis.
+const REMAINING_COUNT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The last remaining count: (background mode, longest duration in seconds, when counted, count).
+type RemainingCount = (String, Option<f64>, std::time::Instant, Option<i64>);
+
+static REMAINING_COUNT: std::sync::Mutex<Option<RemainingCount>> = std::sync::Mutex::new(None);
+
+/// The background mode's remaining count, counted again once [`REMAINING_COUNT_TTL`] has passed or the mode or
+/// the length limit changed.
+fn background_remaining(conn: &rusqlite::Connection, mode: &str) -> Result<Option<i64>, String> {
+    let max_secs = crate::deep_analysis::max_duration_secs_from_setting(
+        get_setting(conn, "boogiemixDeepAnalysisMaxDurationMins").as_deref(),
+    );
+    let mut cached = REMAINING_COUNT.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((cached_mode, cached_max, at, count)) = cached.as_ref() {
+        if cached_mode == mode && *cached_max == max_secs && at.elapsed() < REMAINING_COUNT_TTL {
+            return Ok(*count);
+        }
+    }
+    let count =
+        boogiebox_db::boogiemix::count_background_deep_analysis_remaining(conn, mode, max_secs)
+            .map_err(|e| e.to_string())?;
+    *cached = Some((mode.to_owned(), max_secs, std::time::Instant::now(), count));
+    Ok(count)
 }
 
 /// Documents the Boogiemix Router public API surface.
@@ -967,6 +1007,7 @@ fn png_response(bytes: Vec<u8>) -> Response {
 async fn deep_analysis_status_handler(
     State(state): State<SharedState>,
     _user: AuthenticatedUser,
+    Query(query): Query<DeepAnalysisStatusQuery>,
 ) -> Response {
     let Some(db) = get_db(&state) else {
         return db_not_configured();
@@ -988,14 +1029,19 @@ async fn deep_analysis_status_handler(
                     ),
                 };
                 let cache = get_deep_analysis_cache_status(&conn).map_err(|e| e.to_string())?;
-                Ok((enabled, controls, queue, cache))
+                let remaining = if query.remaining {
+                    Some(background_remaining(&conn, &controls.background_mode)?)
+                } else {
+                    None
+                };
+                Ok((enabled, controls, queue, cache, remaining))
             }
             Err(e) => Err(e.to_string()),
         },
         Err(_) => Err("DB lock failed".to_string()),
     })
     .await;
-    let (enabled, controls, queue, cache) = match db_status {
+    let (enabled, controls, queue, cache, background_remaining) = match db_status {
         Ok(Ok(status)) => status,
         Ok(Err(e)) => return internal_error(&e),
         Err(e) => return internal_error(&e.to_string()),
@@ -1010,6 +1056,7 @@ async fn deep_analysis_status_handler(
             cache,
             controls,
             beat_grid: crate::deep_analysis::beat_grid_warning(),
+            background_remaining,
         }),
     )
         .into_response()
@@ -2708,19 +2755,44 @@ mod route_tests {
         assert_eq!(unauth_status, StatusCode::UNAUTHORIZED);
 
         let cookie = seed_user_session(&pool, "u1");
-        let (status, body) = send(
-            app,
-            Request::builder()
-                .uri("/api/boogiemix/deep-analysis/status")
-                .header("cookie", cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let body = json_body(&body);
+        let status_of = |uri: &'static str| {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            async move {
+                let (status, body) = send(
+                    app,
+                    Request::builder()
+                        .uri(uri)
+                        .header("cookie", cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK);
+                json_body(&body)
+            }
+        };
+        let body = status_of("/api/boogiemix/deep-analysis/status").await;
         assert!(body["runtime"].is_object());
         assert!(body.get("beatGrid").is_some_and(|v| v.is_null()));
+        assert!(
+            body.get("backgroundRemaining").is_none(),
+            "only counted when asked"
+        );
+
+        // Asked for: null while the background mode is off, a count once it is on.
+        let body = status_of("/api/boogiemix/deep-analysis/status?remaining=true").await;
+        assert!(body.get("backgroundRemaining").is_some_and(|v| v.is_null()));
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO settings(key, value, updated_at)
+                 VALUES('boogiemixDeepAnalysisBackgroundMode', 'all_music', datetime('now'))
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let body = status_of("/api/boogiemix/deep-analysis/status?remaining=true").await;
+        assert_eq!(body["backgroundRemaining"], serde_json::json!(0));
     }
 
     #[tokio::test]

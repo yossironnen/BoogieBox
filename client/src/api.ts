@@ -897,8 +897,11 @@ export const api = {
       get<BoogieMixJob | null>(`/playlists/${playlistId}/boogiemix/latest-job`),
     cancelJob: (jobId: ApiEntityId) =>
       post<{ ok: boolean }>(`/boogiemix/jobs/${jobId}/cancel`),
-    deepAnalysisStatus: () =>
-      get<BoogieMixDeepAnalysisStatus>('/boogiemix/deep-analysis/status'),
+    /** `remaining`: also count what the background mode still has to analyse (Settings only: it costs a query). */
+    deepAnalysisStatus: (options?: { remaining?: boolean }) =>
+      get<BoogieMixDeepAnalysisStatus>(
+        `/boogiemix/deep-analysis/status${options?.remaining ? '?remaining=true' : ''}`,
+      ),
     queuePlaylistDeepAnalysis: (playlistId: EntityId) =>
       post<{ queued: number }>(`/boogiemix/deep-analysis/playlists/${playlistId}/queue`),
     playlistDeepAnalysisProgress: (playlistId: EntityId) =>

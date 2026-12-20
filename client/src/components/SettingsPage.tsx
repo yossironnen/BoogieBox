@@ -1328,7 +1328,7 @@ export default function SettingsPage({
   const loadBoogieMixDeepStatus = useCallback(async (showSpinner = false) => {
     if (showSpinner) setBoogiemixDeepLoading(true);
     try {
-      const status = await api.boogiemix.deepAnalysisStatus();
+      const status = await api.boogiemix.deepAnalysisStatus({ remaining: true });
       setBoogiemixDeepStatus(status);
       if (status.controls) {
         setBoogiemixDeepBackgroundMode(status.controls.backgroundMode);
@@ -2457,10 +2457,12 @@ export default function SettingsPage({
                       {(() => {
                         const totalTracks = libraries.reduce((sum, lib) => sum + (lib.track_count || 0), 0);
                         const analyzedTracks = boogiemixDeepStatus?.cache.analyzedTracks ?? 0;
+                        const remaining = boogiemixDeepStatus?.backgroundRemaining;
                         return (
                           <div style={{ display: 'grid', gap: 6, paddingTop: 2 }}>
                             <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
                               {totalTracks.toLocaleString()} tracks in your collection · {analyzedTracks.toLocaleString()} already analyzed
+                              {typeof remaining === 'number' && ` · ${remaining.toLocaleString()} left to analyze`}
                             </div>
                             <button
                               disabled={totalTracks === 0 || boogiemixDeepActionBusy === 'reanalyze-all'}

@@ -2627,6 +2627,28 @@ fn load_scoped_deep_analysis_tracks(
     retry_given_up: bool,
     max_duration_secs: Option<f64>,
 ) -> Result<Vec<MixTrackInput>, JobError> {
+    let mut sql = base_deep_track_select(&scoped_deep_analysis_where(
+        scope,
+        force,
+        retry_given_up,
+        true,
+    ));
+    append_limit(&mut sql, limit);
+    query_deep_track_inputs(
+        conn,
+        &sql,
+        params![DEEP_ANALYSIS_VERSION, max_duration_secs],
+    )
+}
+
+/// The `WHERE` clause picking tracks that still need deep analysis in `scope` (`?1` analysis version, `?2` longest
+/// duration in seconds or NULL). `skip_queued` leaves out tracks already pending or running.
+fn scoped_deep_analysis_where(
+    scope: &str,
+    force: bool,
+    retry_given_up: bool,
+    skip_queued: bool,
+) -> String {
     let staleness = if force {
         "?1 IS NOT NULL"
     } else {
@@ -2641,20 +2663,45 @@ fn load_scoped_deep_analysis_tracks(
                 AND j.file_fingerprint = (t.file_path || '|' || COALESCE(t.file_size, -1) || '|' || COALESCE(t.scanned_at, '')))"
         )
     };
-    let mut sql = base_deep_track_select(&format!(
+    let queued = if skip_queued {
+        "AND NOT EXISTS(SELECT 1 FROM deep_analysis_jobs j WHERE j.track_id=t.id AND j.status IN ('pending','running'))"
+    } else {
+        ""
+    };
+    format!(
         "WHERE {scope}
            AND {DEEP_ELIGIBLE_SQL}
            AND (?2 IS NULL OR t.duration IS NULL OR t.duration <= ?2)
-           AND NOT EXISTS(SELECT 1 FROM deep_analysis_jobs j WHERE j.track_id=t.id AND j.status IN ('pending','running'))
+           {queued}
            {given_up}
            AND ({staleness})"
-    ));
-    append_limit(&mut sql, limit);
-    query_deep_track_inputs(
-        conn,
+    )
+}
+
+/// How many tracks the background mode still has to analyse, the ones queued now included: the same tracks its
+/// batches pick (in scope, long enough, a supported format, not over `max_duration_secs`, not given up after
+/// [`DEEP_ANALYSIS_MAX_BACKGROUND_ATTEMPTS`] failures). `None` when the mode is off. About 160 ms on a
+/// 59,000-track library, so callers should not run it on every poll.
+pub fn count_background_deep_analysis_remaining(
+    conn: &Connection,
+    mode: &str,
+    max_duration_secs: Option<f64>,
+) -> Result<Option<i64>, JobError> {
+    let Some(scope) = background_mode_scope(mode) else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT COUNT(*) FROM tracks t
+         LEFT JOIN track_deep_analysis tda ON tda.track_id=t.id
+         {}",
+        scoped_deep_analysis_where(scope, false, false, false)
+    );
+    let count = conn.query_row(
         &sql,
         params![DEEP_ANALYSIS_VERSION, max_duration_secs],
-    )
+        |r| r.get(0),
+    )?;
+    Ok(Some(count))
 }
 
 /// SQL mirror of `should_skip_deep_analysis(track, None)`. Without it the
@@ -3303,6 +3350,40 @@ mod tests {
         queue_background_deep_analysis_batch(&conn, "all_music", 10, None).unwrap();
 
         assert_eq!(job_status_and_attempts(&conn, "t1"), ("pending".into(), 0));
+    }
+
+    #[test]
+    fn remaining_count_follows_the_background_batches_rules() {
+        let conn = setup_deep_db();
+        conn.execute_batch(
+            "INSERT INTO tracks(id, file_path, duration) VALUES
+               ('short', 'D:\\Music\\jingle.mp3', 30),
+               ('text', 'D:\\Music\\notes.txt', 180),
+               ('set', 'D:\\Music\\set.flac', 4000);",
+        )
+        .unwrap();
+        let remaining = |mode: &str, max: Option<f64>| {
+            count_background_deep_analysis_remaining(&conn, mode, max).unwrap()
+        };
+        assert_eq!(remaining("off", None), None);
+        // t1–t3 and the long set; never the jingle or the text file.
+        assert_eq!(remaining("all_music", None), Some(4));
+        assert_eq!(remaining("all_music", Some(900.0)), Some(3));
+        assert_eq!(remaining("playlists_only", Some(900.0)), Some(1));
+
+        // Queued tracks are still to do; done and given-up ones are not.
+        queue_background_deep_analysis_batch(&conn, "all_music", 10, Some(900.0)).unwrap();
+        assert_eq!(remaining("all_music", Some(900.0)), Some(3));
+        for _ in 0..DEEP_ANALYSIS_MAX_BACKGROUND_ATTEMPTS {
+            fail_deep_analysis_job(&conn, &job_id_for(&conn, "t1"), "boom").unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO track_deep_analysis(track_id, analysis_version, file_fingerprint)
+             SELECT t.id, 1, t.file_path || '|' || COALESCE(t.file_size, -1) || '|' || COALESCE(t.scanned_at, '')
+             FROM tracks t WHERE t.id = 't2';",
+        )
+        .unwrap();
+        assert_eq!(remaining("all_music", Some(900.0)), Some(1));
     }
 
     #[test]

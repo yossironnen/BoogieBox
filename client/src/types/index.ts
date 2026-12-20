@@ -860,6 +860,9 @@ export interface BoogieMixDeepAnalysisStatus {
   };
   /** Why recent tracks got no beat grid, while that lasts. */
   beatGrid?: BeatGridWarning | null;
+  /** Tracks the background mode still has to analyse, queued ones included (asked with `remaining`; null when
+   *  the mode is off). The server reuses a count for up to a minute. */
+  backgroundRemaining?: number | null;
 }
 
 /** Beat tracking problem the latest analyses hit, and how many tracks in a row. */

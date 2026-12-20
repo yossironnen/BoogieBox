@@ -51,6 +51,10 @@ const MB_ID_RECHECK_DAYS: i64 = 30;
 /// Most tracks a single radio launch will enrich on demand.
 pub const LAZY_MAX_TRACKS: usize = 60;
 const ERRORS_BEFORE_BACKOFF: usize = 3;
+/// MusicBrainz limits every BoogieBox install together, so a large share of requests get a 503 even at the paced
+/// rate. Asking again a few seconds later usually works, so a throttled request is sent again after a pause; only
+/// a request throttled this many times in a row backs its step off.
+const THROTTLES_BEFORE_BACKOFF: usize = 3;
 
 const IDLE_WAIT: Duration = Duration::from_secs(5 * 60);
 const BACKOFF_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -64,6 +68,29 @@ fn delay_from_env_or(var: &str, default_ms: u64) -> Duration {
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_millis(default_ms))
+}
+
+fn throttle_pause() -> Duration {
+    Duration::from_millis(if cfg!(test) { 0 } else { 5000 })
+}
+
+/// One MusicBrainz request, sent again after a pause while it is throttled ([`THROTTLES_BEFORE_BACKOFF`] times
+/// in all). A throttle is never taken as "nothing found".
+async fn with_throttle_retries<T, F, Fut>(mut request: F) -> Result<T, ProviderFetchError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ProviderFetchError>>,
+{
+    let mut attempt = 1;
+    loop {
+        match request().await {
+            Err(ProviderFetchError::RateLimited) if attempt < THROTTLES_BEFORE_BACKOFF => {
+                attempt += 1;
+                tokio::time::sleep(throttle_pause()).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// ListenBrainz asks for at most one request per second per application.
@@ -203,8 +230,23 @@ pub async fn run_one_pass(db: &DbPool, http: &Client, cancel: &CancellationToken
     }
 }
 
-/// The steps after album details: MusicBrainz artist work, ListenBrainz popularity and MusicBrainz track tags
-/// (mode `full`), then credits.
+/// Folds one step's stop into the pass: a backoff is remembered and the later steps still run; anything else
+/// (cancelled, a BoogieMix build has priority) ends the pass.
+fn settle(stop: Option<Outcome>, backed_off: &mut bool) -> Option<Outcome> {
+    match stop {
+        Some(Outcome::Backoff) => {
+            *backed_off = true;
+            None
+        }
+        other => other,
+    }
+}
+
+/// The steps after album details: MusicBrainz artist ids and artist tags, ListenBrainz popularity and
+/// MusicBrainz track tags (mode `full`), then credits. A step that backs off ends only itself: the later steps
+/// still run (the MusicBrainz ones paced by the shared queue) and the pass backs off at the end. Ending the
+/// whole pass instead meant that with thousands of artists still waiting for an id, one throttle in that step
+/// every pass kept the track-tag step from ever running.
 async fn run_other_steps(
     db: &DbPool,
     http: &Client,
@@ -212,14 +254,18 @@ async fn run_other_steps(
     settings: &MetadataSettings,
 ) -> Outcome {
     let mut progressed = false;
+    let mut backed_off = false;
 
     if settings.keyless {
-        match run_musicbrainz_pass(db, http, cancel).await {
-            Ok(did) => progressed |= did,
-            Err(error) => {
-                tracing::debug!("radio metadata: MusicBrainz pass stopped: {error}");
-                return Outcome::Backoff;
-            }
+        let (done, stop) = run_musicbrainz_artist_ids(db, http, cancel).await;
+        progressed |= done > 0;
+        if let Some(outcome) = settle(stop, &mut backed_off) {
+            return outcome;
+        }
+        let (done, stop) = run_musicbrainz_artist_tags(db, http, cancel).await;
+        progressed |= done > 0;
+        if let Some(outcome) = settle(stop, &mut backed_off) {
+            return outcome;
         }
     }
 
@@ -234,7 +280,7 @@ async fn run_other_steps(
         if !artists.is_empty() {
             let (done, stop) = process_listenbrainz_popularity(db, http, &artists, cancel).await;
             progressed |= done > 0;
-            if let Some(outcome) = stop {
+            if let Some(outcome) = settle(stop, &mut backed_off) {
                 return outcome;
             }
         }
@@ -251,7 +297,7 @@ async fn run_other_steps(
         if !candidates.is_empty() {
             let (done, stop) = process_musicbrainz_track_tags(db, http, &candidates, cancel).await;
             progressed |= done > 0;
-            if let Some(outcome) = stop {
+            if let Some(outcome) = settle(stop, &mut backed_off) {
                 return outcome;
             }
         }
@@ -261,7 +307,7 @@ async fn run_other_steps(
     if settings.keyless {
         let (done, stop) = crate::credit_lookup::run_batch(db, http, cancel).await;
         progressed |= done > 0;
-        if let Some(outcome) = stop {
+        if let Some(outcome) = settle(stop, &mut backed_off) {
             return outcome;
         }
     }
@@ -269,60 +315,111 @@ async fn run_other_steps(
     // Multi-artist credits from Discogs tracklists (libraries opt in; needs the Discogs token).
     let (done, stop) = crate::credit_lookup::run_discogs_batch(db, http, cancel).await;
     progressed |= done > 0;
-    if let Some(outcome) = stop {
+    if let Some(outcome) = settle(stop, &mut backed_off) {
         return outcome;
     }
 
-    if progressed {
+    if backed_off {
+        Outcome::Backoff
+    } else if progressed {
         Outcome::Progress
     } else {
         Outcome::Idle
     }
 }
 
-/// Resolves MusicBrainz ids for artists lacking one, then fills artists that
-/// have no tags at all from MusicBrainz's genres/tags. Returns whether any
-/// artist was processed.
-async fn run_musicbrainz_pass(
+/// Why a step stops early, checked before each request: cancelled, or a BoogieMix build has priority.
+fn interrupted(cancel: &CancellationToken) -> Option<Outcome> {
+    if cancel.is_cancelled() {
+        Some(Outcome::Idle)
+    } else if mix_priority_gate::is_active() {
+        Some(Outcome::Gated)
+    } else {
+        None
+    }
+}
+
+/// Counts a failed request (not a throttle): the item stays unstamped and is asked again on a later pass, and
+/// only [`ERRORS_BEFORE_BACKOFF`] failures in one batch back the step off, so one bad item can't stall the rest.
+fn note_failure(errors: &mut usize, what: &str, error: &ProviderFetchError) -> Option<Outcome> {
+    tracing::debug!("radio metadata: {what} failed: {error}");
+    *errors += 1;
+    (*errors >= ERRORS_BEFORE_BACKOFF).then_some(Outcome::Backoff)
+}
+
+/// Resolves MusicBrainz ids for a batch of artists lacking one. Returns how many artists were checked and, when
+/// the step stopped early, why.
+async fn run_musicbrainz_artist_ids(
     db: &DbPool,
     http: &Client,
     cancel: &CancellationToken,
-) -> Result<bool, ProviderFetchError> {
-    let mut did_work = false;
-
+) -> (usize, Option<Outcome>) {
     let needing_id = blocking(db, |conn| {
         list_artists_needing_musicbrainz_id(conn, MB_ID_RECHECK_DAYS, ARTIST_BATCH)
     })
     .await
     .and_then(Result::ok)
     .unwrap_or_default();
+    let (mut done, mut errors) = (0, 0);
     for (artist_id, name, lastfm_mbid) in needing_id {
-        if cancel.is_cancelled() || mix_priority_gate::is_active() {
-            return Ok(did_work);
+        if let Some(outcome) = interrupted(cancel) {
+            return (done, Some(outcome));
         }
         // Last.fm's mbid is already a MusicBrainz id — no network needed.
         let resolved = match lastfm_mbid.filter(|m| is_valid_mbid(m)) {
-            Some(mbid) => Some(mbid),
-            None => search_musicbrainz_artist(http, &name).await?,
+            Some(mbid) => Ok(Some(mbid)),
+            None => with_throttle_retries(|| search_musicbrainz_artist(http, &name)).await,
         };
-        blocking(db, move |conn| {
-            set_musicbrainz_identity(conn, &artist_id, resolved.as_deref())
-        })
-        .await;
-        did_work = true;
+        match resolved {
+            Ok(resolved) => {
+                blocking(db, move |conn| {
+                    set_musicbrainz_identity(conn, &artist_id, resolved.as_deref())
+                })
+                .await;
+                done += 1;
+            }
+            Err(ProviderFetchError::RateLimited) => return (done, Some(Outcome::Backoff)),
+            Err(error) => {
+                if let Some(outcome) =
+                    note_failure(&mut errors, "MusicBrainz artist search", &error)
+                {
+                    return (done, Some(outcome));
+                }
+            }
+        }
     }
+    (done, None)
+}
 
+/// Fills artists that have a MusicBrainz id but no tags at all from MusicBrainz's genres/tags. Returns how many
+/// artists were checked and, when the step stopped early, why.
+async fn run_musicbrainz_artist_tags(
+    db: &DbPool,
+    http: &Client,
+    cancel: &CancellationToken,
+) -> (usize, Option<Outcome>) {
     let needing_tags = blocking(db, |conn| {
         list_artists_needing_musicbrainz_tags(conn, ARTIST_BATCH)
     })
     .await
     .and_then(Result::ok)
     .unwrap_or_default();
+    let (mut done, mut errors) = (0, 0);
     for (artist_id, mbid) in needing_tags {
-        if cancel.is_cancelled() || mix_priority_gate::is_active() {
-            return Ok(did_work);
+        if let Some(outcome) = interrupted(cancel) {
+            return (done, Some(outcome));
         }
-        let raw = fetch_musicbrainz_artist_tags(http, &mbid).await?;
+        let raw = match with_throttle_retries(|| fetch_musicbrainz_artist_tags(http, &mbid)).await {
+            Ok(raw) => raw,
+            Err(ProviderFetchError::RateLimited) => return (done, Some(Outcome::Backoff)),
+            Err(error) => {
+                if let Some(outcome) = note_failure(&mut errors, "MusicBrainz artist tags", &error)
+                {
+                    return (done, Some(outcome));
+                }
+                continue;
+            }
+        };
         // MusicBrainz votes are small integers: keep tags with at least a
         // fifth of the leading tag's votes.
         let tags = to_tag_inputs(&raw, 1, 0.2, 12, &[]);
@@ -334,9 +431,9 @@ async fn run_musicbrainz_pass(
             save_lastfm_cache(conn, &cache_key, &cached, MB_TAG_CACHE_DAYS);
         })
         .await;
-        did_work = true;
+        done += 1;
     }
-    Ok(did_work)
+    (done, None)
 }
 
 /// MusicBrainz tags for a batch of tracks: the recording from the track's tags, else a search by artist and
@@ -350,11 +447,8 @@ async fn process_musicbrainz_track_tags(
     let mut done = 0;
     let mut errors = 0;
     for candidate in candidates {
-        if cancel.is_cancelled() {
-            return (done, Some(Outcome::Idle));
-        }
-        if mix_priority_gate::is_active() {
-            return (done, Some(Outcome::Gated));
+        if let Some(outcome) = interrupted(cancel) {
+            return (done, Some(outcome));
         }
         let track_id = candidate.track_id.clone();
         let known = blocking(db, move |conn| {
@@ -372,8 +466,10 @@ async fn process_musicbrainz_track_tags(
         let recording = match known {
             Some(id) => Ok(Some(id)),
             None => {
-                let found =
-                    search_musicbrainz_recording(http, &candidate.artist, &candidate.title).await;
+                let found = with_throttle_retries(|| {
+                    search_musicbrainz_recording(http, &candidate.artist, &candidate.title)
+                })
+                .await;
                 if let Ok(Some(id)) = &found {
                     let (track_id, id) = (candidate.track_id.clone(), id.clone());
                     blocking(db, move |conn| {
@@ -389,7 +485,9 @@ async fn process_musicbrainz_track_tags(
             }
         };
         let tags = match recording {
-            Ok(Some(id)) => fetch_musicbrainz_recording_tags(http, &id).await,
+            Ok(Some(id)) => {
+                with_throttle_retries(|| fetch_musicbrainz_recording_tags(http, &id)).await
+            }
             // No recording to be found: stamped empty, asked again after the negative-cache TTL.
             Ok(None) => Ok(Vec::new()),
             Err(error) => Err(error),
@@ -413,10 +511,8 @@ async fn process_musicbrainz_track_tags(
             // A throttle is never stamped as "no tags": the next pass retries the track.
             Err(ProviderFetchError::RateLimited) => return (done, Some(Outcome::Backoff)),
             Err(error) => {
-                tracing::debug!("radio metadata: MusicBrainz track tags failed: {error}");
-                errors += 1;
-                if errors >= ERRORS_BEFORE_BACKOFF {
-                    return (done, Some(Outcome::Backoff));
+                if let Some(outcome) = note_failure(&mut errors, "MusicBrainz track tags", &error) {
+                    return (done, Some(outcome));
                 }
             }
         }
@@ -1105,7 +1201,22 @@ mod tests {
             run_one_pass(&db, &Client::new(), &CancellationToken::new()).await,
             Outcome::Backoff
         );
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        // The artist-id step and the track-tag step each send their first request, then again, and stop.
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            2 * THROTTLES_BEFORE_BACKOFF
+        );
+        let checked: i64 = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM track_tag_sync)
+                      + (SELECT COUNT(*) FROM artists WHERE musicbrainz_identity_checked_at IS NOT NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(checked, 0, "a throttle is never stamped as checked");
 
         set_setting(&db, "radioKeylessProviders", "false");
         assert_eq!(
@@ -1114,9 +1225,82 @@ mod tests {
         );
         assert_eq!(
             server.received_requests().await.unwrap().len(),
-            1,
+            2 * THROTTLES_BEFORE_BACKOFF,
             "no new calls"
         );
+        std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
+    }
+
+    /// Production 0.9.241: with thousands of artists waiting for an id, a throttle in that step ended every pass,
+    /// so no track was ever tagged. Now a throttled request is asked again, and a step that still backs off ends
+    /// only itself.
+    #[tokio::test]
+    async fn a_throttled_artist_step_no_longer_starves_track_tags() {
+        let _env = ENV_LOCK.lock().await;
+        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        fast_delays();
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
+        let rec = "e8f9b188-f819-4e43-ab0f-4bd26ce9ff56";
+        // Artist search: always throttled.
+        Mock::given(method("GET"))
+            .and(path("/artist/"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        // The recording's tags: throttled once, then answered.
+        Mock::given(method("GET"))
+            .and(path(format!("/recording/{rec}")))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/recording/{rec}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "tags": [{ "name": "ambient", "count": 2 }] }),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let db = temp_db();
+        let (_, track) = seed(&db, "Artist", "Song");
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE tracks SET musicbrainz_recording_id = ?1 WHERE id = ?2",
+                params![rec, track],
+            )
+            .unwrap();
+
+        assert_eq!(
+            run_one_pass(&db, &Client::new(), &CancellationToken::new()).await,
+            Outcome::Backoff,
+            "the artist step still backs the pass off at the end"
+        );
+        let conn = db.lock().unwrap();
+        let tags: Vec<String> = conn
+            .prepare("SELECT tag FROM track_tags WHERE track_id = ?1 AND source = 'musicbrainz'")
+            .unwrap()
+            .query_map([&track], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(tags, vec!["ambient".to_owned()]);
+        let artist_checked: Option<String> = conn
+            .query_row(
+                "SELECT musicbrainz_identity_checked_at FROM artists",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            artist_checked, None,
+            "the throttled artist waits, unstamped"
+        );
+        drop(conn);
         std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
     }
 }

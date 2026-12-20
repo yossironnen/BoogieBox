@@ -1304,6 +1304,30 @@ describe('SettingsPage component flows', () => {
     expect(await screen.findByText(/Error: clear denied/i)).toBeInTheDocument();
   });
 
+  it('shows how many tracks the background mode has left, asking the server to count them', async () => {
+    const base = await apiMock.boogiemix.deepAnalysisStatus();
+    apiMock.boogiemix.deepAnalysisStatus.mockReset();
+    apiMock.boogiemix.deepAnalysisStatus.mockResolvedValue({
+      ...base,
+      controls: { backgroundMode: 'all_music', pauseBackground: false },
+      backgroundRemaining: 35487,
+    });
+
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={vi.fn()}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={vi.fn()}
+      />,
+    );
+    openAdvanced('BoogieMix');
+
+    expect(await screen.findByText('12 tracks in your collection · 12 already analyzed · 35,487 left to analyze'))
+      .toBeInTheDocument();
+    expect(apiMock.boogiemix.deepAnalysisStatus).toHaveBeenCalledWith({ remaining: true });
+  });
+
   it('force re-analyzes the entire collection through a themed confirm dialog, gated by cancel', async () => {
     apiMock.boogiemix.queueAllDeepAnalysis.mockResolvedValue({ queued: 12 });
 

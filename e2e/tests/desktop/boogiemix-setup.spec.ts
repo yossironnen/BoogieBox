@@ -70,8 +70,9 @@ async function mockSetup(page: Page, initial: Snapshot, runtime: DeepRuntime) {
     runtime = { ready: false }
     return answer(route, state)
   })
-  // Synthetic: the real status probes Python (slow), which isn't what these tests are about.
-  await page.route('**/api/boogiemix/deep-analysis/status', (route) => route.fulfill({ json: deepStatus(runtime) }))
+  // Synthetic: the real status probes Python (slow), which isn't what these tests are about. `*`: Settings asks
+  // with `?remaining=true`.
+  await page.route('**/api/boogiemix/deep-analysis/status*', (route) => route.fulfill({ json: deepStatus(runtime) }))
 }
 
 const card = (page: Page) => page.getByTestId('boogiemix-setup-card')
@@ -91,6 +92,8 @@ test('not installed: Install shows step progress and output; Cancel stops it', a
   await mockSetup(page, snapshot(), { ready: false })
   await openCard(page)
   await expect(status(page)).toHaveText('Not installed')
+  // Background mode off: no remaining count.
+  await expect(page.getByText(/tracks in your collection · 0 already analyzed$/)).toBeVisible()
   await expect(card(page).getByText(/Needs 6 GB free · .* free now/)).toBeVisible()
   // The sound model row waits until deep analysis works.
   await expect(soundRow(page)).toHaveCount(0)
@@ -166,6 +169,26 @@ test('beat tracking warning: the cause and how many tracks', async ({ page }) =>
   await expect(warning).toContainText(
     "The analysis worker can't find FFmpeg. 12 tracks analysed without beat grids. Mixes use track BPM instead.",
   )
+})
+
+test('background mode on: how many tracks are left to analyze', async ({ page }) => {
+  await mockSetup(page, INSTALLED, { ready: true })
+  const asked: string[] = []
+  // Registered after mockSetup, so it answers first.
+  await page.route('**/api/boogiemix/deep-analysis/status*', (route) => {
+    asked.push(new URL(route.request().url()).search)
+    return route.fulfill({
+      json: {
+        ...deepStatus({ ready: true }),
+        controls: { backgroundMode: 'all_music', pauseBackground: false },
+        cache: { analyzedTracks: 7, estimatedBytes: 0, oldestCreatedAt: null, newestCreatedAt: null },
+        backgroundRemaining: 35487,
+      },
+    })
+  })
+  await openCard(page)
+  await expect(page.getByText(/tracks in your collection · 7 already analyzed · 35,487 left to analyze$/)).toBeVisible()
+  expect(asked).toContain('?remaining=true')
 })
 
 test('Linux: status only, with the install.sh hint', async ({ page }) => {
