@@ -445,7 +445,7 @@ fn set_cpu_claim(on: bool) {
     *lock(&CPU_CLAIM) = on.then(Instant::now);
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -1089,7 +1089,7 @@ struct LoadedIndex {
     source: usize,
 }
 
-fn db_key(db: &DbPool) -> usize {
+pub(crate) fn db_key(db: &DbPool) -> usize {
     std::sync::Arc::as_ptr(db) as usize
 }
 
@@ -1107,6 +1107,7 @@ fn index_upsert(db: &DbPool, id: &str, profile: &[u8]) {
 pub fn reset_index() {
     *lock(&INDEX) = None;
     *lock(&SCALE) = None;
+    crate::album_similarity::reset();
 }
 
 fn drop_idle_index() {
@@ -1116,6 +1117,7 @@ fn drop_idle_index() {
         .is_some_and(|l| l.last_used.elapsed() >= INDEX_IDLE)
     {
         *slot = None;
+        crate::album_similarity::reset();
         tracing::debug!("[sound-profiles] index dropped after being idle");
     }
 }

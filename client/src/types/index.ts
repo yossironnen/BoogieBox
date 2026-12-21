@@ -343,6 +343,11 @@ export interface SimilarArtistsResponse {
   artists: SimilarArtist[];
 }
 
+/** `GET /api/albums/{id}/sounds-like`: albums by other artists that sound like it, closest first. */
+export interface SimilarAlbumsResponse {
+  albums: Array<Album & { similarity: number }>;
+}
+
 /** Artist Browse Page is part of this module's public API. */
 export interface ArtistBrowsePage {
   items: Artist[];

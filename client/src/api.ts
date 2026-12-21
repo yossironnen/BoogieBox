@@ -584,6 +584,9 @@ export const api = {
       limit,
       library_ids: encodeLibraryIdsParam(libraryIds),
     }),
+  /** Albums that sound like this one, closest first; empty when it has no sound profiles. */
+  albumSoundsLike: (albumId: ApiEntityId, limit = 12) =>
+    get<import('./types').SimilarAlbumsResponse>(`/albums/${albumId}/sounds-like`, { limit }),
   /** Sound Radio: the track first, then tracks that sound like it; rejects with `no_profile` without a profile. */
   soundRadio: (trackId: ApiEntityId, limit?: number, libraryIds?: ApiEntityId[]) =>
     get<import('./types').SoundRadioResult>(`/tracks/${trackId}/sound-radio`, {

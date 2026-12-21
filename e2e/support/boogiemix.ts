@@ -60,6 +60,22 @@ export async function mockSoundsLike(page: Page, seed: FixtureTrack, similar: Fi
 }
 
 /**
+ * Answers `GET /api/albums/{id}/sounds-like` for every album with these real fixture albums ("Sonically Similar" on
+ * the album page). Without it the server answers an empty list: it has no profiles.
+ */
+export async function mockSimilarAlbums(page: Page, titles: string[]) {
+  const all = await (await page.request.get('/api/albums')).json() as Array<{ id: string; title: string }>
+  const albums = titles.map((title) => {
+    const album = all.find((a) => a.title === title)
+    if (!album) throw new Error(`fixture album ${title} not found`)
+    return album
+  })
+  await page.route('**/api/albums/*/sounds-like*', (route) => route.fulfill({
+    json: { albums: albums.map((album, i) => ({ ...album, similarity: 0.9 - i * 0.1 })) },
+  }))
+}
+
+/**
  * Answers `GET /api/tracks/{seed}/journey?to=…` with real fixture tracks: the seed, `middle`, then the destination
  * (whichever track was picked). `noProfileEnd` destinations get the server's 409 `no_profile_end`. Returns the
  * `count` of every request, so a spec can see the length chips at work. Other starts still reach the server.

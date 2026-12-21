@@ -117,7 +117,7 @@ test('an album holding two MusicBrainz releases splits into one album per releas
   await expectTracks(other)
 })
 
-test('original year: the artist page sorts and the smart rule matches the reissue by its original year', async ({ page }) => {
+test('original year: the smart rule matches the reissue by its original year', async ({ page }) => {
   const preview = await (await page.request.post('/api/playlists/smart-preview', {
     data: { definition: {
       schemaVersion: 1,
@@ -139,6 +139,29 @@ test('original year: the artist page sorts and the smart rule matches the reissu
   await expect(field.getByRole('option', { name: 'Composer' })).toHaveCount(1)
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
+})
+
+test('original year: the artist page sorts a reissue with its original', async ({ page }) => {
+  // Pinned, the 2022 deluxe edition of the 2017 album stands for its group; Tidewater is from 2020.
+  const index: Array<{ albumId: string; pinned: boolean }> = await (await page.request.get('/api/album-versions')).json()
+  const albums: Array<{ id: string; title: string }> = await (await page.request.get('/api/albums')).json()
+  const deluxe = albums.find((a) => a.title === EDITIONS.deluxe)
+  expect(index.map((v) => String(v.albumId))).toContain(String(deluxe?.id))
+  try {
+    expect((await page.request.put(`/api/albums/${deluxe!.id}/version-pin`)).ok()).toBe(true)
+    await openArtist(page, EDITIONS.artist)
+    const year = main(page).getByRole('button', { name: /^Year/ })
+    await year.click()
+    if (!(await year.textContent())?.includes('↑')) await year.click()
+    await expect(year).toContainText('↑')
+    const tiles = main(page).getByRole('button', { name: /^Play album / })
+    const names = () => tiles.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')?.replace('Play album ', '')))
+    await expect.poll(names).toEqual([EDITIONS.deluxe, expect.stringMatching(EDITIONS.merged)])
+    await year.click()
+    await expect.poll(names).toEqual([expect.stringMatching(EDITIONS.merged), EDITIONS.deluxe])
+  } finally {
+    await unpinAll(page)
+  }
 })
 
 test('featured artists: hidden by default, Featured › Show lists them, artist page stats and credits', async ({ page }) => {
@@ -214,6 +237,68 @@ test('Settings › Libraries: Check editions reports copies and groups; Artist c
   const preview = main(page).getByTestId('credit-preview')
   await expect(preview).toContainText('Nova Pier')
   await expect(preview).toContainText('Gale Rook')
+})
+
+// The fixture's scan has already merged and split everything it can, so the rows a next scan would act on are mocked.
+test('Check editions says which albums are locked and where untagged tracks stay', async ({ page }) => {
+  await page.route('**/api/admin/editions/preview', (route) => route.fulfill({ json: {
+    tracksTotal: 9, tracksWithReleaseId: 5, tracksWithVersion: 0, groups: [], copies: [],
+    merges: [{ key: 'm', albums: [
+      { id: 'm1', title: 'Tidewater', albumArtist: 'Lumen Drift', trackCount: 2, locked: false, survivor: true },
+      { id: 'm2', title: 'Tidewater!', albumArtist: 'Lumen Drift', trackCount: 1, locked: true, survivor: false },
+    ] }],
+    splits: [{
+      albumId: 's1', title: 'Harbor Glass', albumArtist: 'Coral Ledger', locked: true, untaggedTracks: 2,
+      editions: [{ key: 'a', label: '2016', trackCount: 4, year: 2016 }, { key: 'b', label: '2019', trackCount: 1, year: 2019 }],
+    }],
+  } }))
+  try {
+    await openSettingsTab(page, 'Libraries')
+    const report = main(page).getByTestId('album-editions-report')
+    await report.getByRole('button', { name: 'Check editions' }).click()
+    await expect(report.getByText('Albums the next scan would split', { exact: true })).toBeVisible()
+    await expect(report.getByText("Locked, won't split", { exact: true })).toBeVisible()
+    await expect(report.getByText('2 untagged tracks stay with the first edition', { exact: true })).toBeVisible()
+    await expect(report.getByText('Albums the next scan would merge', { exact: true })).toBeVisible()
+    await expect(report.getByText("Tidewater! — Lumen Drift · 1 track · Locked, won't merge", { exact: true })).toBeVisible()
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
+})
+
+test('Artist credits: a never-split name and a library source are saved', async ({ page }) => {
+  const RULES = '/api/admin/artist-credits/rules'
+  const { separators, titleFeat, exceptions } = await (await page.request.get(RULES)).json()
+  const libraries: Array<{ id: string }> = await (await page.request.get('/api/libraries')).json()
+  const sources = `/api/admin/artist-credits/libraries/${libraries[0].id}`
+  const switches = await (await page.request.get(sources)).json()
+  const kept = 'Nova Pier feat. Gale Rook'
+  const panel = main(page).getByTestId('artist-credit-settings')
+  const remove = panel.getByRole('button', { name: `Remove ${kept}`, exact: true })
+  const discogs = panel.getByRole('button', { name: 'Discogs matches', exact: true })
+  try {
+    await openSettingsTab(page, 'Libraries')
+    await panel.getByLabel('Filter or add a never-split name').fill(kept)
+    await panel.getByRole('button', { name: 'Add', exact: true }).click()
+    await expect(remove).toBeVisible()
+    await panel.getByLabel('Try an artist name').fill(kept)
+    await expect(panel.getByTestId('credit-preview').getByText('never split', { exact: true })).toBeVisible()
+    await panel.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(panel.getByRole('status')).toContainText('Saved.')
+
+    await expect(discogs).toHaveAttribute('aria-pressed', String(switches.discogs))
+    const saved = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url().endsWith(sources))
+    await discogs.click()
+    expect((await saved).ok()).toBe(true)
+
+    await openApp(page)
+    await openSettingsTab(page, 'Libraries')
+    await expect(remove).toBeVisible()
+    await expect(discogs).toHaveAttribute('aria-pressed', String(!switches.discogs))
+  } finally {
+    expect((await page.request.put(RULES, { data: { separators, titleFeat, exceptions } })).ok()).toBe(true)
+    expect((await page.request.put(sources, { data: switches })).ok()).toBe(true)
+  }
 })
 
 test('the smart artist rule also matches featured artists; the artist header plays what the artist is on', async ({ page }) => {

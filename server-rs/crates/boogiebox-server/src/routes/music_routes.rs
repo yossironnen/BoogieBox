@@ -95,6 +95,7 @@ pub fn music_router(state: SharedState) -> Router {
         .route("/api/albums", get(list_albums_handler))
         .route("/api/albums/{id}", get(get_album_handler))
         .route("/api/albums/{id}/tracks", get(album_tracks_handler))
+        .route("/api/albums/{id}/sounds-like", get(similar_albums_handler))
         .route("/api/album-versions", get(album_versions_index_handler))
         .route("/api/albums/{id}/versions", get(album_versions_handler))
         .route(
@@ -395,6 +396,52 @@ async fn sounds_like_handler(
             .collect(),
     };
     (StatusCode::OK, Json(body)).into_response()
+}
+
+#[derive(Serialize)]
+struct SimilarAlbumOut {
+    #[serde(flatten)]
+    album: boogiebox_db::music::AlbumRow,
+    /// Cosine similarity of the two albums' average profiles (−1..1, rounded to 3 places).
+    similarity: f32,
+}
+
+#[derive(Serialize)]
+struct SimilarAlbumsResponse {
+    albums: Vec<SimilarAlbumOut>,
+}
+
+/// `GET /api/albums/{id}/sounds-like`: albums by other artists whose average sound is closest to this album's.
+/// Empty when it has no sound profiles; 404 for an unknown album.
+async fn similar_albums_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(q): Query<LimitQuery>,
+) -> axum::response::Response {
+    let Some(db) = get_db(&state) else {
+        return setup_required();
+    };
+    let limit = parse_limit(q.limit.as_deref(), 12, 50) as usize;
+    match crate::album_similarity::similar_albums(&db, &user.id, &coerce_entity_id(&id), limit)
+        .await
+    {
+        Ok(Some(found)) => {
+            let albums = found
+                .into_iter()
+                .map(|(album, score)| SimilarAlbumOut {
+                    album,
+                    similarity: (score * 1000.0).round() / 1000.0,
+                })
+                .collect();
+            (StatusCode::OK, Json(SimilarAlbumsResponse { albums })).into_response()
+        }
+        Ok(None) => not_found("Album not found"),
+        Err(e) => {
+            tracing::warn!("[sound-profiles] similar albums failed: {e}");
+            internal_error()
+        }
+    }
 }
 
 /// `GET /api/tracks/{id}/sound-radio`: a queue that starts with the track and goes on with tracks that sound like
@@ -2984,12 +3031,38 @@ mod sounds_like_route_tests {
     }
 
     #[tokio::test]
+    async fn similar_albums_lists_other_artists_albums() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let app = app();
+        // "comp" is by Various; "z-album" has a profile for half of its tracks; "a-album" holds a copy.
+        let (status, body) = get(&app, "/api/albums/a-album/sounds-like").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut listed = ids(&body["albums"]);
+        listed.sort_unstable();
+        assert_eq!(listed, ["b-album", "c-album", "z-album"]);
+        assert_eq!(body["albums"][0]["id"], "b-album");
+        assert_eq!(body["albums"][0]["album_artist"], "Bee");
+        let score = body["albums"][0]["similarity"].as_f64().unwrap();
+        assert!(score > 0.5 && score <= 1.0, "{score}");
+
+        let (_, one) = get(&app, "/api/albums/a-album/sounds-like?limit=1").await;
+        assert_eq!(ids(&one["albums"]), ["b-album"]);
+        assert_eq!(
+            get(&app, "/api/albums/nope/sounds-like").await.0,
+            StatusCode::NOT_FOUND
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
     async fn sounds_like_routes_require_authentication() {
         let app = app();
         for uri in [
             "/api/tracks/seed/sounds-like",
             "/api/tracks/seed/sound-radio",
             "/api/tracks/seed/journey?to=z1",
+            "/api/albums/a-album/sounds-like",
         ] {
             let response = app
                 .clone()

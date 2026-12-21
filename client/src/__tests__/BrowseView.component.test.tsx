@@ -46,6 +46,7 @@ const { apiMock } = vi.hoisted(() => ({
     artistTopSongs: vi.fn(),
     artistAbout: vi.fn(),
     albumAbout: vi.fn(),
+    albumSoundsLike: vi.fn(),
     favourites: { ids: vi.fn(), list: vi.fn(), add: vi.fn(), remove: vi.fn() },
     radioStations: { list: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), streamUrl: vi.fn() },
   },
@@ -114,6 +115,7 @@ describe('BrowseView component flows', () => {
     apiMock.artistCredits.mockResolvedValue({ counts: {}, performed_tracks: 0, tracks: [] });
     apiMock.artistTracks.mockResolvedValue([]);
     apiMock.artistSimilar.mockResolvedValue({ sourceArtistId: '1', artists: [] });
+    apiMock.albumSoundsLike.mockResolvedValue({ albums: [] });
     apiMock.resolveArtistReleaseTypes.mockResolvedValue({ updated: false });
     apiMock.albumTracks.mockResolvedValue(tracks);
     apiMock.albumTracksByGroup.mockResolvedValue(tracks);
@@ -322,7 +324,8 @@ describe('BrowseView component flows', () => {
     fireEvent.click(screen.getByText('Artist One'));
     expect(await screen.findByText('Ranked by Deezer')).toBeInTheDocument();
     expect(apiMock.artistTopSongs).toHaveBeenCalledWith('1');
-    expect(screen.getByRole('link', { name: 'Top Song' })).toHaveAttribute('href', 'https://www.deezer.com/track/1');
+    expect(screen.getByText('Top Song')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Top Song' })).not.toBeInTheDocument();
     expect(screen.queryByText(/^[\d,]+ listens$/)).not.toBeInTheDocument();
     unmount();
 
@@ -336,10 +339,150 @@ describe('BrowseView component flows', () => {
     expect(screen.getByRole('button', { name: /Play Top 5/i })).toBeDisabled();
   });
 
+  describe('artist page album views', () => {
+    const VIEW_KEY = 'browse_artist_album_view';
+    const album = (id: string, title: string, extra: Partial<Album> = {}): Album => ({
+      id, title, artist: 'Artist One', album_artist: 'Artist One', year: 1990 + Number(id), genre: 'Rock', track_count: 3, total_duration: 600, ...extra,
+    });
+
+    async function openArtistPage() {
+      const playTrack = vi.fn();
+      const view = render(
+        <BrowseView libraries={[]} playTrack={playTrack} playAlbumInVinylMode={vi.fn()} addToQueue={vi.fn()} />,
+      );
+      await waitFor(() => expect(apiMock.artists).toHaveBeenCalled());
+      fireEvent.click(screen.getAllByText('Artist One')[0]);
+      await screen.findByText('Compilations');
+      return { ...view, playTrack };
+    }
+
+    beforeEach(() => {
+      localStorage.removeItem(VIEW_KEY);
+      apiMock.artistAlbums.mockResolvedValue([
+        album('20', 'Studio One'),
+        album('21', 'Single One', { releaseType: 'single' }),
+        album('22', 'Hits One', { releaseType: 'compilation' }),
+      ]);
+      apiMock.artistAppearsOn.mockResolvedValue([album('23', 'Guest Album', { album_artist: 'Someone Else' })]);
+    });
+    afterEach(() => localStorage.removeItem(VIEW_KEY));
+
+    it('starts with tiles in every section, with the year and the guest album artist', async () => {
+      const { playTrack } = await openArtistPage();
+      expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+      for (const title of ['Studio One', 'Single One', 'Hits One', 'Guest Album']) {
+        expect(screen.getByRole('button', { name: `Play album ${title}` })).toBeInTheDocument();
+      }
+      expect(screen.getByText('2010')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Open artist Someone Else' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open artist Artist One' })).not.toBeInTheDocument();
+      expect(screen.queryByText(/3 tracks/)).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Play album Studio One' }));
+      await waitFor(() => expect(playTrack).toHaveBeenCalledWith(expect.anything(), expect.anything(), { type: 'album', id: '20' }));
+      fireEvent.click(screen.getByText('Hits One'));
+      expect(await screen.findByRole('button', { name: /^Play All$/i })).toBeInTheDocument();
+    });
+
+    it('switches to the table and remembers it', async () => {
+      const { unmount } = await openArtistPage();
+      fireEvent.click(screen.getByRole('button', { name: 'Table view' }));
+      expect(screen.getAllByText(/3 tracks/)).toHaveLength(4);
+      expect(screen.queryByRole('button', { name: 'Play album Studio One' })).not.toBeInTheDocument();
+      expect(localStorage.getItem(VIEW_KEY)).toBe('table');
+      unmount();
+
+      await openArtistPage();
+      expect(screen.getByRole('button', { name: 'Table view' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Grid view' }));
+      expect(localStorage.getItem(VIEW_KEY)).toBe('grid');
+    });
+
+    it('uses tiles when the stored choice is unknown', async () => {
+      localStorage.setItem(VIEW_KEY, 'mosaic');
+      await openArtistPage();
+      expect(screen.getByRole('button', { name: 'Grid view' })).toHaveAttribute('aria-pressed', 'true');
+    });
+  });
+
+  describe('Sonically Similar albums', () => {
+    const similar = (id: string, title: string, artist: string) => ({
+      id, title, artist, album_artist: artist, year: 2001, genre: null, track_count: 9, total_duration: null, similarity: 0.97,
+    });
+
+    async function openAlbumOne() {
+      render(<BrowseView libraries={[]} playTrack={vi.fn()} playAlbumInVinylMode={vi.fn()} addToQueue={vi.fn()} />);
+      await waitFor(() => expect(apiMock.artists).toHaveBeenCalled());
+      fireEvent.click(screen.getAllByText('Artist One')[0]);
+      fireEvent.click(await screen.findByText('Album One'));
+      await screen.findByRole('button', { name: /^Play All$/i });
+    }
+
+    it('lists albums under the tracks and opens one, dropping a late answer for the album left behind', async () => {
+      let answerSecond: (value: unknown) => void = () => {};
+      apiMock.albumSoundsLike
+        .mockResolvedValueOnce({ albums: [similar('50', 'Near Album', 'Neighbour')] })
+        .mockReturnValueOnce(new Promise((resolve) => { answerSecond = resolve; }));
+      await openAlbumOne();
+      expect(apiMock.albumSoundsLike).toHaveBeenCalledWith('10', 12);
+      expect(await screen.findByText('Sonically Similar')).toBeInTheDocument();
+      const tile = screen.getByTitle('Near Album – Neighbour');
+      expect(tile).toHaveTextContent('Near AlbumNeighbour');
+
+      fireEvent.click(tile);
+      await waitFor(() => expect(apiMock.albumSoundsLike).toHaveBeenLastCalledWith('50', 12));
+      expect(screen.queryByText('Sonically Similar')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Browse' }));
+      answerSecond({ albums: [similar('51', 'Late Album', 'Late')] });
+      await waitFor(() => expect(screen.queryByRole('button', { name: /^Play All$/i })).not.toBeInTheDocument());
+      expect(screen.queryByText('Late Album')).not.toBeInTheDocument();
+    });
+
+    it('is left out without similar albums or when the lookup fails', async () => {
+      apiMock.albumSoundsLike.mockRejectedValueOnce(new Error('offline'));
+      await openAlbumOne();
+      await waitFor(() => expect(apiMock.albumSoundsLike).toHaveBeenCalled());
+      expect(screen.queryByText('Sonically Similar')).not.toBeInTheDocument();
+    });
+  });
+
+  it('plays top songs that are in the library and only lists the others', async () => {
+    apiMock.artistTopSongs.mockResolvedValueOnce({
+      source: 'listenbrainz',
+      tracks: [
+        { name: 'First', listens: 300, url: 'https://musicbrainz.org/recording/r1' },
+        { name: 'Unowned', listens: 200, url: 'https://musicbrainz.org/recording/r2' },
+        { name: 'Third', listens: 100, url: 'https://musicbrainz.org/recording/r3' },
+      ],
+    });
+    apiMock.artistTracks.mockResolvedValue([makeTrack('31', 'Third (Remastered)'), makeTrack('32', 'First')]);
+    const playTrack = vi.fn();
+    render(
+      <BrowseView libraries={[]} playTrack={playTrack} playAlbumInVinylMode={vi.fn()} addToQueue={vi.fn()} playingTrackId="32" />,
+    );
+    await waitFor(() => expect(apiMock.artists).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('Artist One'));
+
+    expect(await screen.findByText('2 of 3 in your library')).toBeInTheDocument();
+    expect(screen.getAllByText('Not in library')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Play Unowned' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /First|Unowned|Third/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Play First' })).toHaveAttribute('aria-current', 'true');
+    fireEvent.click(screen.getByText('Unowned'));
+    expect(playTrack).not.toHaveBeenCalled();
+
+    const queue = [expect.objectContaining({ id: '32' }), expect.objectContaining({ id: '31' })];
+    fireEvent.click(screen.getByRole('button', { name: 'Play Third' }));
+    expect(playTrack).toHaveBeenLastCalledWith(expect.objectContaining({ id: '31' }), queue);
+    fireEvent.click(screen.getByRole('button', { name: 'Play Top 5' }));
+    expect(playTrack).toHaveBeenLastCalledWith(expect.objectContaining({ id: '32' }), queue);
+  });
+
   it('drills artist -> album and plays radio, top tracks, album tracks, and queue-all actions', async () => {
     const playTrack = vi.fn();
     const playAlbumInVinylMode = vi.fn();
     const addToQueue = vi.fn();
+    apiMock.artistTracks.mockResolvedValue([makeTrack('77', 'Top Song')]);
 
     render(
       <BrowseView
@@ -365,8 +508,12 @@ describe('BrowseView component flows', () => {
       { type: 'radio', id: '1' },
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Play Top 5/i }));
-    await waitFor(() => expect(apiMock.search).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Top Song' }));
+    expect(playTrack).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: '77' }),
+      [expect.objectContaining({ id: '77' })],
+    );
 
     fireEvent.click(screen.getByText('Album One'));
     await waitFor(() => expect(apiMock.albumTracks).toHaveBeenCalledWith('10'));
@@ -521,7 +668,7 @@ describe('BrowseView component flows', () => {
     apiMock.artistRadio
       .mockResolvedValueOnce({ artist: 'Artist One', tags: [], tracks: [] })
       .mockRejectedValueOnce(new Error('radio offline'));
-    apiMock.search.mockRejectedValue(new Error('search offline'));
+    apiMock.artistTracks.mockRejectedValue(new Error('library offline'));
     apiMock.albumTracks.mockResolvedValue([]);
     const playTrack = vi.fn();
 
@@ -549,9 +696,9 @@ describe('BrowseView component flows', () => {
     expect(await screen.findByText('radio offline')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
 
-    fireEvent.click(screen.getByRole('button', { name: /Play Top 5/i }));
-    expect(await screen.findByText('search offline')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(await screen.findByText('Could not check your library.')).toBeInTheDocument();
+    expect(screen.queryByText('Not in library')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Play Top 5/i })).toBeDisabled();
 
     fireEvent.click(screen.getByText('Single One'));
     await waitFor(() => expect(apiMock.albumTracks).toHaveBeenCalledWith('11'));

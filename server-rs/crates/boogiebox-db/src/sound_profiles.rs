@@ -289,6 +289,52 @@ pub fn sound_candidates(
     Ok(out)
 }
 
+/// What an album's average sound and its place in "Sonically Similar" need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSoundSource {
+    pub id: String,
+    /// The album's version group (`albums.edition_group`).
+    pub version_group: Option<String>,
+    pub artist: String,
+    pub release_type: String,
+    /// For each of its tracks, the track whose profile stands for it (a copy's preferred track).
+    pub profile_owners: Vec<String>,
+}
+
+/// Every album that has tracks, with what [`AlbumSoundSource`] holds.
+pub fn album_sound_sources(conn: &Connection) -> rusqlite::Result<Vec<AlbumSoundSource>> {
+    let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+    let mut stmt = conn
+        .prepare("SELECT album_id, COALESCE(copy_of, id) FROM tracks WHERE album_id IS NOT NULL")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        owners.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT al.id, al.edition_group, COALESCE(NULLIF(al.album_artist, ''), ar.name, ''), al.release_type
+         FROM albums al LEFT JOIN artists ar ON ar.id = al.artist_id
+         ORDER BY al.id",
+    )?;
+    let albums = stmt.query_map([], |row| {
+        Ok(AlbumSoundSource {
+            id: row.get(0)?,
+            version_group: row.get(1)?,
+            artist: row.get(2)?,
+            release_type: row.get(3)?,
+            profile_owners: Vec::new(),
+        })
+    })?;
+    let mut out = Vec::new();
+    for album in albums {
+        let mut album = album?;
+        if let Some(tracks) = owners.remove(&album.id) {
+            album.profile_owners = tracks;
+            out.push(album);
+        }
+    }
+    Ok(out)
+}
+
 /// Preferred tracks (no copies) of an album, for a seed made of several tracks.
 pub fn album_track_ids(conn: &Connection, album_id: &str) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare_cached(

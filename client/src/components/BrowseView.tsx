@@ -27,7 +27,7 @@ import { useScanActivityRefresh } from '../hooks/useScanActivityRefresh';
 import { useContainerSize } from '../hooks/useContainerSize';
 import CommandBar from './CommandBar';
 import { groupArtistDiscographyByReleaseType } from '../releaseTypes';
-import { findTopTrackMatch, matchesTrackArtist, resolveTopTrackFromLibrarySearch } from '../artistTrackMatching';
+import { findTopTrackMatch } from '../artistTrackMatching';
 import ArtImage from './ArtImage';
 import CopiesChip from './CopiesChip';
 import { EditionLabel, LayersIcon, OtherVersionsStrip, PinVersionButton, VersionsBadge, VersionsChip, useAlbumVersions } from './AlbumVersionsUi';
@@ -1276,13 +1276,6 @@ type TopSong = ArtistTopSongs['tracks'][number];
 
 type ArtistPhotoPhase = 'loading' | 'local' | 'none';
 
-function normalizeTrackText(value: string | null | undefined): string {
-  return (value ?? '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
 /** Parse Artist Photo Payload is part of this module's public API. */
 export function parseArtistPhotoPayload(data: any): { url: string; source: 'deezer' | 'spotify' } | null {
   if (typeof data?.url !== 'string' || !data.url) return null;
@@ -1409,66 +1402,149 @@ const TOP_SONGS_SOURCE: Record<'listenbrainz' | 'deezer', string> = {
   deezer: 'Ranked by Deezer',
 };
 
-/** An artist's "Top 5 Songs": ListenBrainz listen counts, else Deezer's order. */
+const HeadphonesIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 18v-6a9 9 0 0 1 18 0v6" /><path d="M21 19a2 2 0 0 1-2 2h-1v-7h3zM3 19a2 2 0 0 0 2 2h1v-7H3z" />
+  </svg>
+);
+const MusicNoteIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+  </svg>
+);
+const NotOwnedIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" />
+  </svg>
+);
+const PlayingBarsIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 20v-8M12 20V4M19 20v-11" />
+  </svg>
+);
+
+/**
+ * An artist's "Top 5 Songs": ListenBrainz listen counts, else Deezer's order. Songs in the library play on click,
+ * followed by the other ones in the library; the rest are only listed.
+ */
 function ArtistTopSongs({
-  artistId, onPlayTopTracks, playLoading,
+  artistId, onPlay, playingTrackId,
 }: {
   artistId: EntityId;
-  onPlayTopTracks: (tracks: TopSong[]) => void;
-  playLoading: boolean;
+  onPlay: (track: Track, queue: Track[]) => void;
+  playingTrackId: string | null;
 }) {
   const [state, setState] = useState<'loading' | 'ok' | 'empty'>('loading');
-  const [tracks, setTracks] = useState<TopSong[]>([]);
+  const [songs, setSongs] = useState<TopSong[]>([]);
   const [source, setSource] = useState<ArtistTopSongsResponse['source']>(null);
+  // The artist's library tracks; null until they are known.
+  const [libraryTracks, setLibraryTracks] = useState<Track[] | null>(null);
+  const [libraryFailed, setLibraryFailed] = useState(false);
 
   useEffect(() => {
     let current = true;
     setState('loading');
-    setTracks([]);
+    setSongs([]);
     setSource(null);
+    setLibraryTracks(null);
+    setLibraryFailed(false);
     api.artistTopSongs(artistId)
       .then(data => {
         if (!current) return;
         const list = Array.isArray(data?.tracks) ? data.tracks.filter(t => t?.name) : [];
-        setTracks(list);
+        setSongs(list);
         setSource(list.length ? data.source : null);
         setState(list.length ? 'ok' : 'empty');
+        if (!list.length) return;
+        api.artistTracks(artistId)
+          .then(tracks => { if (current) setLibraryTracks(tracks); })
+          .catch(() => { if (current) setLibraryFailed(true); });
       })
       .catch(() => { if (current) setState('empty'); });
     return () => { current = false; };
   }, [artistId]);
+
+  const matches = useMemo(
+    () => songs.map(song => (libraryTracks ? findTopTrackMatch(libraryTracks, song.name) : null)),
+    [songs, libraryTracks],
+  );
+  const queue = useMemo(
+    () => matches.filter((track, idx): track is Track => (
+      track !== null && matches.findIndex(other => other?.id === track.id) === idx
+    )),
+    [matches],
+  );
+  const ownedCount = matches.filter(Boolean).length;
 
   return (
     <div style={L.topTracksWrap}>
       <div style={L.topTracksHead}>
         <div style={L.topTracksTitle}>Top 5 Songs</div>
         <button
-          style={{ ...L.btnSecondary, padding: '5px 10px', fontSize: 14, opacity: state === 'ok' && !playLoading ? 1 : 0.6 }}
-          onClick={() => onPlayTopTracks(tracks)}
-          disabled={state !== 'ok' || playLoading}
-          title={state === 'ok' ? 'Play matched top tracks from your library' : 'No top tracks available'}
+          style={{ ...L.btnSecondary, padding: '5px 10px', fontSize: 14, opacity: queue.length ? 1 : 0.6, cursor: queue.length ? 'pointer' : 'default' }}
+          onClick={() => onPlay(queue[0], queue)}
+          disabled={!queue.length}
+          title={queue.length ? 'Play the top songs in your library' : 'No top songs in your library'}
         >
-          <PlayIcon /> {playLoading ? 'Building...' : 'Play Top 5'}
+          <PlayIcon /> Play Top 5
         </button>
       </div>
-      {state === 'ok' && source && <div style={L.topTracksHint}>{TOP_SONGS_SOURCE[source]}</div>}
+      {state === 'ok' && source && (
+        <div style={{ ...L.topTracksHint, ...L.topTracksFacts }}>
+          <span style={L.topTracksFact}><span style={L.topTracksFactIcon}><HeadphonesIcon /></span>{TOP_SONGS_SOURCE[source]}</span>
+          {libraryTracks && (
+            <span style={L.topTracksFact}><span style={L.topTracksFactIcon}><MusicNoteIcon /></span>{ownedCount} of {songs.length} in your library</span>
+          )}
+          {libraryFailed && <span>Could not check your library.</span>}
+        </div>
+      )}
       {state === 'loading' && <div style={L.topTracksHint}>Loading top songs…</div>}
       {state === 'empty' && <div style={L.topTracksHint}>No top songs found.</div>}
       {state === 'ok' && (
         <div style={L.topTracksList}>
-          {tracks.map((track, idx) => (
-            <div key={`${track.name}-${idx}`} style={L.topTrackRow}>
-              <div style={L.topTrackRank}>{idx + 1}</div>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                {track.url ? (
-                  <a href={track.url} target="_blank" rel="noreferrer" style={L.topTrackLink}>{track.name}</a>
-                ) : (
-                  <div style={L.topTrackName}>{track.name}</div>
-                )}
-              </div>
-              {track.listens != null && <div style={L.topTrackScrobbles}>{track.listens.toLocaleString()} listens</div>}
-            </div>
-          ))}
+          {songs.map((song, idx) => {
+            const track = matches[idx];
+            const missing = libraryTracks !== null && !track;
+            const playing = track !== null && playingTrackId === String(track.id);
+            const listens = song.listens != null && (
+              <span className="top-song-listens">
+                <HeadphonesIcon /><span>{song.listens.toLocaleString()} listens</span>
+              </span>
+            );
+            const key = `${song.name}-${idx}`;
+            if (!track) {
+              return (
+                <div key={key} className={`top-song-row${missing ? ' top-song-row--missing' : ''}`}>
+                  <span className="top-song-lead">{idx + 1}</span>
+                  <span className="top-song-name">{song.name}</span>
+                  {missing && <span className="top-song-tag"><NotOwnedIcon />Not in library</span>}
+                  {listens}
+                </div>
+              );
+            }
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`top-song-row top-song-row--playable${playing ? ' top-song-row--playing' : ''}`}
+                onClick={() => onPlay(track, queue)}
+                title={`Play ${song.name}`}
+                aria-label={`Play ${song.name}`}
+                aria-current={playing ? 'true' : undefined}
+              >
+                <span className="top-song-lead">
+                  {playing ? <PlayingBarsIcon /> : (
+                    <>
+                      <span className="top-song-rank">{idx + 1}</span>
+                      <span className="top-song-play"><PlayIcon size={14} /></span>
+                    </>
+                  )}
+                </span>
+                <span className="top-song-name">{song.name}</span>
+                {listens}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -1539,22 +1615,29 @@ function ArtistTileImage({ artistId, artist }: { artistId: ClientEntityId; artis
   );
 }
 
-function SimilarArtistTile({ artist, onSelect }: { artist: SimilarArtist; onSelect: (artist: Artist) => void }) {
+/** A small tile of "Similar Artists" and "Sonically Similar": round for artists, square for albums. */
+function SimilarTile({ name, subtitle, square = false, image, onSelect }: {
+  name: string;
+  subtitle?: string | null;
+  square?: boolean;
+  image: React.ReactNode;
+  onSelect: () => void;
+}) {
   const [active, setActive] = useState(false);
   return (
     <button
       type="button"
-      style={{ ...L.similarArtistCard, ...(active ? L.similarArtistCardActive : {}) }}
-      onClick={() => onSelect(artist)}
+      style={{ ...L.similarCard, ...(active ? L.similarCardActive : {}) }}
+      onClick={onSelect}
       onMouseEnter={() => setActive(true)}
       onMouseLeave={() => setActive(false)}
       onFocus={() => setActive(true)}
       onBlur={() => setActive(false)}
+      title={subtitle ? `${name} – ${subtitle}` : undefined}
     >
-      <span style={L.similarArtistArt}>
-        <ArtistTileImage artistId={artist.id} artist={artist.name} />
-      </span>
-      <span style={L.similarArtistName}>{artist.name}</span>
+      <span style={{ ...L.similarArt, ...(square ? L.similarArtSquare : {}) }}>{image}</span>
+      <span style={L.similarName}>{name}</span>
+      {subtitle && <span style={L.similarSubtitle}>{subtitle}</span>}
     </button>
   );
 }
@@ -1583,11 +1666,16 @@ function SimilarArtistsSection({ artistId, onSelect }: {
   if (artists.length === 0) return null;
 
   return (
-    <section style={L.similarArtistsSection}>
+    <section style={L.similarSection}>
       <div style={L.sectionHeading}>similar artists</div>
-      <div style={L.similarArtistsGrid}>
+      <div style={L.similarGrid}>
         {artists.map(artist => (
-          <SimilarArtistTile key={artist.id} artist={artist} onSelect={onSelect} />
+          <SimilarTile
+            key={artist.id}
+            name={artist.name}
+            image={<ArtistTileImage artistId={artist.id} artist={artist.name} />}
+            onSelect={() => onSelect(artist)}
+          />
         ))}
       </div>
     </section>
@@ -1602,6 +1690,43 @@ function AlbumTileImage({ albumId, title }: { albumId: ClientEntityId; title: st
       imgStyle={L.gridArtImg}
       fallback={<div style={L.gridArtPlaceholder}><AlbumIcon /></div>}
     />
+  );
+}
+
+/** Albums that sound like this one (sound profiles), under the album's tracks; nothing without any. */
+function SimilarAlbumsSection({ albumId, onSelect }: {
+  albumId: ClientEntityId;
+  onSelect: (album: Album) => void;
+}) {
+  const [albums, setAlbums] = useState<Album[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAlbums([]);
+    api.albumSoundsLike(albumId, 12)
+      .then(response => { if (!cancelled) setAlbums(response.albums); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [albumId]);
+
+  if (albums.length === 0) return null;
+
+  return (
+    <section style={L.similarSection}>
+      <div style={L.sectionHeading}>Sonically Similar</div>
+      <div style={L.similarGrid}>
+        {albums.map(album => (
+          <SimilarTile
+            key={album.id}
+            name={album.title}
+            subtitle={getAlbumDisplayArtist(album, 'album_artist')}
+            square
+            image={<AlbumTileImage albumId={album.id} title={album.title} />}
+            onSelect={() => onSelect(album)}
+          />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -1828,16 +1953,19 @@ const GRID_PADDING_X = 16;
 const GRID_METADATA_HEIGHT_WITH_ARTIST = 92;
 const GRID_METADATA_HEIGHT_NO_ARTIST = 72;
 
-/** Exported for direct windowing tests only (root Browse renders it internally). */
+/** Exported for direct windowing tests only (root Browse and the artist page render it internally). */
 export function AlbumGrid({
-  albums, loading, onSelect, onPlay, onQueue, onArtistSelect, showArtist = false, groupBy = 'artist', alphabeticalJump = false, initialScrollTop = 0, initialAnchorId, onScrollTopChange, onAnchorChange, hybridPreview = false,
+  albums, loading, onSelect, onPlay, onQueue, onArtistSelect, showArtist = false, showYear = false, groupBy = 'artist', fill = true, alphabeticalJump = false, initialScrollTop = 0, initialAnchorId, onScrollTopChange, onAnchorChange, hybridPreview = false,
 }: {
   albums: Album[]; loading: boolean; onSelect: (a: Album) => void;
   onPlay: (a: Album) => void;
   onQueue: (a: Album) => void;
   onArtistSelect?: (artistName: string, album: Album) => void;
   showArtist?: boolean;
+  showYear?: boolean;
   groupBy?: 'artist' | 'album_artist';
+  /** False: natural height inside a page that scrolls itself (artist page), without windowing or the letter rail. */
+  fill?: boolean;
   alphabeticalJump?: boolean;
   initialScrollTop?: number;
   initialAnchorId?: ClientEntityId;
@@ -1860,7 +1988,7 @@ export function AlbumGrid({
   // useContainerSize) — unmeasured environments (tests, a hidden container at
   // mount) fall back to the original unwindowed render below.
   const { size: containerSize, attachRef: attachGridRef } = useContainerSize(gridRef);
-  const windowed = containerSize.width > 0 || albums.length >= WINDOWING_SIZE_THRESHOLD;
+  const windowed = fill && (containerSize.width > 0 || albums.length >= WINDOWING_SIZE_THRESHOLD);
   const metadataHeight = showArtist ? GRID_METADATA_HEIGHT_WITH_ARTIST : GRID_METADATA_HEIGHT_NO_ARTIST;
   const columns = windowed ? computeGridColumns(containerSize.width, GRID_MIN_TILE, GRID_GAP, GRID_PADDING_X) : 0;
   const tileWidth = windowed ? computeGridTileWidth(containerSize.width, columns, GRID_GAP, GRID_PADDING_X) : 0;
@@ -2113,6 +2241,7 @@ export function AlbumGrid({
           </button>
         </div>
         <div style={L.gridTitle}>{album.title}</div>
+        {showYear && album.year && <div style={L.gridYear}>{album.year}</div>}
         {showArtist && displayArtist && (
           <button
             type="button"
@@ -2178,23 +2307,50 @@ export function AlbumGrid({
   }
 
   return (
-    <div style={L.alphaShellFill}>
+    <div style={fill ? L.alphaShellFill : L.alphaShellStatic}>
       <div
         ref={attachGridRef}
         style={{
           ...L.gridWrap,
-          ...(alphabeticalJump ? L.alphaScrollable : {}),
+          ...(fill ? {} : L.gridWrapStatic),
+          ...(alphabeticalJump && fill ? L.alphaScrollable : {}),
           ...(windowed ? { display: 'block' } : {}),
         }}
       >
         {gridBody}
       </div>
-      {alphabeticalJump && (
+      {alphabeticalJump && fill && (
         <QuickJumpRail availableLetters={availableLetters} activeLetter={activeLetter} onJump={jumpToLetter} />
       )}
     </div>
   );
 }
+/** One album section of the artist page, as tiles or as the table. Nothing when it has no albums. */
+function ArtistAlbumSection({ title, view, albums, loading = false, showArtist = false, groupBy, hybridPreview, onSelect, onPlay, onQueue, onArtistSelect }: {
+  title: string;
+  view: RootViewMode;
+  albums: Album[];
+  loading?: boolean;
+  showArtist?: boolean;
+  groupBy: 'artist' | 'album_artist';
+  hybridPreview: boolean;
+  onSelect: (a: Album) => void;
+  onPlay: (a: Album) => void;
+  onQueue: (a: Album) => void;
+  onArtistSelect?: (artistName: string) => void;
+}) {
+  if (!albums.length && !loading) return null;
+  const shared = { albums, loading, showArtist, groupBy, onSelect, onPlay, onQueue, fill: false };
+  return (
+    <>
+      <div style={L.sectionHeading}>{title}</div>
+      {view === 'grid'
+        ? <AlbumGrid {...shared} showYear onArtistSelect={onArtistSelect} hybridPreview={hybridPreview} />
+        : <AlbumList {...shared} showThumbnail />}
+    </>
+  );
+}
+
 function LockBadge() {
   return (
     <span title="Custom metadata — protected from auto-scan" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 13, color: 'var(--accent)', verticalAlign: 'middle', marginLeft: 8 }}>
@@ -2459,7 +2615,7 @@ function ArtistHeader({
 function TrackList({
   tracks, loading, album,
   onPlayTrack, onQueueTrack, onPlayAll, onShuffle, onQueueAll, onPlayVinyl, onRefreshed, onArtistClick, onRateAlbum, onRateTrack, adaptiveAccentEnabled,
-  onOpenArtist, onOpenVersion, onVersionPinChanged,
+  onOpenArtist, onOpenVersion, onVersionPinChanged, onOpenAlbum,
 }: {
   tracks: Track[]; loading: boolean; album: Album;
   onPlayTrack: (t: Track) => void;
@@ -2479,6 +2635,8 @@ function TrackList({
   onOpenVersion?: (version: AlbumVersion) => void;
   /** The user pinned or unpinned this version. */
   onVersionPinChanged?: () => void;
+  /** Opens an album from "Sonically Similar". */
+  onOpenAlbum: (album: Album) => void;
 }) {
   const { versions, togglePin } = useAlbumVersions(album.id);
   const [showMeta, setShowMeta] = useState(false);
@@ -2648,6 +2806,7 @@ function TrackList({
             />
           </div>
         ))}
+        <SimilarAlbumsSection albumId={album.id} onSelect={onOpenAlbum} />
       </div>
     </div>
   );
@@ -2659,6 +2818,7 @@ type BrowseTab = 'artists' | 'albums';
 /** Root views that are not the artist/album library lists. */
 export type BrowseSpecial = 'favourites' | 'radio';
 type RootViewMode = 'table' | 'grid';
+const ARTIST_ALBUM_VIEW_KEY = 'browse_artist_album_view';
 type DrillState =
   | { level: 'root' }
   | { level: 'artist'; artist: Artist }
@@ -2687,6 +2847,8 @@ interface Props {
   onPlayRadioStation?: (station: RadioStation) => void;
   /** Station playing now, for the Radio tab. */
   playingStationId?: string | null;
+  /** Track playing now, for the artist page's Top 5 Songs. */
+  playingTrackId?: string | null;
   /** Opens Favourites or Radio at the root (e.g. from Home). */
   openSpecialRequest?: { special: BrowseSpecial; token: number } | null;
   /** Opens the Albums list at the root (Home's Recent Albums "View all"). */
@@ -2714,6 +2876,7 @@ export default function BrowseView({
   isAdmin = false,
   onPlayRadioStation,
   playingStationId = null,
+  playingTrackId = null,
   openSpecialRequest = null,
   openAlbumsRequest = null,
 }: Props) {
@@ -2725,6 +2888,14 @@ export default function BrowseView({
   const setPersistedRootViewMode = useCallback((mode: RootViewMode) => {
     safeLocalStorageSet('browse_root_view_mode', mode);
     setRootViewMode(mode);
+  }, []);
+  // The artist page's own tiles/table choice; tiles unless the table was picked.
+  const [artistAlbumView, setArtistAlbumViewState] = useState<RootViewMode>(() =>
+    safeLocalStorageGet(ARTIST_ALBUM_VIEW_KEY) === 'table' ? 'table' : 'grid'
+  );
+  const setArtistAlbumView = useCallback((mode: RootViewMode) => {
+    safeLocalStorageSet(ARTIST_ALBUM_VIEW_KEY, mode);
+    setArtistAlbumViewState(mode);
   }, []);
   // Artist consolidation multi-select (see wip/artist-consolidation-implementation-plan.md).
   const [artistSelectMode, setArtistSelectMode] = useState(false);
@@ -2831,7 +3002,6 @@ export default function BrowseView({
   const [currentArtist, setCurrentArtist] = useState<Artist | null>(null);
   const [artistRadioLoading, setArtistRadioLoading] = useState(false);
   const [artistRadioNotice, setArtistRadioNotice] = useState<string | null>(null);
-  const [topTracksPlayLoading, setTopTracksPlayLoading] = useState(false);
   const [infoAlert, setInfoAlert] = useState<string | null>(null);
   const isLibraryScopeForced = Boolean(forcedLibraryIds && forcedLibraryIds.length > 0);
   const forcedLibraryScopeKey = (forcedLibraryIds ?? []).join(',');
@@ -3289,35 +3459,6 @@ export default function BrowseView({
     }
   }, [playTrack, activeLibraryIds]);
 
-  const playTopTracks = useCallback(async (artist: Artist, topTracks: { name: string }[]) => {
-    if (!topTracks.length) return;
-    setTopTracksPlayLoading(true);
-    try {
-      const resolved = (await Promise.all(topTracks.map(async (topTrack) => {
-        const searchResult = await api.search({
-          q: topTrack.name,
-          limit: 200,
-          sort: 'title',
-          order: 'asc',
-        });
-        return resolveTopTrackFromLibrarySearch(artist.name, topTrack.name, searchResult.tracks);
-      })))
-        .filter((track): track is Track => Boolean(track))
-        .filter((track, idx, arr) => arr.findIndex((t) => t.id === track.id) === idx);
-
-      if (!resolved.length) {
-        setInfoAlert(`No matching tracks found in your library for "${artist.name}" top songs.`);
-        return;
-      }
-
-      playTrack(resolved[0], resolved);
-    } catch (e: any) {
-      setInfoAlert(e.message || 'Failed to build Top 5 playback queue.');
-    } finally {
-      setTopTracksPlayLoading(false);
-    }
-  }, [playTrack]);
-
   // Allow external navigation (Home tiles / Search) to open an album directly.
   useEffect(() => {
     if (!openAlbumRequest) return;
@@ -3541,6 +3682,26 @@ export default function BrowseView({
         >
           Rating{albumSortField === 'rating' ? (albumSortDir === 'asc' ? ' ↑' : ' ↓') : ''}
         </button>
+      </div>
+    </div>
+  );
+
+  const artistAlbumViewControl = (
+    <div style={{ ...L.toggleWrap, marginLeft: 'auto' }}>
+      <div style={L.togglePill}>
+        {([['grid', 'Grid view'], ['table', 'Table view']] as Array<[RootViewMode, string]>).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            style={{ ...L.toggleOpt, display: 'flex', padding: '6px 11px', ...(artistAlbumView === mode ? L.toggleOptActive : {}) }}
+            onClick={() => setArtistAlbumView(mode)}
+            title={label}
+            aria-label={label}
+            aria-pressed={artistAlbumView === mode}
+          >
+            {mode === 'grid' ? <GridViewIcon /> : <TableViewIcon />}
+          </button>
+        ))}
       </div>
     </div>
   );
@@ -4081,72 +4242,44 @@ export default function BrowseView({
             />
             <ArtistTopSongs
               artistId={drill.artist.id}
-              onPlayTopTracks={(tracks) => playTopTracks(drill.artist, tracks)}
-              playLoading={topTracksPlayLoading}
+              onPlay={playTrack}
+              playingTrackId={playingTrackId}
             />
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
               {albumSortControl}
               {albumRatingFilterControl}
+              {artistAlbumViewControl}
             </div>
-            {(artistAlbumSections.album.length > 0 || loading) && (
-              <>
-                <div style={L.sectionHeading}>Albums</div>
-                <AlbumList
-                  albums={artistAlbumSections.album} loading={loading}
-                  showThumbnail={true}
-                  groupBy="artist"
-                  fill={false}
-                  onSelect={a => goAlbum(a, drill.artist, 'artist')}
-                  onPlay={playAlbum}
-                  onQueue={queueAlbum}
-                />
-              </>
-            )}
-            {artistAlbumSections.single.length > 0 && (
-              <>
-                <div style={L.sectionHeading}>Singles & EPs</div>
-                <AlbumList
-                  albums={artistAlbumSections.single}
-                  loading={false}
-                  showThumbnail={true}
-                  groupBy="artist"
-                  fill={false}
-                  onSelect={a => goAlbum(a, drill.artist, 'artist')}
-                  onPlay={playAlbum}
-                  onQueue={queueAlbum}
-                />
-              </>
-            )}
-            {artistAlbumSections.compilation.length > 0 && (
-              <>
-                <div style={L.sectionHeading}>Compilations</div>
-                <AlbumList
-                  albums={artistAlbumSections.compilation}
-                  loading={false}
-                  showThumbnail={true}
-                  groupBy="artist"
-                  fill={false}
-                  onSelect={a => goAlbum(a, drill.artist, 'artist')}
-                  onPlay={playAlbum}
-                  onQueue={queueAlbum}
-                />
-              </>
-            )}
-            {appearsOnAlbums.length > 0 && (
-              <>
-                <div style={L.sectionHeading}>Appears On</div>
-                <AlbumList
-                  albums={sortedAppearsOnAlbums} loading={false}
-                  showThumbnail={true}
-                  groupBy="album_artist"
-                  showArtist
-                  fill={false}
-                  onSelect={a => goAlbum(a, drill.artist, 'album_artist')}
-                  onPlay={playAlbum}
-                  onQueue={queueAlbum}
-                />
-              </>
-            )}
+            {([
+              ['Albums', artistAlbumSections.album],
+              ['Singles & EPs', artistAlbumSections.single],
+              ['Compilations', artistAlbumSections.compilation],
+            ] as Array<[string, Album[]]>).map(([title, albums]) => (
+              <ArtistAlbumSection
+                key={title}
+                title={title}
+                view={artistAlbumView}
+                albums={albums}
+                loading={loading && title === 'Albums'}
+                groupBy="artist"
+                hybridPreview={hybridPreview}
+                onSelect={a => goAlbum(a, drill.artist, 'artist')}
+                onPlay={playAlbum}
+                onQueue={queueAlbum}
+              />
+            ))}
+            <ArtistAlbumSection
+              title="Appears On"
+              view={artistAlbumView}
+              albums={sortedAppearsOnAlbums}
+              showArtist
+              groupBy="album_artist"
+              hybridPreview={hybridPreview}
+              onSelect={a => goAlbum(a, drill.artist, 'album_artist')}
+              onPlay={playAlbum}
+              onQueue={queueAlbum}
+              onArtistSelect={goArtistByName}
+            />
             <ArtistCreditsSection
               credits={artistCredits}
               headingStyle={L.sectionHeading}
@@ -4184,6 +4317,7 @@ export default function BrowseView({
             api.album(version.id).then((next) => goAlbum(next, drill.artist, mode)).catch(() => {});
           }}
           onVersionPinChanged={refreshVersionIndex}
+          onOpenAlbum={(next) => goAlbum(next, null, 'album_artist')}
           onArtistClick={() => {
             if (drill.artist) { goArtist(drill.artist); return; }
             const name = drill.album.album_artist || drill.album.artist;
@@ -4732,16 +4866,16 @@ const L: Record<string, React.CSSProperties> = {
   list: { flex: 1, overflowY: 'auto', paddingBottom: 0 },
   listStack: { flex: '0 0 auto' },
   artistDetailScroll: { flex: 1, minHeight: 0, overflowY: 'auto' },
-  similarArtistsSection: {
+  similarSection: {
     padding: '8px 0 24px',
   },
-  similarArtistsGrid: {
+  similarGrid: {
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fill, minmax(116px, 1fr))',
     gap: 12,
     padding: '0 20px',
   },
-  similarArtistCard: {
+  similarCard: {
     minWidth: 0,
     display: 'grid',
     gap: 8,
@@ -4756,12 +4890,12 @@ const L: Record<string, React.CSSProperties> = {
     outline: 'none',
     transition: 'background 120ms ease, border-color 120ms ease, transform 120ms ease',
   },
-  similarArtistCardActive: {
+  similarCardActive: {
     borderColor: 'color-mix(in srgb, var(--accent) 36%, var(--border))',
     background: 'color-mix(in srgb, var(--accent) 8%, var(--surface))',
     transform: 'translateY(-2px)',
   },
-  similarArtistArt: {
+  similarArt: {
     width: '100%',
     aspectRatio: '1 / 1',
     overflow: 'hidden',
@@ -4769,11 +4903,22 @@ const L: Record<string, React.CSSProperties> = {
     background: 'var(--bg)',
     boxShadow: 'var(--shadow-subtle)',
   },
-  similarArtistName: {
+  similarName: {
     overflow: 'hidden',
     fontSize: 15,
     fontWeight: 700,
     lineHeight: 1.25,
+    textAlign: 'center',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  similarArtSquare: { borderRadius: 10 },
+  similarSubtitle: {
+    marginTop: -5,
+    overflow: 'hidden',
+    fontSize: 13,
+    lineHeight: 1.25,
+    color: 'var(--text-muted)',
     textAlign: 'center',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -4863,6 +5008,9 @@ const L: Record<string, React.CSSProperties> = {
     color: 'var(--text-muted)',
     opacity: 0.6,
   },
+  // Lines the covers up with the section headings (20px) around the tile's own 10px padding.
+  gridWrapStatic: { flex: 'none', overflowY: 'visible', padding: '0 10px 8px' },
+  gridYear: { marginTop: 3, fontSize: 13, color: 'var(--text-muted)' },
   gridTitle: {
     marginTop: 8,
     fontSize: 14,
@@ -5127,43 +5275,7 @@ const L: Record<string, React.CSSProperties> = {
     flexDirection: 'column',
     gap: 6,
   },
-  topTrackRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 10,
-    border: '1px solid var(--border)',
-    borderRadius: 6,
-    padding: '7px 10px',
-  },
-  topTrackRank: {
-    width: 18,
-    textAlign: 'right',
-    fontSize: 13,
-    color: 'var(--text-muted)',
-    fontVariantNumeric: 'tabular-nums',
-    flexShrink: 0,
-  },
-  topTrackName: {
-    fontSize: 15,
-    color: 'var(--text)',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  topTrackLink: {
-    fontSize: 15,
-    color: 'var(--accent)',
-    textDecoration: 'none',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    display: 'block',
-  },
-  topTrackScrobbles: {
-    fontSize: 13,
-    color: 'var(--text-muted)',
-    flexShrink: 0,
-    whiteSpace: 'nowrap',
-    fontVariantNumeric: 'tabular-nums',
-  },
+  topTracksFacts: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 18px' },
+  topTracksFact: { display: 'flex', alignItems: 'center', gap: 6 },
+  topTracksFactIcon: { display: 'flex', color: 'var(--accent)', opacity: 0.85 },
 };

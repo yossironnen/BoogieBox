@@ -26,8 +26,11 @@ export type FixtureAlbum = {
   genre: string
   format: 'mp3' | 'flac' | 'm4a'
   coverColor: string
-  /** `folder` writes folder.jpg beside the tracks; `embedded` puts the cover inside each file. */
-  art: 'folder' | 'embedded'
+  /**
+   * `folder` writes folder.jpg beside the tracks; `embedded` puts the cover inside each file; `only-image` writes one
+   * image with a name that doesn't say cover; `none` has no picture at all (the mock Cover Art Archive has one).
+   */
+  art: 'folder' | 'embedded' | 'only-image' | 'none'
   /** MusicBrainz ids written into every track (the mock providers know them). */
   musicbrainz?: { artist?: string; releaseGroup?: string; release?: string }
   /** Folder name when it differs from the album title (a second folder of one album). */
@@ -173,9 +176,9 @@ export const ALBUMS: FixtureAlbum[] = [
     genre: 'Folk',
     format: 'mp3',
     coverColor: '0x8f3f6a',
-    art: 'folder',
+    art: 'none',
     editions: true,
-    musicbrainz: { release: '0d4e0001-0000-4000-8000-000000002016' },
+    musicbrainz: { release: MOCK.coverRelease },
     tracks: [
       { title: 'Lamp Tide', frequency: 760 },
       { title: 'Rope Lantern', frequency: 790 },
@@ -189,7 +192,7 @@ export const ALBUMS: FixtureAlbum[] = [
     genre: 'Folk',
     format: 'mp3',
     coverColor: '0x8f3f6a',
-    art: 'folder',
+    art: 'only-image',
     editions: true,
     musicbrainz: { release: '0d4e0002-0000-4000-8000-000000002019' },
     tracks: [
@@ -259,7 +262,7 @@ function safeName(value: string): string {
 }
 
 function manifestHash(): string {
-  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 6 })).digest('hex')
+  return crypto.createHash('sha256').update(JSON.stringify({ ALBUMS, TRACK_SECONDS, v: 7 })).digest('hex')
 }
 
 function generate(ffmpeg: string, outDir: string): void {
@@ -267,15 +270,22 @@ function generate(ffmpeg: string, outDir: string): void {
   for (const album of ALBUMS) {
     const albumDir = path.join(outDir, safeName(album.artist), safeName(album.folder ?? album.album))
     fs.mkdirSync(albumDir, { recursive: true })
-    const cover = path.join(album.art === 'folder' ? albumDir : outDir, album.art === 'folder' ? 'folder.jpg' : 'embedded-cover.jpg')
-    execFileSync(ffmpeg, [
-      '-hide_banner', '-loglevel', 'error', '-y',
-      '-f', 'lavfi', '-i', `color=c=${album.coverColor}:s=500x500:d=1`,
-      '-frames:v', '1', cover,
-    ])
+    const cover = {
+      folder: path.join(albumDir, 'folder.jpg'),
+      'only-image': path.join(albumDir, 'harbor-at-dusk.jpg'),
+      embedded: path.join(outDir, 'embedded-cover.jpg'),
+      none: null,
+    }[album.art]
+    if (cover) {
+      execFileSync(ffmpeg, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', `color=c=${album.coverColor}:s=500x500:d=1`,
+        '-frames:v', '1', cover,
+      ])
+    }
     album.tracks.forEach((track, index) => {
       const file = path.join(albumDir, `${String(index + 1).padStart(2, '0')} ${safeName(track.title)}.${album.format}`)
-      const coverArgs = album.art === 'embedded'
+      const coverArgs = album.art === 'embedded' && cover
         ? ['-i', cover, '-map', '0:a', '-map', '1:v', '-c:v', 'mjpeg', '-disposition:v', 'attached_pic']
         : []
       execFileSync(ffmpeg, [
@@ -296,7 +306,7 @@ function generate(ffmpeg: string, outDir: string): void {
         file,
       ])
     })
-    if (album.art === 'embedded') fs.rmSync(cover)
+    if (album.art === 'embedded' && cover) fs.rmSync(cover)
   }
 }
 

@@ -3,12 +3,12 @@
  * area (free optional keys, Source order with its Automatic/Custom order and "Not set up" sources, folded provider
  * usage) above Listening history, a saved key making unfinished albums due again, the album details pass (a label from MusicBrainz, shown as
  * "From MusicBrainz" in the album's Edit view, and the progress line), Refresh Metadata Apply caching the picked
- * result's Cover Art Archive cover, and TheAudioDB in the artist photo picker.
+ * result's Cover Art Archive cover, covers for albums whose files have none, and TheAudioDB in the artist photo picker.
  */
 
 import type { Page } from '@playwright/test'
 import { MOCK, clearProviderRequests, providerRequests } from '../../support/providers.ts'
-import { expect, main, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
+import { expect, goTo, main, openAlbum, openApp, openArtist, openSettingsTab, test } from '../../support/test.ts'
 
 const ORDER_SETTING = 'metadataProviderOrder'
 
@@ -144,6 +144,22 @@ test('Refresh Metadata Apply caches the picked result’s cover from Cover Art A
   } finally {
     await page.unrouteAll({ behavior: 'ignoreErrors' })
   }
+})
+
+// Harbor Glass 2016 has no picture anywhere (the mock Cover Art Archive has one for its release id); the 2019 folder
+// holds one image with a name that doesn't say cover.
+test('albums without a named or embedded cover get one in the grid', async ({ page }) => {
+  await expect(async () => {
+    await openApp(page)
+    await goTo(page, 'Browse Music')
+    await page.getByRole('group', { name: 'Browse by' }).getByRole('button', { name: /^Albums/ }).click()
+    await page.getByRole('button', { name: 'Browse refine options' }).click()
+    await page.getByRole('dialog', { name: 'Browse refine options' }).getByRole('button', { name: 'Show all', exact: true }).click()
+    await page.keyboard.press('Escape')
+    const covers = main(page).getByRole('img', { name: 'Harbor Glass', exact: true })
+    await expect(covers).toHaveCount(2, { timeout: 3_000 })
+    await expect.poll(() => covers.evaluateAll((imgs) => imgs.every((img) => (img as HTMLImageElement).naturalWidth > 0)), { timeout: 3_000 }).toBe(true)
+  }).toPass({ timeout: 45_000, intervals: [1_000, 3_000, 5_000] })
 })
 
 test('the artist photo picker offers TheAudioDB’s photo for an artist with a MusicBrainz id', async ({ page }) => {

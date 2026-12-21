@@ -79,6 +79,7 @@ post_scan.rs — async post-scan lanes (art caching, artist ids, lyrics, Discogs
 mix_worker.rs — BoogieMix render + AI planner + deep-analysis Python orchestration  
 demucs_host.rs — resident Demucs process(es) for deep analysis (model loaded once; worker requests relayed over stdio)  
 sound_profiles.rs — Deep Analysis 2.0 sound profiles: background lane, in-memory index, Sounds Like This / Sound Radio, BoogieMix sound term  
+album_similarity.rs — Sonically Similar albums: average profile per album, cached (`/api/albums/{id}/sounds-like`)  
 sound_journey.rs — Sound Journeys: path of tracks between two songs (`/api/tracks/{id}/journey`, Subsonic `findSonicPath`)  
 musicbrainz_gate.rs — one paced queue for every MusicBrainz request (user lookups before background passes)  
 track_tag_lookup.rs — MusicBrainz track tags: several songs of one artist per search, tags of all matching recordings  

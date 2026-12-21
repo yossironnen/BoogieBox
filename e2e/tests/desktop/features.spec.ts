@@ -99,6 +99,26 @@ test('Activity shows web playback while a track plays', async ({ page }) => {
   await expect(dock(page)).toContainText('Folded Orbit')
 })
 
+// The fixture library's passes finish too fast to catch, so the server's snapshot gets two running lanes added.
+test('Activity lists the background passes that are running', async ({ page }) => {
+  const snapshot = await (await page.request.get('/api/activity')).json()
+  snapshot.serverJobs.background = [{ lane: 'sound_profiles', waiting: 41_200 }, { lane: 'album_details', waiting: 1 }]
+  await page.route('**/api/activity', (route) => route.fulfill({ json: snapshot }))
+  await page.route('**/api/activity/events', (route) => route.fulfill({
+    contentType: 'text/event-stream', body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`,
+  }))
+  try {
+    await openApp(page)
+    await goTo(page, 'Activity')
+    await expect(main(page).getByTestId('activity-background-lane')).toHaveText([
+      'Sound profiles · running, 41,200 tracks waiting',
+      'Album details · looking up, 1 album waiting',
+    ])
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
+})
+
 test('Home leads with the last played album: open, Play album, Shuffle; View all opens Browse', async ({ page }) => {
   const played = await fixtureTrack(page, 'Antenna Bloom')
   expect((await page.request.post(`/api/tracks/${played.id}/played`)).ok()).toBe(true)

@@ -32,7 +32,7 @@ import {
   toSingleGenreSelection,
   toggleGenreSelection,
 } from '../components/BrowseView';
-import { findTopTrackMatch, matchesTrackArtist, resolveTopTrackFromLibrarySearch } from '../artistTrackMatching';
+import { findTopTrackMatch } from '../artistTrackMatching';
 import { groupArtistDiscographyByReleaseType } from '../releaseTypes';
 import type { Album, Artist, ClientEntityId, Track } from '../types';
 
@@ -249,7 +249,7 @@ describe('findTopTrackMatch', () => {
     expect(result?.id).toBe('1');
   });
 
-  it('falls back to title contains when exact is missing', () => {
+  it('falls back to another version of the song when the title itself is missing', () => {
     const candidates: Track[] = [
       makeTrack({ id: '3', file_name: 'extended.flac', title: 'My Song (Extended Mix)', artist: 'The Artist' }),
     ];
@@ -260,10 +260,36 @@ describe('findTopTrackMatch', () => {
 
   it('matches the file name when title metadata is absent', () => {
     const candidates: Track[] = [
-      makeTrack({ id: '5', file_name: 'My Song.flac', title: null, artist: 'The Artist' }),
+      makeTrack({ id: '5', file_name: '01 - My Song.flac', title: null, artist: 'The Artist' }),
     ];
 
-    expect(findTopTrackMatch(candidates, 'My Song flac')?.id).toBe('5');
+    expect(findTopTrackMatch(candidates, 'My Song')?.id).toBe('5');
+  });
+
+  it.each([
+    ['Limbs', 'Limbs - 2016 Remaster'],
+    ['Limbs (Remastered)', 'Limbs'],
+    ['Satisfaction', 'Satisfaction [Mono] (Remastered)'],
+    ["(I Can't Get No) Satisfaction", '(I Can’t Get No) Satisfaction'],
+    ['Déjà Vu', 'Deja vu'],
+    ['שיר אחד', 'שיר אחד (גרסה חיה)'],
+  ])('matches "%s" to "%s"', (songName, title) => {
+    expect(findTopTrackMatch([makeTrack({ id: '6', file_name: 'x.flac', title })], songName)?.id).toBe('6');
+  });
+
+  it.each([
+    ['One', 'Someone Like You'],
+    ['One', 'One More Time'],
+    ['Falling Snow (Part 1)', 'Falling Snow (Part 2)'],
+    ['שיר אחד', 'שיר אחר'],
+    ['!!!', '???'],
+  ])('does not match "%s" to "%s"', (songName, title) => {
+    expect(findTopTrackMatch([makeTrack({ id: '7', file_name: 'x.flac', title })], songName)).toBeNull();
+  });
+
+  it('prefers a studio version over a live one', () => {
+    const candidates = [makeTrack({ id: '8', file_name: 'x.flac', title: 'Limbs (Live)' }), makeTrack({ id: '9', file_name: 'x.flac', title: 'Limbs (Remastered)' })];
+    expect(findTopTrackMatch(candidates, 'Limbs')?.id).toBe('9');
   });
 
   it('returns null when no reasonable match exists', () => {
@@ -272,43 +298,6 @@ describe('findTopTrackMatch', () => {
     ];
 
     const result = findTopTrackMatch(candidates, 'My Song');
-    expect(result).toBeNull();
-  });
-});
-
-describe('matchesTrackArtist', () => {
-  it('matches by track artist tag', () => {
-    expect(matchesTrackArtist('ABBA', 'ABBA')).toBe(true);
-  });
-
-  it('is case-insensitive and punctuation-insensitive', () => {
-    expect(matchesTrackArtist('AC/DC', 'ac dc')).toBe(true);
-  });
-
-  it('returns false for non-matching metadata', () => {
-    expect(matchesTrackArtist('ABBA', 'Erasure')).toBe(false);
-  });
-
-  it('returns false when track artist is empty', () => {
-    expect(matchesTrackArtist('ABBA', null)).toBe(false);
-  });
-});
-
-describe('resolveTopTrackFromLibrarySearch', () => {
-  it('picks a same-title track only when artist tag matches', () => {
-    const tracks: Track[] = [
-      makeTrack({ id: '1', file_name: 'wrong.flac', title: 'The Winner Takes It All', artist: 'Erasure' }),
-      makeTrack({ id: '2', file_name: 'right.flac', title: 'The Winner Takes It All', artist: 'abba' }),
-    ];
-    const result = resolveTopTrackFromLibrarySearch('Abba', 'The Winner Takes It All', tracks);
-    expect(result?.id).toBe('2');
-  });
-
-  it('returns null when title exists but no artist tag matches', () => {
-    const tracks: Track[] = [
-      makeTrack({ id: '3', file_name: 'only.flac', title: 'The Winner Takes It All', artist: 'Erasure' }),
-    ];
-    const result = resolveTopTrackFromLibrarySearch('Abba', 'The Winner Takes It All', tracks);
     expect(result).toBeNull();
   });
 });

@@ -1,40 +1,53 @@
 /**
- * Defines Artist Track Matching behavior for BoogieBox.
+ * Matches an artist's online top songs to that artist's tracks in the library.
  */
 
 import type { Track } from './types';
 
-function normalizeTrackText(value: string | null | undefined): string {
-  return (value || '')
+/** Lower case, without accents and punctuation; keeps letters of every script. */
+function normalizeTitle(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim();
 }
 
-/** Find Top Track Match is part of this module's public API. */
-export function findTopTrackMatch(candidates: Track[], songName: string): Track | null {
-  const targetSong = normalizeTrackText(songName);
+/** The title without a version note at its end: "Song (2016 Remaster)" and "Song - Live" give "Song". */
+function withoutVersion(title: string): string {
+  let base = title.trim();
+  while (/[)\]]$/.test(base)) {
+    const open = Math.max(base.lastIndexOf('('), base.lastIndexOf('['));
+    if (open <= 0) break;
+    base = base.slice(0, open).trim();
+  }
+  const dash = base.search(/\s[-–—]\s/);
+  return dash > 0 ? base.slice(0, dash) : base;
+}
 
-  const exact = candidates.find((track) => normalizeTrackText(track.title || track.file_name) === targetSong);
+/** The tagged title, or the file name without its track number and extension. */
+function trackTitle(track: Track): string {
+  return track.title || track.file_name.replace(/\.[^.]+$/, '').replace(/^\d+[\s._-]+/, '');
+}
+
+const ALTERED_VERSION = /\b(live|remix|demo|instrumental|karaoke|acoustic)\b/i;
+
+/**
+ * The artist's track for a top song: the same title, else another version of it (studio versions first), else
+ * the plain title when the top song names a version. `null` when the library doesn't have it.
+ */
+export function findTopTrackMatch(artistTracks: Track[], songName: string): Track | null {
+  const target = normalizeTitle(songName);
+  if (!target) return null;
+  const same = (title: string, wanted: string) => normalizeTitle(title) === wanted;
+
+  const exact = artistTracks.find((track) => same(trackTitle(track), target));
   if (exact) return exact;
 
-  const contains = candidates.find((track) => normalizeTrackText(track.title || track.file_name).includes(targetSong));
-  return contains || null;
-}
+  const versions = artistTracks.filter((track) => same(withoutVersion(trackTitle(track)), target));
+  if (versions.length) return versions.find((track) => !ALTERED_VERSION.test(trackTitle(track))) ?? versions[0];
 
-/** Matches Track Artist is part of this module's public API. */
-export function matchesTrackArtist(artistName: string, trackArtist?: string | null): boolean {
-  const target = normalizeTrackText(artistName);
-  const artistTag = normalizeTrackText(trackArtist);
-  return artistTag === target;
-}
-
-/** Resolve Top Track From Library Search is part of this module's public API. */
-export function resolveTopTrackFromLibrarySearch(
-  artistName: string,
-  songName: string,
-  tracks: Track[],
-): Track | null {
-  const artistMatches = tracks.filter((track) => matchesTrackArtist(artistName, track.artist));
-  return findTopTrackMatch(artistMatches, songName);
+  const plain = normalizeTitle(withoutVersion(songName));
+  return (plain && artistTracks.find((track) => same(trackTitle(track), plain))) || null;
 }

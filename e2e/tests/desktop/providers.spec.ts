@@ -25,7 +25,13 @@ test('artist page: Wikipedia bio, ListenBrainz stats and ListenBrainz top songs'
   await expect(main(page).getByText(MOCK.auroraListeners.toLocaleString('en-US'), { exact: true })).toBeVisible()
 
   await expect(main(page).getByText('Listens on ListenBrainz')).toBeVisible()
-  await expect(main(page).getByRole('link', { name: MOCK.auroraTopSongs[0] })).toBeVisible()
+  // None of these songs is in the library: plain rows, with nothing to play and no link out.
+  await expect(main(page).getByText(MOCK.auroraTopSongs[0], { exact: true })).toBeVisible()
+  await expect(main(page).getByText('0 of 5 in your library')).toBeVisible()
+  await expect(main(page).getByText('Not in library', { exact: true })).toHaveCount(5)
+  await expect(main(page).getByRole('link', { name: MOCK.auroraTopSongs[0] })).toHaveCount(0)
+  await expect(main(page).getByRole('button', { name: `Play ${MOCK.auroraTopSongs[0]}` })).toHaveCount(0)
+  await expect(main(page).getByRole('button', { name: 'Play Top 5' })).toBeDisabled()
   await expect(main(page).getByText('9,000 listens')).toBeVisible()
   await expect(main(page).getByText(MOCK.auroraTopSongs[5])).toHaveCount(0) // top 5 only
   await expect(main(page).getByText(/last\.fm/i)).toHaveCount(0)
@@ -41,7 +47,9 @@ test('artist page: TheAudioDB bio when there is no Wikipedia article; no top son
 test('artist page: Deezer top songs; no bio block when no source has text', async ({ page }) => {
   await openArtist(page, 'Mira Kestrel')
   await expect(main(page).getByText('Ranked by Deezer')).toBeVisible()
-  await expect(main(page).getByRole('link', { name: MOCK.miraTopSongs[0] })).toBeVisible()
+  await expect(main(page).getByText(MOCK.miraTopSongs[0], { exact: true })).toBeVisible()
+  await expect(main(page).getByText(`0 of ${MOCK.miraTopSongs.length} in your library`)).toBeVisible()
+  await expect(main(page).getByRole('link', { name: MOCK.miraTopSongs[0] })).toHaveCount(0)
   await expect(main(page).getByText('Loading info…')).toHaveCount(0)
   await expect(main(page).getByText(/From (Wikipedia|TheAudioDB)/)).toHaveCount(0)
 })

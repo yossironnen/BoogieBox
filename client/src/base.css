@@ -479,3 +479,64 @@ select option { background-color: var(--surface); color: var(--text); }
     animation: none !important;
   }
 }
+
+/* Artist page: Top 5 Songs rows */
+.top-song-row {
+  width: 100%;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.top-song-row--playable { cursor: pointer; transition: background 0.1s; }
+.top-song-row--playable:hover,
+.top-song-row--playable:focus-visible { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.top-song-row--playable:hover:not(:focus-visible) { box-shadow: none; }
+.top-song-lead {
+  width: 18px;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.top-song-lead svg { display: block; color: var(--accent); }
+.top-song-play { display: none; }
+.top-song-row--playable:hover .top-song-rank,
+.top-song-row--playable:focus-visible .top-song-rank { display: none; }
+.top-song-row--playable:hover .top-song-play,
+.top-song-row--playable:focus-visible .top-song-play { display: block; }
+.top-song-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-song-row--playing .top-song-name { color: var(--accent); font-weight: 600; }
+.top-song-listens,
+.top-song-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.top-song-listens { min-width: 140px; justify-content: flex-end; font-variant-numeric: tabular-nums; }
+.top-song-listens svg { color: var(--accent); opacity: 0.85; }
+.top-song-row--missing { border-style: dashed; }
+.top-song-row--missing .top-song-lead,
+.top-song-row--missing .top-song-name,
+.top-song-row--missing .top-song-listens { opacity: 0.55; }
+.top-song-row--missing .top-song-listens svg { color: inherit; }

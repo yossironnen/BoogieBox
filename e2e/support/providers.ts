@@ -38,6 +38,8 @@ export const MOCK = {
   nightSignalsLabel: 'E2E Signal Records',
   /** TheAudioDB's photo of Aurora Static (asked by its MusicBrainz id). */
   auroraPhotoPath: '/img/aurora-static.png',
+  /** The MusicBrainz release in the 2016 Harbor Glass files, which have no picture: only this mock has its cover. */
+  coverRelease: '0d4e0001-0000-4000-8000-000000002016',
 }
 
 /** The env the server needs to use the mock for every provider. */
@@ -243,8 +245,10 @@ function answer(method: string, url: URL, body: string, headers: http.IncomingHt
       return NOT_FOUND
     case 'tadb': return theaudiodb(path, query)
     case 'dz': return deezer(path, query)
-    // Cover Art Archive: only Neon Tides' release group has a front cover.
-    case 'caa': return path === `/release-group/${MOCK.neonTidesReleaseGroup}/front-1200` ? IMAGE : NOT_FOUND
+    // Cover Art Archive: only Neon Tides' release group and the 2016 Harbor Glass release have a front cover.
+    case 'caa':
+      return path === `/release-group/${MOCK.neonTidesReleaseGroup}/front-1200` || path === `/release/${MOCK.coverRelease}/front-1200`
+        ? IMAGE : NOT_FOUND
     case 'img': return IMAGE
     case 'librefm': return librefm(body)
     case MOCK.ownServerPath.slice(1): return ownServer(method, path, headers)

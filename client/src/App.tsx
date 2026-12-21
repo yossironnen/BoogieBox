@@ -2128,6 +2128,7 @@ export default function App() {
                 isAdmin={currentUser.role === 'admin'}
                 onPlayRadioStation={playRadioStation}
                 playingStationId={playingStationId}
+                playingTrackId={playbackSnapshot?.currentTrack ? String(playbackSnapshot.currentTrack.id) : null}
               />
           )}
           {view === 'playlists' && (
