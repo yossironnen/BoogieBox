@@ -70,6 +70,35 @@ const GATED_WAIT: Duration = Duration::from_secs(60);
 
 static LAZY_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// How long ListenBrainz isn't asked for listen counts after it refused the sign-in (or the lack of one).
+const REFUSED_WAIT: Duration = Duration::from_secs(6 * 3600);
+
+/// The sign-in ListenBrainz refused, and until when it isn't tried again. Another token ends the wait.
+static LISTENBRAINZ_REFUSED: std::sync::Mutex<Option<(Option<String>, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+fn listenbrainz_refused(token: &Option<String>) -> bool {
+    LISTENBRAINZ_REFUSED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|(refused, until)| refused == token && std::time::Instant::now() < *until)
+}
+
+fn note_listenbrainz_refusal(token: Option<String>) {
+    tracing::info!(
+        "ListenBrainz {}; listen counts wait for six hours",
+        match token {
+            Some(_) => "refused the connected account's token",
+            None => "wants a connected ListenBrainz account for song listen counts",
+        }
+    );
+    *LISTENBRAINZ_REFUSED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) =
+        Some((token, std::time::Instant::now() + REFUSED_WAIT));
+}
+
 fn delay_from_env_or(var: &str, default_ms: u64) -> Duration {
     std::env::var(var)
         .ok()
@@ -268,7 +297,8 @@ async fn run_other_steps(
         }
     }
 
-    // Popularity for the "Popular" pill from ListenBrainz (no key), for artists with a MusicBrainz id.
+    // Popularity for the "Popular" pill from ListenBrainz (signed in with the connected ListenBrainz account,
+    // which it wants for most artists), for artists with a MusicBrainz id.
     if settings.keyless && settings.mode == SyncMode::Full {
         let artists = blocking(db, |conn| {
             list_artists_needing_listenbrainz_popularity(conn, ARTIST_BATCH)
@@ -603,6 +633,10 @@ async fn process_listenbrainz_popularity(
 ) -> (usize, Option<Outcome>) {
     let mut done = 0;
     let mut errors = 0;
+    let token = crate::scrobbling::listenbrainz_token(db).await;
+    if listenbrainz_refused(&token) {
+        return (0, None);
+    }
     for (artist_id, mbid) in artists {
         if cancel.is_cancelled() {
             return (done, Some(Outcome::Idle));
@@ -610,7 +644,7 @@ async fn process_listenbrainz_popularity(
         if mix_priority_gate::is_active() {
             return (done, Some(Outcome::Gated));
         }
-        match fetch_listenbrainz_top_recordings(http, mbid).await {
+        match fetch_listenbrainz_top_recordings(http, mbid, token.as_deref()).await {
             Ok(songs) => {
                 let entries: Vec<PopularityEntry> = songs
                     .into_iter()
@@ -632,6 +666,10 @@ async fn process_listenbrainz_popularity(
             }
             // Never recorded as "no data": the next pass retries the artist.
             Err(ProviderFetchError::RateLimited) => return (done, Some(Outcome::Backoff)),
+            Err(ProviderFetchError::Refused) => {
+                note_listenbrainz_refusal(token);
+                return (done, None);
+            }
             Err(error) => {
                 tracing::debug!("radio metadata: ListenBrainz popularity failed: {error}");
                 errors += 1;
@@ -959,6 +997,64 @@ mod tests {
             )
             .unwrap();
         println!("{result:?}, {tagged} with tags, in {:?}", start.elapsed());
+    }
+
+    #[tokio::test]
+    async fn listen_counts_are_asked_for_with_the_connected_accounts_token() {
+        use boogiebox_db::scrobble::{upsert_account, ScrobbleService};
+        let _env = ENV_LOCK.lock().await;
+        fast_delays();
+        *LISTENBRAINZ_REFUSED.lock().unwrap() = None;
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_LISTENBRAINZ_API_BASE", server.uri());
+        // Signed in it answers; anyone else is refused.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::header(
+                "Authorization",
+                "Token lb-token-1234",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "recording_name": "Teardrop", "total_listen_count": 900 }
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(9)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let db = temp_db();
+        let (artist, track) = seed(&db, "Massive Attack", "Teardrop");
+        let artists = vec![(EntityId::Str(artist), MBID.to_owned()); 2];
+        let (http, cancel) = (Client::new(), CancellationToken::new());
+        for _ in 0..2 {
+            assert_eq!(
+                process_listenbrainz_popularity(&db, &http, &artists, &cancel).await,
+                (0, None),
+                "refused once, then not asked again"
+            );
+        }
+        {
+            let conn = db.lock().unwrap();
+            let dir = std::path::Path::new(conn.path().unwrap())
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            let (key, _) = crate::subsonic::crypto::load_or_create_key(&dir).unwrap();
+            let service = ScrobbleService::ListenBrainz;
+            let (enc, nonce) =
+                crate::scrobbling::seal(&key, "u1", service, "lb-token-1234").unwrap();
+            conn.execute("INSERT INTO users(id, username) VALUES ('u1', 'alice')", [])
+                .unwrap();
+            upsert_account(&conn, "u1", service, &enc, &nonce, None).unwrap();
+        }
+        let connected = process_listenbrainz_popularity(&db, &http, &artists[..1], &cancel).await;
+        std::env::remove_var("BOOGIEBOX_LISTENBRAINZ_API_BASE");
+        *LISTENBRAINZ_REFUSED.lock().unwrap() = None;
+        assert_eq!(connected, (1, None), "connecting an account ends the wait");
+        assert_eq!(scrobbles(&db, &track), Some(900));
     }
 
     #[test]

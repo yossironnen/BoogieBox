@@ -304,6 +304,126 @@ fn a_search_needs_one_clear_match() {
     );
 }
 
+/// Settings for a Spotify app, and a Spotify whose quota is used up.
+const SPOTIFY: [(&str, &str); 2] = [
+    ("spotifyClientId", "album-app"),
+    ("spotifyClientSecret", "secret"),
+];
+
+async fn mount_spotify(server: &MockServer, search: ResponseTemplate, searches: u64) {
+    std::env::set_var("BOOGIEBOX_SPOTIFY_API_BASE", server.uri());
+    std::env::set_var("BOOGIEBOX_SPOTIFY_ACCOUNTS_BASE", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/api/token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "access_token": "t" })),
+        )
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/search"))
+        .respond_with(search)
+        .expect(searches)
+        .mount(server)
+        .await;
+}
+
+fn unset_spotify() {
+    crate::providers::clear_spotify_pause();
+    std::env::remove_var("BOOGIEBOX_SPOTIFY_API_BASE");
+    std::env::remove_var("BOOGIEBOX_SPOTIFY_ACCOUNTS_BASE");
+    std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
+}
+
+fn quota_used_up() -> ResponseTemplate {
+    ResponseTemplate::new(429).insert_header("Retry-After", "13366")
+}
+
+/// Production 0.9.247: Spotify's quota was used up, and no album was finished for hours.
+#[tokio::test]
+async fn albums_are_finished_without_spotify_while_its_quota_is_used_up() {
+    let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+        .lock()
+        .await;
+    crate::providers::clear_spotify_pause();
+    let server = MockServer::start().await;
+    std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
+    // MusicBrainz knows neither album; Spotify is asked about the first one only.
+    Mock::given(method("GET"))
+        .and(path("/release-group/"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "release-groups": [] })),
+        )
+        .mount(&server)
+        .await;
+    mount_spotify(&server, quota_used_up(), 1).await;
+    let pool = db(&SPOTIFY);
+    pool.lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO albums(id, title, artist_id, release_type, added_at)
+               VALUES ('al2', 'Second Album', 'ar', 'album', '2026-01-02');
+             INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path)
+               VALUES ('t2', 'lib', 'ar', 'al2', 'Other Song', 'C:/m/2.mp3');",
+        )
+        .unwrap();
+
+    let (done, stop) = run_batch(&pool, &Client::new(), &CancellationToken::new()).await;
+    unset_spotify();
+    assert_eq!(done, 2);
+    assert!(stop.is_none(), "Spotify's quota doesn't back the step off");
+    assert_eq!(checked(&pool).as_deref(), Some("partial"));
+}
+
+#[tokio::test]
+async fn spotify_is_not_asked_for_what_it_never_knows() {
+    let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+        .lock()
+        .await;
+    crate::providers::clear_spotify_pause();
+    let server = MockServer::start().await;
+    std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
+    // MusicBrainz gives type and year, but no label and no styles.
+    Mock::given(method("GET"))
+        .and(path("/release-group/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(group_hit()))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/release-group/{RG}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": RG, "primary-type": "Album", "first-release-date": "1984-11-26"
+        })))
+        .mount(&server)
+        .await;
+    mount_spotify(&server, quota_used_up(), 0).await;
+    let pool = db(&SPOTIFY);
+    let (done, _) = run_batch(&pool, &Client::new(), &CancellationToken::new()).await;
+    unset_spotify();
+    assert_eq!(done, 1);
+    assert_eq!(checked(&pool).as_deref(), Some("partial"));
+}
+
+#[tokio::test]
+async fn with_spotify_alone_an_album_waits_for_its_quota() {
+    let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+        .lock()
+        .await;
+    crate::providers::clear_spotify_pause();
+    let server = MockServer::start().await;
+    mount_spotify(&server, quota_used_up(), 1).await;
+    let mut settings = SPOTIFY.to_vec();
+    settings.push(("radioKeylessProviders", "false"));
+    let pool = db(&settings);
+    for _ in 0..2 {
+        let (done, stop) = run_batch(&pool, &Client::new(), &CancellationToken::new()).await;
+        assert_eq!(done, 0);
+        assert!(stop.is_none());
+    }
+    unset_spotify();
+    assert!(checked(&pool).is_none(), "nobody was asked, so not stamped");
+}
+
 #[tokio::test]
 async fn throttles_between_answers_never_add_up_to_a_backoff() {
     let _guard = crate::providers::provider_fetch_tests::ENV_LOCK

@@ -514,9 +514,13 @@ fn pick_spotify_artist_match(artists: &[Value], artist_name: &str) -> Option<Art
 /// Searches Spotify with an already acquired client-credentials token.
 pub async fn search_spotify_artist_match_with_token(
     client: &Client,
+    client_id: &str,
     token: &str,
     artist_name: &str,
 ) -> Option<ArtistProviderMatch> {
+    if spotify_paused(client_id) {
+        return None;
+    }
     let url = format!(
         "{}/v1/search?type=artist&limit=3&q={}",
         spotify_api_base(),
@@ -531,11 +535,48 @@ pub async fn search_spotify_artist_match_with_token(
         .await
         .ok()?;
     log_response("spotify", "artist_match", t0, resp.status());
+    note_spotify_pause(client_id, &resp);
     if !resp.status().is_success() {
         return None;
     }
     let data: Value = resp.json().await.ok()?;
     pick_spotify_artist_match(data["artists"]["items"].as_array()?, artist_name)
+}
+
+/// Until when Spotify asked an app (its client id) to stop: it answers 429 for hours once the app's quota is
+/// used up, and every request sent meanwhile is wasted. Kept in memory; a restart asks once and learns it again.
+static SPOTIFY_PAUSE: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(None);
+
+/// Longest Spotify pause believed.
+const SPOTIFY_MAX_PAUSE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// True while Spotify's quota pause for this app lasts. Other keys are not affected.
+pub(crate) fn spotify_paused(client_id: &str) -> bool {
+    SPOTIFY_PAUSE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .is_some_and(|(id, until)| id == client_id && std::time::Instant::now() < *until)
+}
+
+/// Remembers the pause a throttled Spotify answer asks for.
+fn note_spotify_pause(client_id: &str, response: &reqwest::Response) {
+    let Some(pause) = crate::musicbrainz_gate::retry_after(response) else {
+        return;
+    };
+    let pause = pause.min(SPOTIFY_MAX_PAUSE);
+    tracing::info!(
+        "Spotify's request quota is used up; not asking it for {} minutes",
+        pause.as_secs().div_ceil(60)
+    );
+    *SPOTIFY_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some((client_id.to_owned(), std::time::Instant::now() + pause));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_spotify_pause() {
+    *SPOTIFY_PAUSE.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// Searches Spotify for a conservatively validated artist identity.
@@ -545,8 +586,11 @@ pub async fn search_spotify_artist_match(
     client_secret: &str,
     artist_name: &str,
 ) -> Option<ArtistProviderMatch> {
+    if spotify_paused(client_id) {
+        return None;
+    }
     let token = get_spotify_access_token(client, client_id, client_secret).await?;
-    search_spotify_artist_match_with_token(client, &token, artist_name).await
+    search_spotify_artist_match_with_token(client, client_id, &token, artist_name).await
 }
 
 /// Documents the Search Spotify Artist Image public API surface.
@@ -807,6 +851,9 @@ pub async fn album_cover_urls_for_result(
             let (Some(cid), Some(secret)) = (keys.spotify_id, keys.spotify_secret) else {
                 return Vec::new();
             };
+            if spotify_paused(cid) {
+                return Vec::new();
+            }
             let Some(token) = get_spotify_access_token(client, cid, secret).await else {
                 return Vec::new();
             };
@@ -820,6 +867,7 @@ pub async fn album_cover_urls_for_result(
             let Ok(response) = response else {
                 return Vec::new();
             };
+            note_spotify_pause(cid, &response);
             if !response.status().is_success() {
                 return Vec::new();
             }
@@ -1105,6 +1153,9 @@ pub(crate) async fn search_spotify_metadata(
     artist: &str,
     album: Option<&str>,
 ) -> Result<Vec<MetadataSearchResult>, ProviderSearchFailure> {
+    if spotify_paused(client_id) {
+        return Err(ProviderSearchFailure::RateLimited);
+    }
     let token = get_spotify_access_token(client, client_id, client_secret)
         .await
         .ok_or(ProviderSearchFailure::Unavailable)?;
@@ -1131,6 +1182,7 @@ pub(crate) async fn search_spotify_metadata(
         .await
         .map_err(|_| ProviderSearchFailure::Unavailable)?;
     log_response("spotify", "metadata_search", t0, resp.status());
+    note_spotify_pause(client_id, &resp);
 
     if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(ProviderSearchFailure::RateLimited);
@@ -1570,6 +1622,8 @@ pub async fn fetch_deezer_related_artists(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderFetchError {
     RateLimited,
+    /// The provider wants a (valid) sign-in for this request.
+    Refused,
     Failed(String),
 }
 
@@ -1577,6 +1631,7 @@ impl std::fmt::Display for ProviderFetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ProviderFetchError::RateLimited => write!(f, "provider rate limit exceeded"),
+            ProviderFetchError::Refused => write!(f, "provider refused the sign-in"),
             ProviderFetchError::Failed(message) => write!(f, "{message}"),
         }
     }
@@ -1623,9 +1678,11 @@ pub struct TopSong {
 }
 
 /// An artist's songs by ListenBrainz listen count, most listened first (all ListenBrainz has, no limit).
+/// ListenBrainz answers 401 to most of these requests without a user token (since December 2026).
 pub async fn fetch_listenbrainz_top_recordings(
     client: &Client,
     artist_mbid: &str,
+    token: Option<&str>,
 ) -> Result<Vec<TopSong>, ProviderFetchError> {
     if !is_valid_mbid(artist_mbid) {
         return Err(ProviderFetchError::Failed(
@@ -1637,14 +1694,21 @@ pub async fn fetch_listenbrainz_top_recordings(
         listenbrainz_api_base()
     );
     let t0 = log_request("listenbrainz", "top_recordings", artist_mbid);
-    let response = client
+    let mut request = client
         .get(&url)
         .header("User-Agent", MUSICBRAINZ_USER_AGENT)
-        .timeout(PROVIDER_TIMEOUT)
+        .timeout(PROVIDER_TIMEOUT);
+    if let Some(token) = token {
+        request = request.header("Authorization", format!("Token {token}"));
+    }
+    let response = request
         .send()
         .await
         .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
     log_response("listenbrainz", "top_recordings", t0, response.status());
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(ProviderFetchError::Refused);
+    }
     check_metabrainz_status(&response)?;
     let data: Value = response
         .json()
@@ -2903,6 +2967,64 @@ pub(crate) mod provider_fetch_tests {
         );
 
         std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
+    }
+
+    #[tokio::test]
+    async fn a_spotify_quota_pause_stops_requests_for_that_app_only() {
+        let _guard = ENV_LOCK.lock().await;
+        clear_spotify_pause();
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_SPOTIFY_API_BASE", server.uri());
+        std::env::set_var("BOOGIEBOX_SPOTIFY_ACCOUNTS_BASE", server.uri());
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_token": "token" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "13366"))
+            .mount(&server)
+            .await;
+        let client = Client::new();
+        let search = |id: &'static str| {
+            let client = client.clone();
+            async move {
+                search_spotify_metadata(&client, id, "secret", "Artist", Some("Album"))
+                    .await
+                    .unwrap_err()
+            }
+        };
+        assert_eq!(
+            search("paused-app").await,
+            ProviderSearchFailure::RateLimited
+        );
+        assert!(spotify_paused("paused-app"));
+        let sent = server.received_requests().await.unwrap().len();
+        assert_eq!(
+            search("paused-app").await,
+            ProviderSearchFailure::RateLimited
+        );
+        assert_eq!(
+            search_spotify_artist_match(&client, "paused-app", "secret", "Artist").await,
+            None
+        );
+        assert_eq!(
+            search_spotify_artist_match_with_token(&client, "paused-app", "t", "Artist").await,
+            None
+        );
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            sent,
+            "nothing is sent during the pause"
+        );
+        assert!(!spotify_paused("other-app"));
+        search("other-app").await;
+        assert!(server.received_requests().await.unwrap().len() > sent);
+        clear_spotify_pause();
+        std::env::remove_var("BOOGIEBOX_SPOTIFY_API_BASE");
+        std::env::remove_var("BOOGIEBOX_SPOTIFY_ACCOUNTS_BASE");
     }
 
     #[tokio::test]

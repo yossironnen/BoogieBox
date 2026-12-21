@@ -65,7 +65,7 @@ Important server modules:
 - `src/sound_journey.rs`: Sound Journeys: a path of tracks between two songs along slerp waypoints between their profiles (progress + continuity scoring, at most 2 per artist, never twice in a row) for `/api/tracks/{id}/journey` and Subsonic `findSonicPath`.
 - `src/artist_radio.rs`: Artist Radio queue building.
 - `src/similar_artists.rs`: locally-owned similar-artist resolution.
-- `src/radio_metadata.rs`: background MusicBrainz/ListenBrainz tag, mood-tag and popularity collection.
+- `src/radio_metadata.rs`: background MusicBrainz/ListenBrainz tag, mood-tag and popularity collection. Song listen counts are asked for with a connected ListenBrainz account's token (an admin's first); a refused sign-in pauses them for six hours.
 - `src/tag_taxonomy.rs`: style/mood tag normalization for Artist Radio.
 - `src/db_warmup.rs`: background cache warm-up on startup and library switch.
 - `src/db_maintenance.rs`: weekly late-night `PRAGMA incremental_vacuum` sweep.

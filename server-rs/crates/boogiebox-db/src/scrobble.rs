@@ -265,6 +265,26 @@ pub fn get_account(
     .optional()
 }
 
+/// The ListenBrainz account server-wide lookups sign in with: an admin's before anyone else's, then the one
+/// connected first. Accounts that have to reconnect are left out.
+pub fn server_listenbrainz_account(conn: &Connection) -> rusqlite::Result<Option<ScrobbleAccount>> {
+    let user: Option<String> = conn
+        .query_row(
+            "SELECT a.user_id FROM scrobble_accounts a
+             LEFT JOIN users u ON u.id = a.user_id
+             WHERE a.service = ?1 AND a.needs_reconnect = 0
+             ORDER BY u.role IS 'admin' DESC, a.connected_at, a.user_id
+             LIMIT 1",
+            [ScrobbleService::ListenBrainz.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match user {
+        Some(user) => get_account(conn, &user, ScrobbleService::ListenBrainz),
+        None => Ok(None),
+    }
+}
+
 /// The user's accounts for the Settings UI, in service order.
 pub fn list_accounts(
     conn: &Connection,

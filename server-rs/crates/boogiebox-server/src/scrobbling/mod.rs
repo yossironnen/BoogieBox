@@ -76,6 +76,26 @@ pub fn open(key: &[u8; 32], account: &qdb::ScrobbleAccount) -> Option<String> {
     )
 }
 
+/// The token server-wide ListenBrainz lookups sign in with (song listen counts need one): the connected
+/// ListenBrainz account's, an admin's first. `None` without an account. Never logged.
+pub async fn listenbrainz_token(db: &crate::DbPool) -> Option<String> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let (account, dir) = {
+            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            let account = qdb::server_listenbrainz_account(&conn).ok().flatten()?;
+            // The key file lies next to the database.
+            let dir = std::path::Path::new(conn.path()?).parent()?.to_path_buf();
+            (account, dir)
+        };
+        let key = crate::subsonic::crypto::load_key(&dir)?;
+        open(&key, &account).filter(|token| listenbrainz::plausible_token(token))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Queues a finished play for each of the user's active services; returns how many were queued.
 pub fn enqueue_play(
     conn: &Connection,

@@ -629,10 +629,14 @@ async fn run_enrich_artist_external_ids(
         }
 
         if artist.spotify_artist_id.is_none() {
-            if let Some(token) = spotify_token.as_deref() {
-                if let Some(matched) =
-                    search_spotify_artist_match_with_token(&state.http_client, token, &artist.name)
-                        .await
+            if let Some((client_id, token)) = spotify_id.as_deref().zip(spotify_token.as_deref()) {
+                if let Some(matched) = search_spotify_artist_match_with_token(
+                    &state.http_client,
+                    client_id,
+                    token,
+                    &artist.name,
+                )
+                .await
                 {
                     persist_artist_provider_match(
                         &state.db,

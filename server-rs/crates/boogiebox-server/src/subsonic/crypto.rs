@@ -31,17 +31,20 @@ pub fn key_dir(db_folder: &Path) -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+/// Loads the key file; `None` when it is missing or unreadable.
+pub fn load_key(dir: &Path) -> Option<[u8; KEY_LEN]> {
+    let raw = std::fs::read_to_string(dir.join(KEY_FILE_NAME)).ok()?;
+    let bytes = hex::decode(raw.trim()).ok()?;
+    <[u8; KEY_LEN]>::try_from(bytes.as_slice()).ok()
+}
+
 /// Loads the key file, creating it when missing or unreadable. The flag is true when a new key was written,
 /// meaning previously stored passwords can no longer be decrypted.
 pub fn load_or_create_key(dir: &Path) -> std::io::Result<([u8; KEY_LEN], bool)> {
-    let path = dir.join(KEY_FILE_NAME);
-    if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(bytes) = hex::decode(raw.trim()) {
-            if let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes.as_slice()) {
-                return Ok((key, false));
-            }
-        }
+    if let Some(key) = load_key(dir) {
+        return Ok((key, false));
     }
+    let path = dir.join(KEY_FILE_NAME);
     let mut key = [0u8; KEY_LEN];
     rand::rng().fill_bytes(&mut key);
     std::fs::create_dir_all(dir)?;

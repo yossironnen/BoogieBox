@@ -71,6 +71,31 @@ fn origins_must_be_bare_http_hosts() {
     assert!(!valid_origin("box.local"));
 }
 
+#[tokio::test]
+async fn server_lookups_use_an_admins_listenbrainz_token_first() {
+    let env = env("scrobble-server-token");
+    assert_eq!(listenbrainz_token(&env.db).await, None, "no account");
+    connect(&env, "u1", ScrobbleService::ListenBrainz, "users-token");
+    connect(&env, "u2", ScrobbleService::LibreFm, "librefm-secret");
+    assert_eq!(
+        listenbrainz_token(&env.db).await.as_deref(),
+        Some("users-token")
+    );
+    connect(&env, "u2", ScrobbleService::ListenBrainz, "admins-token");
+    let set = |sql: &str| env.db.lock().unwrap().execute(sql, []).unwrap();
+    set("UPDATE users SET role = 'admin' WHERE id = 'u2'");
+    assert_eq!(
+        listenbrainz_token(&env.db).await.as_deref(),
+        Some("admins-token")
+    );
+    set("UPDATE scrobble_accounts SET needs_reconnect = 1 WHERE user_id = 'u2'");
+    assert_eq!(
+        listenbrainz_token(&env.db).await.as_deref(),
+        Some("users-token"),
+        "an account that has to reconnect is left out"
+    );
+}
+
 #[test]
 fn secrets_are_bound_to_user_and_service() {
     let key = [9u8; 32];

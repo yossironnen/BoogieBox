@@ -99,8 +99,8 @@ impl Gate {
 
 static GATE: LazyLock<Gate> = LazyLock::new(Gate::new);
 
-/// The pause a 429/503 asks for in `Retry-After` (seconds; MusicBrainz sends 1), a minute at most.
-fn asked_pause(response: &reqwest::Response) -> Option<Duration> {
+/// The pause a 429/503 asks for in `Retry-After`, when it gives one in seconds.
+pub(crate) fn retry_after(response: &reqwest::Response) -> Option<Duration> {
     if !matches!(response.status().as_u16(), 429 | 503) {
         return None;
     }
@@ -112,7 +112,12 @@ fn asked_pause(response: &reqwest::Response) -> Option<Duration> {
         .trim()
         .parse()
         .ok()?;
-    Some(Duration::from_secs(seconds.min(60)))
+    Some(Duration::from_secs(seconds))
+}
+
+/// The pause MusicBrainz asks for (it sends 1 second), a minute at most.
+fn asked_pause(response: &reqwest::Response) -> Option<Duration> {
+    retry_after(response).map(|pause| pause.min(Duration::from_secs(60)))
 }
 
 /// Sends a MusicBrainz request in its turn. A 429/503 keeps the next request back for as long as its

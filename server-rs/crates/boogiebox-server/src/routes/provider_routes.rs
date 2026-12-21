@@ -350,8 +350,8 @@ async fn about_response(state: &SharedState, id: &str, artist: bool) -> axum::re
 /// Songs shown in an artist's "Top 5 Songs".
 const TOP_SONGS: usize = 5;
 
-/// An artist's most played songs: ListenBrainz listen counts by MusicBrainz id, else Deezer's order (no key
-/// either way). Answers `{ source, tracks: [{ name, listens, url }] }`; `source` is `listenbrainz`, `deezer` or
+/// An artist's most played songs: ListenBrainz listen counts by MusicBrainz id (it wants the connected
+/// ListenBrainz account's token for most artists), else Deezer's order (no key). Answers `{ source, tracks: [{ name, listens, url }] }`; `source` is `listenbrainz`, `deezer` or
 /// `null` (nothing found). Cached a week, an empty answer a day; a failed lookup isn't cached. With the main metadata
 /// switch off ListenBrainz isn't asked, and a Deezer answer is kept only a day so turning it on shows soon.
 async fn artist_top_songs_handler(
@@ -410,7 +410,8 @@ async fn artist_top_songs_handler(
     let mut tracks = Vec::new();
     let skipped_listenbrainz = !keyless && mbid.is_some();
     if let Some(mbid) = mbid.as_deref().filter(|_| keyless) {
-        match fetch_listenbrainz_top_recordings(&http_client, mbid).await {
+        let token = crate::scrobbling::listenbrainz_token(&db).await;
+        match fetch_listenbrainz_top_recordings(&http_client, mbid, token.as_deref()).await {
             Ok(songs) if !songs.is_empty() => {
                 source = Some("listenbrainz");
                 tracks = songs.into_iter().take(TOP_SONGS).collect();

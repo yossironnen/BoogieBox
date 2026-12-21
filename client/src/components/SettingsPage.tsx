@@ -3379,7 +3379,7 @@ export default function SettingsPage({
             </h2>
             <div style={P.integrationLead}>
               Share what you play with your own ListenBrainz account. Each user connects their own; it doesn't change
-              your metadata.
+              your metadata. It's also used to look up how popular songs are.
             </div>
             <ListenBrainzConnector />
           </section>

@@ -10,7 +10,8 @@ use crate::{
     provider_order::{effective_order, Availability, DataKind, Provider},
     providers::{
         lucene_terms, musicbrainz_background_json, search_discogs_metadata,
-        search_spotify_metadata, MetadataSearchResult, ProviderFetchError, ProviderSearchFailure,
+        search_spotify_metadata, spotify_paused, MetadataSearchResult, ProviderFetchError,
+        ProviderSearchFailure,
     },
     radio_metadata::{with_throttle_retries, Outcome},
     DbPool,
@@ -94,6 +95,14 @@ impl Needs {
 
     fn any(self) -> bool {
         self.release_type || self.label || self.year || self.styles
+    }
+
+    /// True when `provider` can give something still needed: Spotify's album search knows no label or styles.
+    fn any_from(self, provider: Provider) -> bool {
+        match provider {
+            Provider::Spotify => self.release_type || self.year,
+            _ => self.any(),
+        }
     }
 
     /// Keeps only the fields still needed, and marks the ones `answer` fills as done.
@@ -477,11 +486,26 @@ pub async fn run_batch(
             return (done, Some(Outcome::Gated));
         }
         let mut needs = Needs::of(&target);
+        // Spotify is an extra: an album it can't be asked about is finished with what the others know. It used
+        // to wait for Spotify, so once the app's quota was used up the same newest albums were asked for on
+        // every pass and none was ever done (production, 2026-12-21).
+        let (mut answered, mut spotify_missing) = (false, false);
         for provider in &order {
-            if !needs.any() {
-                break;
+            if !needs.any_from(*provider) {
+                continue;
+            }
+            let is_spotify = *provider == Provider::Spotify;
+            let app = availability.spotify.as_ref().map(|(id, _)| id.as_str());
+            if is_spotify && app.is_some_and(spotify_paused) {
+                spotify_missing = true;
+                continue;
             }
             let answer = ask(db, http, *provider, &availability, &target, needs).await;
+            if let (true, Err(error)) = (is_spotify, &answer) {
+                tracing::debug!("album details: going on without spotify: {error}");
+                spotify_missing = true;
+                continue;
+            }
             if !matches!(answer, Err(ProviderFetchError::RateLimited)) {
                 throttled.clear();
             }
@@ -495,6 +519,7 @@ pub async fn run_batch(
                     continue 'albums;
                 }
                 Ok(answer) => {
+                    answered = true;
                     let answer = needs.take(answer);
                     let (album_id, source) = (target.album_id.clone(), provider.id());
                     let stored = blocking(db, move |conn| {
@@ -515,8 +540,9 @@ pub async fn run_batch(
                 }
             }
         }
-        // Reached only when every provider answered (a failure skips to the next album, unstamped).
-        {
+        // Reached only when every provider but Spotify answered (a failure skips to the next album, unstamped).
+        // With Spotify as the only provider nobody was asked, so the album waits for it after all.
+        if answered || !spotify_missing {
             let (album_id, complete) = (target.album_id.clone(), !needs.any());
             blocking(db, move |conn| {
                 mark_album_details_checked(conn, &album_id, complete)

@@ -1,6 +1,6 @@
 {
   "name": "boogiebox-desktop",
-  "version": "0.9.247",
+  "version": "0.9.249",
   "private": true,
   "scripts": {
     "dev": "tauri dev",
