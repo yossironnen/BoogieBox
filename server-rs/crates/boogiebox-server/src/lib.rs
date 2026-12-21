@@ -83,6 +83,7 @@ pub mod tag_bag;
 pub mod tag_taxonomy;
 #[cfg(test)]
 pub mod test_support;
+pub(crate) mod track_tag_lookup;
 pub mod update_check;
 pub mod upnp;
 pub mod waveform_map;

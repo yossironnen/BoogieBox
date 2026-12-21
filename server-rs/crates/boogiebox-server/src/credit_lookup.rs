@@ -10,7 +10,7 @@ use crate::{
         fetch_discogs_release_credits, fetch_musicbrainz_recording_credits,
         find_discogs_release_id, ProviderFetchError,
     },
-    radio_metadata::Outcome,
+    radio_metadata::{with_throttle_retries, Outcome, ThrottledItems},
     DbPool,
 };
 use boogiebox_db::credits::{discogs, provider};
@@ -19,14 +19,6 @@ use tokio_util::sync::CancellationToken;
 
 const RECORDING_BATCH: i64 = 20;
 const ERRORS_BEFORE_BACKOFF: usize = 3;
-/// MusicBrainz limits every BoogieBox install together, so about one request in eight gets a 503 even at the
-/// 1.1 s pace (measured 2026-12-03). A throttled recording is asked again after a short pause; only the
-/// third throttle in a batch backs the whole pass off.
-const THROTTLES_BEFORE_BACKOFF: usize = 3;
-
-fn throttle_pause() -> std::time::Duration {
-    std::time::Duration::from_millis(if cfg!(test) { 0 } else { 5000 })
-}
 
 async fn blocking<T, F>(db: &DbPool, work: F) -> Option<T>
 where
@@ -57,9 +49,9 @@ pub async fn run_batch(
     .unwrap_or_default();
     let mut done = 0;
     let mut errors = 0;
-    let mut throttles = 0;
+    let mut throttled = ThrottledItems::default();
     let mut stop = None;
-    'recordings: for recording in recordings {
+    for recording in recordings {
         if cancel.is_cancelled() {
             stop = Some(Outcome::Idle);
             break;
@@ -68,26 +60,11 @@ pub async fn run_batch(
             stop = Some(Outcome::Gated);
             break;
         }
-        let fetched = loop {
-            match fetch_musicbrainz_recording_credits(http, &recording).await {
-                // A throttle is never stored as "no credits": pause, then ask again.
-                Err(ProviderFetchError::RateLimited) => {
-                    throttles += 1;
-                    if throttles >= THROTTLES_BEFORE_BACKOFF {
-                        stop = Some(Outcome::Backoff);
-                        break 'recordings;
-                    }
-                    tokio::select! {
-                        _ = cancel.cancelled() => {
-                            stop = Some(Outcome::Idle);
-                            break 'recordings;
-                        }
-                        _ = tokio::time::sleep(throttle_pause()) => {}
-                    }
-                }
-                other => break other,
-            }
-        };
+        let fetched =
+            with_throttle_retries(|| fetch_musicbrainz_recording_credits(http, &recording)).await;
+        if fetched != Err(ProviderFetchError::RateLimited) {
+            throttled.clear();
+        }
         match fetched {
             Ok(credits) => {
                 let result = blocking(db, move |conn| {
@@ -100,12 +77,19 @@ pub async fn run_batch(
                 }
                 done += 1;
             }
+            // A throttle is never stored as "no credits": a later pass asks for the recording again.
+            Err(ProviderFetchError::RateLimited) => {
+                stop = throttled.hit();
+                if stop.is_some() {
+                    break;
+                }
+            }
             Err(error) => {
                 tracing::debug!("credit lookup: MusicBrainz recording failed: {error}");
                 errors += 1;
                 if errors >= ERRORS_BEFORE_BACKOFF {
                     stop = Some(Outcome::Backoff);
-                    break 'recordings;
+                    break;
                 }
             }
         }
@@ -113,7 +97,7 @@ pub async fn run_batch(
     if done > 0 {
         prune_emptied_artists(db).await;
     }
-    (done, stop)
+    (done, stop.or_else(|| throttled.finish(done)))
 }
 
 /// Combined artists the new credits emptied go now (or wait in the review list).

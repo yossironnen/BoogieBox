@@ -85,6 +85,7 @@ demucs_host.rs — resident Demucs process(es) for deep analysis (model loaded o
 sound_profiles.rs — Deep Analysis 2.0 sound profiles: background lane, in-memory index, Sounds Like This / Sound Radio, BoogieMix sound term  
 sound_journey.rs — Sound Journeys: path of tracks between two songs (`/api/tracks/{id}/journey`, Subsonic `findSonicPath`)  
 musicbrainz_gate.rs — one paced queue for every MusicBrainz request (user lookups before background passes)  
+track_tag_lookup.rs — MusicBrainz track tags: several songs of one artist per search, tags of all matching recordings  
 dlna.rs — SSDP + Axum DLNA server, ContentDirectory Browse, audio streaming  
 media_serve.rs — shared ranged serving + MP3/WAV transcodes (browser, DLNA, Play On)  
 native.rs — desktop Hi-Res engine links (`POST /api/native/stream-tokens`, `/media/n/{token}`: original file with Range, or 24-bit WAV for Opus/WMA)  

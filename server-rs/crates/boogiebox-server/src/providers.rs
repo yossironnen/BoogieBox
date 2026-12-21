@@ -1781,13 +1781,21 @@ pub(crate) fn check_metabrainz_status(
     }
 }
 
+/// The artist a name search settled on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistMatch {
+    pub id: String,
+    /// Tags as `(name, votes)`; `None` when the answer had no tag list.
+    pub tags: Option<Vec<(String, u64)>>,
+}
+
 /// Resolves an artist name to a MusicBrainz ID. Only an unambiguous exact
 /// (normalized) name match with a high search score is accepted; namesakes
-/// produce `Ok(None)` rather than a guess.
+/// produce `Ok(None)` rather than a guess. The answer carries the artist's tags when it lists any.
 pub async fn search_musicbrainz_artist(
     client: &Client,
     artist_name: &str,
-) -> Result<Option<String>, ProviderFetchError> {
+) -> Result<Option<ArtistMatch>, ProviderFetchError> {
     let cleaned: String = artist_name
         .chars()
         .filter(|c| !matches!(c, '"' | '\\'))
@@ -1835,20 +1843,49 @@ pub async fn search_musicbrainz_artist(
     if matches.len() != 1 {
         return Ok(None);
     }
-    Ok(matches[0]["id"]
+    let artist = matches[0];
+    Ok(artist["id"]
         .as_str()
         .filter(|id| is_valid_mbid(id))
-        .map(str::to_owned))
+        .map(|id| ArtistMatch {
+            id: id.to_owned(),
+            tags: artist["tags"]
+                .is_array()
+                .then(|| parse_tag_counts(&artist["tags"])),
+        }))
 }
 
-/// The MusicBrainz recording of a song: a search hit scoring 90+ whose artist credit names `artist_name` and
-/// whose title is the same song (as [`boogiebox_db::popularity::normalize_title`] reduces both). `Ok(None)`
-/// when nothing fits.
-pub async fn search_musicbrainz_recording(
+/// Results per page of a recording search, the most MusicBrainz gives.
+pub const RECORDING_SEARCH_PAGE: usize = 100;
+
+/// A recording a search found, credited to the artist asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingHit {
+    pub id: String,
+    pub title: String,
+    /// MusicBrainz's search score, 0 to 100.
+    pub score: i64,
+    pub tags: Vec<(String, u64)>,
+}
+
+/// One page of a recording search.
+#[derive(Debug, Default)]
+pub struct RecordingPage {
+    pub hits: Vec<RecordingHit>,
+    /// Results on this page, other artists' included.
+    pub returned: usize,
+    /// Results on all pages.
+    pub total: usize,
+}
+
+/// Searches MusicBrainz for songs of one artist by title, several at once. Only recordings whose artist credit
+/// names `artist_name` are returned; matching them to the titles is the caller's job.
+pub async fn search_musicbrainz_recordings(
     client: &Client,
     artist_name: &str,
-    title: &str,
-) -> Result<Option<String>, ProviderFetchError> {
+    titles: &[&str],
+    offset: usize,
+) -> Result<RecordingPage, ProviderFetchError> {
     let clean = |text: &str| -> String {
         text.chars()
             .filter(|c| !matches!(c, '"' | '\\'))
@@ -1856,59 +1893,59 @@ pub async fn search_musicbrainz_recording(
             .trim()
             .to_owned()
     };
-    let (artist, song) = (clean(artist_name), clean(title));
-    if artist.is_empty() || song.is_empty() {
-        return Ok(None);
-    }
-    let query = format!("artist:\"{artist}\" AND recording:\"{song}\"");
-    let url = format!(
-        "{}/recording/?query={}&fmt=json&limit=5",
-        musicbrainz_api_base(),
+    let artist = clean(artist_name);
+    let songs: Vec<String> = titles
+        .iter()
+        .map(|title| clean(title))
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("\"{title}\""))
+        .collect();
+    let recording = match songs.as_slice() {
+        _ if artist.is_empty() => return Ok(RecordingPage::default()),
+        [] => return Ok(RecordingPage::default()),
+        [song] => song.clone(),
+        songs => format!("({})", songs.join(" OR ")),
+    };
+    let query = format!("artist:\"{artist}\" AND recording:{recording}");
+    let path = format!(
+        "recording/?query={}&limit={RECORDING_SEARCH_PAGE}&offset={offset}",
         urlencoding::encode(&query)
     );
-    let t0 = log_request(
-        "musicbrainz",
-        "recording_search",
-        &format!("{artist} — {song}"),
-    );
-    let response = crate::musicbrainz_gate::send(
-        client
-            .get(&url)
-            .header("User-Agent", MUSICBRAINZ_USER_AGENT)
-            .timeout(PROVIDER_TIMEOUT),
-        crate::musicbrainz_gate::Priority::Background,
-    )
-    .await
-    .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
-    log_response("musicbrainz", "recording_search", t0, response.status());
-    check_metabrainz_status(&response)?;
-    let data: Value = response
-        .json()
-        .await
-        .map_err(|error| ProviderFetchError::Failed(error.to_string()))?;
+    let Some(data) = musicbrainz_background_json(client, &path, "recording_search").await? else {
+        return Ok(RecordingPage::default());
+    };
     let wanted_artist = normalize_artist_name(&artist);
-    let wanted_title = boogiebox_db::popularity::normalize_title(&song);
-    Ok(data["recordings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|rec| {
-            rec["score"].as_i64().unwrap_or(0) >= 90
-                && rec["title"]
-                    .as_str()
-                    .is_some_and(|t| boogiebox_db::popularity::normalize_title(t) == wanted_title)
-                && rec["artist-credit"].as_array().is_some_and(|credits| {
-                    credits.iter().any(|c| {
-                        c["name"]
-                            .as_str()
-                            .or_else(|| c["artist"]["name"].as_str())
-                            .is_some_and(|n| normalize_artist_name(n) == wanted_artist)
-                    })
+    let rows = data["recordings"].as_array().map_or(&[][..], Vec::as_slice);
+    let hits = rows
+        .iter()
+        .filter(|rec| {
+            rec["artist-credit"].as_array().is_some_and(|credits| {
+                credits.iter().any(|c| {
+                    c["name"]
+                        .as_str()
+                        .or_else(|| c["artist"]["name"].as_str())
+                        .is_some_and(|n| normalize_artist_name(n) == wanted_artist)
                 })
+            })
         })
-        .and_then(|rec| rec["id"].as_str())
-        .filter(|id| is_valid_mbid(id))
-        .map(str::to_ascii_lowercase))
+        .filter_map(|rec| {
+            Some(RecordingHit {
+                id: rec["id"]
+                    .as_str()
+                    .filter(|id| is_valid_mbid(id))?
+                    .to_ascii_lowercase(),
+                title: rec["title"].as_str()?.to_owned(),
+                score: rec["score"].as_i64().unwrap_or(0),
+                tags: parse_tag_counts(&rec["tags"]),
+            })
+        })
+        .collect();
+    let total = data["count"].as_u64().unwrap_or(0) as usize;
+    Ok(RecordingPage {
+        hits,
+        returned: rows.len(),
+        total: total.max(rows.len()),
+    })
 }
 
 /// Fetches MusicBrainz's user-voted genres/tags for a recording as `(name, votes)`.
@@ -2803,7 +2840,8 @@ pub(crate) mod provider_fetch_tests {
             .and(query_param("query", "artist:\"Massive Attack\""))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "artists": [
-                    { "id": MBID_A, "name": "Massive Attack", "score": 100 },
+                    { "id": MBID_A, "name": "Massive Attack", "score": 100,
+                      "tags": [{ "name": "trip hop", "count": 7 }] },
                     { "id": MBID_B, "name": "Massive Attack Tribute", "score": 95 }
                 ]
             })))
@@ -2812,9 +2850,11 @@ pub(crate) mod provider_fetch_tests {
         assert_eq!(
             search_musicbrainz_artist(&client, "Massive Attack")
                 .await
-                .unwrap()
-                .as_deref(),
-            Some(MBID_A)
+                .unwrap(),
+            Some(ArtistMatch {
+                id: MBID_A.to_owned(),
+                tags: Some(vec![("trip hop".to_owned(), 7)])
+            })
         );
 
         // Two exact namesakes → ambiguous → no guess.
@@ -2862,6 +2902,62 @@ pub(crate) mod provider_fetch_tests {
             None
         );
 
+        std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
+    }
+
+    #[tokio::test]
+    async fn recording_search_asks_for_several_titles_and_keeps_only_the_artists_recordings() {
+        let _guard = ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
+        let client = Client::new();
+        Mock::given(method("GET"))
+            .and(path("/recording/"))
+            .and(query_param(
+                "query",
+                "artist:\"AC DC\" AND recording:(\"T.N.T.\" OR \"Jailbreak\")",
+            ))
+            .and(query_param("limit", "100"))
+            .and(query_param("offset", "100"))
+            .and(query_param("fmt", "json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "count": 103,
+                "recordings": [
+                    { "id": MBID_A.to_uppercase(), "score": 88, "title": "T.N.T.",
+                      "tags": [{ "name": "hard rock", "count": 3 }, { "name": "bad", "count": -1 }],
+                      "artist-credit": [{ "artist": { "name": "AC DC" } }] },
+                    { "id": MBID_B, "score": 80, "title": "Jailbreak", "artist-credit": [{ "name": "Thin Lizzy" }] },
+                    { "id": "bad", "score": 80, "title": "Jailbreak", "artist-credit": [{ "name": "AC DC" }] }
+                ]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let page = search_musicbrainz_recordings(
+            &client,
+            "\"AC DC\"",
+            &["T.N.T.", "\"\"", "Jailbreak"],
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!((page.returned, page.total), (3, 103));
+        assert_eq!(
+            page.hits,
+            vec![RecordingHit {
+                id: MBID_A.to_owned(),
+                title: "T.N.T.".to_owned(),
+                score: 88,
+                tags: vec![("hard rock".to_owned(), 3), ("bad".to_owned(), 0)],
+            }]
+        );
+        // Nothing to search for: no request.
+        for (artist, title) in [("\"", "Song"), ("Artist", "\"\"")] {
+            let page = search_musicbrainz_recordings(&client, artist, &[title], 0)
+                .await
+                .unwrap();
+            assert_eq!((page.returned, page.total), (0, 0));
+        }
         std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
     }
 

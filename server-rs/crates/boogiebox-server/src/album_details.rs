@@ -12,7 +12,7 @@ use crate::{
         lucene_terms, musicbrainz_background_json, search_discogs_metadata,
         search_spotify_metadata, MetadataSearchResult, ProviderFetchError, ProviderSearchFailure,
     },
-    radio_metadata::Outcome,
+    radio_metadata::{with_throttle_retries, Outcome},
     DbPool,
 };
 use boogiebox_db::album_details::{
@@ -25,15 +25,10 @@ use title_match::{artist_key, title_keys, type_for_tracks};
 use tokio_util::sync::CancellationToken;
 
 /// Albums per scheduler pass.
-pub(crate) const ALBUM_BATCH: usize = 10;
+const ALBUM_BATCH: usize = 10;
 /// An album that still lacks something after every provider was asked is asked again after this long.
 const RECHECK_DAYS: i64 = 90;
 const ERRORS_BEFORE_BACKOFF: usize = 3;
-/// About a quarter of MusicBrainz requests get a 503 (the plan's phase 0; it limits every BoogieBox install
-/// together), and asking again a few seconds later usually works. So each request is asked again after a
-/// pause; only a request throttled this many times in a row backs the pass off. (Counting all of a batch's
-/// throttles backed off after a couple of albums: 5 albums in 15 minutes on the keyless test library.)
-const THROTTLES_BEFORE_BACKOFF: usize = 3;
 /// Most styles kept per album.
 const MAX_STYLES: usize = 8;
 
@@ -57,10 +52,6 @@ impl Drop for RunningFlag {
     fn drop(&mut self) {
         RUNNING.store(false, std::sync::atomic::Ordering::Relaxed);
     }
-}
-
-fn throttle_pause() -> std::time::Duration {
-    std::time::Duration::from_millis(if cfg!(test) { 0 } else { 5000 })
 }
 
 /// Discogs allows 60 requests a minute per token, shared with the Discogs credits pass.
@@ -268,23 +259,13 @@ fn year_of(date: &str) -> Option<i64> {
     crate::post_scan::parse_provider_year(date)
 }
 
-/// One MusicBrainz request, asked again after a pause while it is throttled ([`THROTTLES_BEFORE_BACKOFF`]
-/// times in all). A throttle is never taken as "nothing found".
+/// One MusicBrainz request, sent again while it is throttled.
 async fn musicbrainz(
     http: &Client,
     path_and_query: &str,
     what: &str,
 ) -> Result<Option<Value>, ProviderFetchError> {
-    let mut attempt = 1;
-    loop {
-        match musicbrainz_background_json(http, path_and_query, what).await {
-            Err(ProviderFetchError::RateLimited) if attempt < THROTTLES_BEFORE_BACKOFF => {
-                attempt += 1;
-                tokio::time::sleep(throttle_pause()).await;
-            }
-            other => return other,
-        }
-    }
+    with_throttle_retries(|| musicbrainz_background_json(http, path_and_query, what)).await
 }
 
 async fn ask_musicbrainz(

@@ -137,26 +137,78 @@ pub fn list_tracks_needing_tags(
     source: &str,
     limit: i64,
 ) -> rusqlite::Result<Vec<TagCandidate>> {
+    query_tracks_needing_tags(conn, source, None, limit)
+}
+
+fn query_tracks_needing_tags(
+    conn: &Connection,
+    source: &str,
+    artist: Option<&EntityId>,
+    limit: i64,
+) -> rusqlite::Result<Vec<TagCandidate>> {
+    let of_artist = if artist.is_some() {
+        "AND t.artist_id = ?5"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT t.id, t.artist_id, ar.name, t.title
          FROM tracks t
          JOIN artists ar ON ar.id = t.artist_id
          LEFT JOIN track_tag_sync s ON s.track_id = t.id AND s.source = ?1
-         WHERE TRIM(ar.name) <> '' AND TRIM(t.title) <> '' AND {NEEDS_TAGS_FILTER}
+         WHERE TRIM(ar.name) <> '' AND TRIM(t.title) <> '' AND {NEEDS_TAGS_FILTER} {of_artist}
          ORDER BY (t.last_played_at IS NULL), t.last_played_at DESC, t.play_count DESC, t.id
          LIMIT ?4"
     );
+    let mut values = vec![
+        Value::Text(source.to_owned()),
+        Value::Text(format!("-{TRACK_TAG_OK_TTL_DAYS} days")),
+        Value::Text(format!("-{TRACK_TAG_EMPTY_TTL_DAYS} days")),
+        Value::Integer(limit),
+    ];
+    values.extend(artist.map(id_to_value));
     conn.prepare(&sql)?
-        .query_map(
-            params![
-                source,
-                format!("-{TRACK_TAG_OK_TTL_DAYS} days"),
-                format!("-{TRACK_TAG_EMPTY_TTL_DAYS} days"),
-                limit
-            ],
-            map_tag_candidate,
-        )?
+        .query_map(params_from_iter(values), map_tag_candidate)?
         .collect()
+}
+
+/// The tracks [`list_tracks_needing_tags`] puts first, each with its artist's other tracks that need tags, so
+/// they can be looked up together: `groups` groups of at most `per_group` tracks, one artist per group. An
+/// artist with more tracks than that fills several groups.
+pub fn list_track_groups_needing_tags(
+    conn: &Connection,
+    source: &str,
+    groups: usize,
+    per_group: usize,
+) -> rusqlite::Result<Vec<Vec<TagCandidate>>> {
+    let first = list_tracks_needing_tags(conn, source, (groups * per_group) as i64)?;
+    let mut out: Vec<Vec<TagCandidate>> = Vec::new();
+    let mut seen = HashSet::new();
+    for artist in first.into_iter().filter_map(|c| c.artist_id) {
+        if out.len() >= groups {
+            break;
+        }
+        if seen.contains(&artist) {
+            continue;
+        }
+        let limit = ((groups - out.len()) * per_group) as i64;
+        let tracks = query_tracks_needing_tags(conn, source, Some(&artist), limit)?;
+        out.extend(tracks.chunks(per_group).map(<[TagCandidate]>::to_vec));
+        seen.insert(artist);
+    }
+    Ok(out)
+}
+
+/// Migration `2026-12-21-retry-untagged-musicbrainz-tracks`: the lookup used to read the tags of one recording
+/// per song, now of all of them, so tracks stamped "no tags" are asked for again.
+pub(crate) fn retry_untagged_musicbrainz_tracks(conn: &Connection) -> rusqlite::Result<()> {
+    if crate::table_exists(conn, "track_tag_sync") {
+        conn.execute(
+            "DELETE FROM track_tag_sync WHERE source = ?1 AND status = 'empty'",
+            [SOURCE_MUSICBRAINZ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Same eligibility as [`list_tracks_needing_tags`], restricted to `track_ids`
@@ -908,6 +960,64 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn track_groups_hold_one_artist_each_with_its_other_untagged_tracks() {
+        let conn = db();
+        artist(&conn, "a1", "One");
+        artist(&conn, "a2", "Two");
+        for id in ["t1", "t2", "t3", "t4"] {
+            track(&conn, id, "a1", id);
+        }
+        track(&conn, "u1", "a2", "u1");
+        track(&conn, "u2", "a2", "u2");
+        conn.execute(
+            "UPDATE tracks SET last_played_at = datetime('now') WHERE id = 'u2'",
+            [],
+        )
+        .unwrap();
+        replace_track_tags(&conn, &EntityId::Str("t1".into()), SOURCE_MUSICBRAINZ, &[]).unwrap();
+        let ids = |groups: usize| -> Vec<Vec<String>> {
+            list_track_groups_needing_tags(&conn, SOURCE_MUSICBRAINZ, groups, 2)
+                .unwrap()
+                .iter()
+                .map(|g| g.iter().map(|c| c.track_id.to_string()).collect())
+                .collect()
+        };
+        assert_eq!(
+            ids(5),
+            vec![vec!["u2", "u1"], vec!["t2", "t3"], vec!["t4"]],
+            "the played track's artist first, tagged tracks left out"
+        );
+        assert_eq!(ids(2), vec![vec!["u2", "u1"], vec!["t2", "t3"]]);
+    }
+
+    #[test]
+    fn only_untagged_musicbrainz_stamps_are_dropped_for_another_look() {
+        let conn = db();
+        artist(&conn, "a1", "One");
+        for id in ["t1", "t2"] {
+            track(&conn, id, "a1", id);
+        }
+        let id = |id: &str| EntityId::Str(id.into());
+        replace_track_tags(&conn, &id("t1"), SOURCE_MUSICBRAINZ, &[]).unwrap();
+        replace_track_tags(&conn, &id("t1"), SOURCE_LASTFM, &[]).unwrap();
+        replace_track_tags(&conn, &id("t2"), SOURCE_MUSICBRAINZ, &[tag("rock", 1.0)]).unwrap();
+        retry_untagged_musicbrainz_tracks(&conn).unwrap();
+        let left: Vec<(String, String)> = conn
+            .prepare("SELECT track_id, source FROM track_tag_sync ORDER BY track_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let row = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            left,
+            vec![row("t1", SOURCE_LASTFM), row("t2", SOURCE_MUSICBRAINZ)]
+        );
+        retry_untagged_musicbrainz_tracks(&Connection::open_in_memory().unwrap()).unwrap();
     }
 
     #[test]

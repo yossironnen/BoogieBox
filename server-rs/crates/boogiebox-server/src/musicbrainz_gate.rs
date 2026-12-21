@@ -83,6 +83,15 @@ impl Gate {
         }
     }
 
+    /// Keeps every request back for `pause` from now (the server asked for it); a later slot already booked stays.
+    async fn hold_off(&self, pause: Duration) {
+        let until = Instant::now() + pause;
+        let mut next = self.next.lock().await;
+        if next.is_none_or(|at| at < until) {
+            *next = Some(until);
+        }
+    }
+
     fn foreground_waiting(&self) -> bool {
         self.foreground_waiting.load(Ordering::SeqCst) > 0
     }
@@ -90,30 +99,49 @@ impl Gate {
 
 static GATE: LazyLock<Gate> = LazyLock::new(Gate::new);
 
-/// Sends a MusicBrainz request in its turn. A foreground request that gets 429/503 waits another turn and is
-/// sent again, [`FOREGROUND_RETRIES`] times at most.
+/// The pause a 429/503 asks for in `Retry-After` (seconds; MusicBrainz sends 1), a minute at most.
+fn asked_pause(response: &reqwest::Response) -> Option<Duration> {
+    if !matches!(response.status().as_u16(), 429 | 503) {
+        return None;
+    }
+    let seconds: u64 = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds.min(60)))
+}
+
+/// Sends a MusicBrainz request in its turn. A 429/503 keeps the next request back for as long as its
+/// `Retry-After` says, so callers may ask again at once. A foreground request that gets one waits another turn
+/// and is sent again, [`FOREGROUND_RETRIES`] times at most.
 pub async fn send(
     request: reqwest::RequestBuilder,
     priority: Priority,
 ) -> reqwest::Result<reqwest::Response> {
-    let retries = match priority {
+    let mut retries = match priority {
         Priority::Foreground => FOREGROUND_RETRIES,
         Priority::Background => 0,
     };
     let mut request = request;
-    for _ in 0..retries {
-        let Some(again) = request.try_clone() else {
-            break;
-        };
+    loop {
+        let again = (retries > 0).then(|| request.try_clone()).flatten();
         GATE.wait(priority, interval()).await;
         let response = request.send().await?;
-        if !matches!(response.status().as_u16(), 429 | 503) {
-            return Ok(response);
+        if let Some(pause) = asked_pause(&response) {
+            GATE.hold_off(pause).await;
         }
-        request = again;
+        match again {
+            Some(next) if matches!(response.status().as_u16(), 429 | 503) => {
+                request = next;
+                retries -= 1;
+            }
+            _ => return Ok(response),
+        }
     }
-    GATE.wait(priority, interval()).await;
-    request.send().await
 }
 
 /// How often a foreground request is sent again after a 429/503 (MusicBrainz also limits all BoogieBox servers
@@ -184,6 +212,37 @@ mod tests {
         gate.wait(Priority::Background, STEP).await;
         assert_eq!(Instant::now() - start, Duration::from_millis(1000));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_the_server_asked_for_moves_the_next_slot_but_never_forward() {
+        let gate = Gate::new();
+        let start = Instant::now();
+        gate.wait(Priority::Background, STEP).await;
+        gate.hold_off(Duration::from_secs(1)).await;
+        gate.wait(Priority::Background, STEP).await;
+        assert_eq!(Instant::now() - start, STEP, "the booked slot was later");
+        gate.hold_off(Duration::from_secs(5)).await;
+        gate.wait(Priority::Foreground, STEP).await;
+        assert_eq!(Instant::now() - start, STEP + Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_a_throttle_with_retry_after_asks_for_a_pause() {
+        let response = |status: u16, retry_after: Option<&str>| {
+            let mut builder = axum::http::Response::builder().status(status);
+            if let Some(value) = retry_after {
+                builder = builder.header("Retry-After", value);
+            }
+            reqwest::Response::from(builder.body("").unwrap())
+        };
+        let pause = |status, value| asked_pause(&response(status, value));
+        assert_eq!(pause(503, Some("1")), Some(Duration::from_secs(1)));
+        assert_eq!(pause(429, Some("9999")), Some(Duration::from_secs(60)));
+        assert_eq!(pause(503, None), None);
+        assert_eq!(pause(503, Some("Mon, 21 Dec 2026 10:00:00 GMT")), None);
+        assert_eq!(pause(200, Some("1")), None);
+    }
+
     #[tokio::test]
     async fn a_foreground_request_is_sent_again_after_a_503_and_a_background_one_is_not() {
         use wiremock::matchers::{method, path};

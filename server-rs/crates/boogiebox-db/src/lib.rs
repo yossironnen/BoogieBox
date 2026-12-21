@@ -969,6 +969,10 @@ fn tracked_migrations() -> Vec<Migration> {
             id: "2026-12-20-play-queue-web-fields",
             apply: play_queue::ensure_play_queue_web_columns,
         },
+        Migration {
+            id: "2026-12-21-retry-untagged-musicbrainz-tracks",
+            apply: radio::retry_untagged_musicbrainz_tracks,
+        },
     ]
 }
 
