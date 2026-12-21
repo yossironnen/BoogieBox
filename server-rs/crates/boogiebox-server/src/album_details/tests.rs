@@ -336,6 +336,53 @@ async fn throttles_between_answers_never_add_up_to_a_backoff() {
 }
 
 #[tokio::test]
+async fn a_throttled_album_is_skipped_and_the_batch_goes_on() {
+    let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+        .lock()
+        .await;
+    let server = MockServer::start().await;
+    std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
+    // MusicBrainz sheds every search for one album; the other is answered.
+    Mock::given(method("GET"))
+        .and(path("/release-group/"))
+        .and(query_param_contains("query", "shed album"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    mount_musicbrainz(&server).await;
+    let pool = db(&[]);
+    pool.lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO albums(id, title, artist_id, release_type, added_at)
+               VALUES ('shed', 'Shed Album', 'ar', 'album', '2026-01-02');
+             INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path)
+               VALUES ('t2', 'lib', 'ar', 'shed', 'Other Song', 'C:/m/2.mp3');",
+        )
+        .unwrap();
+
+    let (done, stop) = run_batch(&pool, &Client::new(), &CancellationToken::new()).await;
+    std::env::remove_var("BOOGIEBOX_MUSICBRAINZ_API_BASE");
+    assert_eq!(done, 1);
+    assert!(
+        stop.is_none(),
+        "one throttled album doesn't back the step off"
+    );
+    assert_eq!(checked(&pool).as_deref(), Some("complete"));
+    let shed_checked: i64 = pool
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM album_details_sync WHERE album_id = 'shed'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(shed_checked, 0, "the throttled album waits, unstamped");
+}
+
+#[tokio::test]
 async fn a_release_group_found_by_search_queues_a_cover_lookup() {
     let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
         .lock()

@@ -690,8 +690,9 @@ describe('SettingsPage component flows', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Libraries/i }));
     await waitFor(() => expect(apiMock.libraries.list).toHaveBeenCalled());
-    // Listed by the library manager and again by Artist credits' per-library sources.
-    expect(screen.getAllByText('Main Library').length).toBeGreaterThan(0);
+    // Listed by the library manager and again by Artist credits' per-library sources. Waits for the render: the
+    // list call alone can come before it on a loaded machine (seen in a build run).
+    expect((await screen.findAllByText('Main Library')).length).toBeGreaterThan(0);
 
     fireEvent.change(screen.getByPlaceholderText(/Folder path/i), { target: { value: 'D:\\More' } });
     expect(screen.queryByRole('option', { name: 'Movies' })).not.toBeInTheDocument();

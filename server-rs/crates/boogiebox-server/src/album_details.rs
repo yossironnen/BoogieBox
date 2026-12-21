@@ -487,6 +487,7 @@ pub async fn run_batch(
     }
     let _running = RunningFlag::raise();
     let (mut done, mut errors) = (0, 0);
+    let mut throttled = crate::radio_metadata::ThrottledItems::default();
     'albums: for target in targets {
         if cancel.is_cancelled() {
             return (done, Some(Outcome::Idle));
@@ -500,9 +501,18 @@ pub async fn run_batch(
                 break;
             }
             let answer = ask(db, http, *provider, &availability, &target, needs).await;
+            if !matches!(answer, Err(ProviderFetchError::RateLimited)) {
+                throttled.clear();
+            }
             match answer {
-                // Still throttled after its retries (or a keyed provider's rate limit): wait, unstamped.
-                Err(ProviderFetchError::RateLimited) => return (done, Some(Outcome::Backoff)),
+                // Still throttled after its retries (or a keyed provider's rate limit): the album waits, unstamped,
+                // and the batch goes on; only throttled albums in a row back the step off.
+                Err(ProviderFetchError::RateLimited) => {
+                    if let Some(outcome) = throttled.hit() {
+                        return (done, Some(outcome));
+                    }
+                    continue 'albums;
+                }
                 Ok(answer) => {
                     let answer = needs.take(answer);
                     let (album_id, source) = (target.album_id.clone(), provider.id());
@@ -534,7 +544,7 @@ pub async fn run_batch(
             done += 1;
         }
     }
-    (done, None)
+    (done, throttled.finish(done))
 }
 
 #[cfg(test)]
