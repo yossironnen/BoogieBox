@@ -162,7 +162,7 @@ export default function ArtistPhotoPicker({ artistId, artistName, onClose, onSel
                     {isSelected && (
                       <span style={{
                         position: 'absolute', top: 6, right: 6, width: 20, height: 20, borderRadius: 999,
-                        background: 'var(--accent)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: 'var(--accent)', color: 'var(--on-accent, #fff)', display: 'flex', alignItems: 'center', justifyContent: 'center',
                       }}>
                         <CheckIcon />
                       </span>
@@ -195,7 +195,7 @@ export default function ArtistPhotoPicker({ artistId, artistName, onClose, onSel
                 {selection?.kind === 'upload' && (
                   <span style={{
                     position: 'absolute', top: 6, right: 6, width: 20, height: 20, borderRadius: 999,
-                    background: 'var(--accent)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    background: 'var(--accent)', color: 'var(--on-accent, #fff)', display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}>
                     <CheckIcon />
                   </span>
@@ -219,7 +219,7 @@ export default function ArtistPhotoPicker({ artistId, artistName, onClose, onSel
             disabled={!selection || saving}
             style={{
               padding: '8px 16px', background: 'var(--accent)', border: '1px solid transparent', borderRadius: 6,
-              color: '#fff', fontSize: 13.5, fontWeight: 600, fontFamily: 'inherit',
+              color: 'var(--on-accent, #fff)', fontSize: 13.5, fontWeight: 600, fontFamily: 'inherit',
               cursor: !selection || saving ? 'not-allowed' : 'pointer',
               opacity: !selection || saving ? 0.6 : 1,
             }}

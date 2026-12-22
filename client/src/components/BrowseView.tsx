@@ -925,7 +925,7 @@ function ArtistList({
                 }}
               >
                 {selected && (
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" style={{ stroke: 'var(--on-accent, #fff)' }} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                     <polyline points="20 6 9 17 4 12" />
                   </svg>
                 )}
@@ -1913,7 +1913,7 @@ function ArtistGrid({
                   }}
                 >
                   {selected && (
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" style={{ stroke: 'var(--on-accent, #fff)' }} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="20 6 9 17 4 12" />
                     </svg>
                   )}
@@ -4577,7 +4577,7 @@ const L: Record<string, React.CSSProperties> = {
   },
   artistSelectBarMerge: {
     padding: '8px 16px', background: 'var(--accent)', border: 'none',
-    borderRadius: 999, color: '#fff', cursor: 'pointer', fontSize: 14,
+    borderRadius: 999, color: 'var(--on-accent, #fff)', cursor: 'pointer', fontSize: 14,
     fontFamily: 'inherit', fontWeight: 700,
     boxShadow: '0 0 0 1px color-mix(in srgb, var(--accent) 52%, transparent), 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent)',
   },
@@ -4642,7 +4642,7 @@ const L: Record<string, React.CSSProperties> = {
     fontFamily: 'inherit', whiteSpace: 'nowrap' as const, transition: 'all 0.15s',
   },
   toggleOptActive: {
-    backgroundColor: 'var(--accent)', color: '#fff',
+    backgroundColor: 'var(--accent)', color: 'var(--on-accent, #fff)',
   },
   sectionHeading: {
     padding: '16px 20px 8px',
@@ -5125,7 +5125,7 @@ const L: Record<string, React.CSSProperties> = {
   },
   btnPrimary: {
     display: 'flex', alignItems: 'center', gap: 6,
-    backgroundColor: 'var(--accent)', color: '#fff', border: 'none',
+    backgroundColor: 'var(--accent)', color: 'var(--on-accent, #fff)', border: 'none',
     borderRadius: 6, padding: '8px 16px', cursor: 'pointer',
     fontSize: 15, fontFamily: 'inherit', fontWeight: 600,
   },

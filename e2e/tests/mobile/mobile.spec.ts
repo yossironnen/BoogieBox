@@ -5,7 +5,9 @@
 import { deepStatus, fixtureTrack, mockSoundJourney, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
 import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
-import { audioState, captureMediaSession, expect, expectAudioPlaying, mediaSession, pressMediaKey, test, uniqueName } from '../../support/test.ts'
+import {
+  audioState, captureMediaSession, expect, expectAudioPlaying, forgetCachedTheme, mediaSession, pickTheme, pressMediaKey, rootToken, test, uniqueName,
+} from '../../support/test.ts'
 import type { Page } from '@playwright/test'
 
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Mobile tabs' })
@@ -259,6 +261,44 @@ test('Settings › Scrobbling offers Libre.fm, ListenBrainz and an own server, a
   await expect(section.getByRole('button', { name: 'Connect ListenBrainz' })).toBeVisible()
   await expect(section.getByRole('button', { name: 'Connect server' })).toBeVisible()
   await expect(section.getByText(/last\.fm/i)).toHaveCount(0)
+})
+
+test('the theme picker recolors the mobile app; desktop-only Vintage shows Dark', async ({ page }) => {
+  const setTheme = (mode: string) => page.request.put('/api/user/settings', { data: { uiThemeMode: mode } })
+  // Settings opens from Now Playing, which needs a track.
+  const openPicker = async () => {
+    await tabs(page).getByRole('button', { name: 'Browse', exact: true }).click()
+    await page.getByLabel('Artists').getByRole('button', { name: /^The Velvet Owls/ }).click()
+    await page.getByLabel('Albums').getByRole('button', { name: /^Paper Moons/ }).click()
+    await page.getByLabel('Album tracks').getByRole('button', { name: /^Cardboard Comet/ }).click()
+    await expectAudioPlaying(page)
+    await tabs(page).getByRole('button', { name: 'Now', exact: true }).click()
+    await page.getByRole('button', { name: 'Open settings' }).click()
+  }
+  const mode = (name: string) => page.getByRole('button', { name: `Use ${name} theme`, exact: true })
+  try {
+    await openPicker()
+    const pageColor = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    const colors = new Set([await pageColor()])
+    for (const name of ['light', 'dark (classic)']) {
+      await pickTheme(page, `Use ${name} theme`)
+      await expect(mode(name)).toHaveAttribute('aria-pressed', 'true')
+      await expect.poll(async () => colors.has(await pageColor()), `${name} has its own page color`).toBe(false)
+      colors.add(await pageColor())
+    }
+    await pickTheme(page, 'Use dark theme')
+    await expect.poll(pageColor).toBe([...colors][0])
+    const dark = await rootToken(page, '--bg')
+
+    expect((await setTheme('vintage')).ok()).toBe(true)
+    await forgetCachedTheme(page)
+    await page.reload()
+    await openPicker()
+    await expect(mode('dark')).toHaveAttribute('aria-pressed', 'true')
+    expect(await rootToken(page, '--bg')).toBe(dark)
+  } finally {
+    await setTheme('dark')
+  }
 })
 
 test('album versions and copies: badge on the artist page, label, Other versions, pin and copies chip', async ({ page }) => {

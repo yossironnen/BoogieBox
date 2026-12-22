@@ -240,7 +240,7 @@ const styles: Record<string, React.CSSProperties> = {
   card: { padding: '16px 20px', borderRadius: 8, marginBottom: 12, backgroundColor: 'var(--surface)', border: '1px solid var(--border)', display: 'grid', gap: 12 },
   toggle: { display: 'inline-flex', gap: 4, padding: 3, borderRadius: 999, border: '1px solid var(--border)', justifySelf: 'start', flexWrap: 'wrap' },
   toggleButton: { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 999, border: 'none', background: 'transparent', color: 'var(--text-muted)', fontSize: 13, fontWeight: 600, cursor: 'pointer' },
-  toggleActive: { background: 'var(--accent)', color: '#fff' },
+  toggleActive: { background: 'var(--accent)', color: 'var(--on-accent, #fff)' },
   muted: { color: 'var(--text-muted)', fontSize: 13 },
   kind: { border: '1px solid var(--border)', borderRadius: 8, padding: '10px 12px', display: 'grid', gap: 6, alignContent: 'start', minWidth: 0 },
   kindTitle: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--text)', fontSize: 14 },

@@ -19,6 +19,7 @@ import {
   hybridMobileContentStyles,
   hybridMobileShellStyles,
   hybridPlayerStyles,
+  hybridShellStyles,
   hybridPlaylistStyles,
   hybridSettingsStyles,
   HYBRID_ARTWORK_HOVER,
@@ -71,6 +72,7 @@ describe('Hybrid preview', () => {
   it('validates persisted production theme modes', () => {
     expect(parseHybridThemeMode('light')).toBe('light');
     expect(parseHybridThemeMode('dark')).toBe('dark');
+    expect(parseHybridThemeMode('dark-classic')).toBe('dark-classic');
     expect(parseHybridThemeMode('custom')).toBe('custom');
     expect(parseHybridThemeMode('vintage')).toBe('vintage');
     expect(parseHybridThemeMode('neon')).toBeNull();
@@ -78,8 +80,8 @@ describe('Hybrid preview', () => {
   });
 
   it('offers Vintage on desktop only', () => {
-    expect(HYBRID_THEME_MODES).toEqual(['light', 'dark', 'custom']);
-    expect(DESKTOP_THEME_MODES).toEqual(['light', 'dark', 'custom', 'vintage']);
+    expect(HYBRID_THEME_MODES).toEqual(['light', 'dark', 'dark-classic', 'custom']);
+    expect(DESKTOP_THEME_MODES).toEqual(['light', 'dark', 'dark-classic', 'custom', 'vintage']);
   });
 
   it('resolves Vintage to the style palette, body font and semantic tokens', () => {
@@ -106,7 +108,7 @@ describe('Hybrid preview', () => {
     const custom = resolveHybridThemeSettings(DEFAULT_SETTINGS, 'custom');
 
     expect(light.colorBg).toBe('#f7f5f2');
-    expect(dark.colorBg).toBe('#141211');
+    expect(dark.colorBg).toBe('#0b0f17');
     expect(light.fontFamily).toBe(HYBRID_FONT_FAMILY);
     expect(dark.fontFamily).toBe(HYBRID_FONT_FAMILY);
     expect(custom.fontFamily).toBe(HYBRID_FONT_FAMILY);
@@ -141,11 +143,11 @@ describe('Hybrid preview', () => {
     expect(Object.keys(dark)).toEqual([...HYBRID_SEMANTIC_TOKEN_KEYS]);
     expect(light['--surface-raised']).toBe('#ffffff');
     expect(light['--overlay']).toContain('0.48');
-    expect(dark['--text-faint']).toBe('#887a72');
+    expect(dark['--text-faint']).toBe('#7486a0');
     expect(dark['--focus-ring']).toContain('0.28');
   });
 
-  it.each(['light', 'dark'] as const)(
+  it.each(['light', 'dark', 'dark-classic'] as const)(
     'keeps supported %s theme text, muted text, accent, and focus pairs at WCAG AA contrast',
     (mode) => {
       const settings = resolveHybridThemeSettings(DEFAULT_SETTINGS, mode);
@@ -168,6 +170,52 @@ describe('Hybrid preview', () => {
       expect(Object.values(tokens).every((value) => value.trim().length > 0)).toBe(true);
     },
   );
+
+  it('gives the Dark sidebar and player bar their own surface between page and cards', () => {
+    const settings = resolveHybridThemeSettings(DEFAULT_SETTINGS, 'dark');
+    const tokens = getHybridSemanticTokens(settings, 'dark');
+
+    expect(hybridShellStyles.sidebar.backgroundColor).toBe('var(--surface-nav)');
+    expect(hybridPlayerStyles.bar.background).toContain('var(--surface-dock)');
+    // Each step up is lighter than the one below: page, sidebar, card, raised, hover.
+    const steps = [
+      settings.colorBg, tokens['--surface-nav'], settings.colorSurface,
+      tokens['--surface-raised'], tokens['--surface-hover'],
+    ].map((color) => contrastRatio(color, '#000000'));
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect(new Set(steps).size).toBe(steps.length);
+
+    // Text stays readable on every surface it can sit on.
+    for (const surface of ['--surface-nav', '--surface-dock', '--surface-raised', '--surface-subtle', '--surface-hover'] as const) {
+      expect(contrastRatio(settings.colorTextMuted, tokens[surface]), surface).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrastRatio(settings.colorAccent, tokens['--accent-soft'])).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps the earlier brown and copper look as Dark (classic)', () => {
+    const classic = resolveHybridThemeSettings(DEFAULT_SETTINGS, 'dark-classic');
+    expect(classic).toMatchObject({ colorBg: '#141211', colorSurface: '#1d1a18', colorAccent: '#e39162' });
+    const tokens = getHybridSemanticTokens(classic, 'dark-classic');
+    expect(Object.keys(tokens)).toEqual([...HYBRID_SEMANTIC_TOKEN_KEYS]);
+    // The sidebar shared the page color and the player bar the card color.
+    expect(tokens).toMatchObject({
+      '--surface-nav': classic.colorBg,
+      '--surface-dock': classic.colorSurface,
+      '--on-accent': '#241108',
+    });
+  });
+
+  it('keeps the Light and Custom sidebar on the page color and the player bar on the card color', () => {
+    const light = resolveHybridThemeSettings(DEFAULT_SETTINGS, 'light');
+    expect(getHybridSemanticTokens(light, 'light')).toMatchObject({
+      '--surface-nav': light.colorBg,
+      '--surface-dock': light.colorSurface,
+    });
+    expect(getHybridSemanticTokens(DEFAULT_SETTINGS, 'custom')).toMatchObject({
+      '--surface-nav': DEFAULT_SETTINGS.colorBg,
+      '--surface-dock': DEFAULT_SETTINGS.colorSurface,
+    });
+  });
 
   it('defines flat reusable control and media roles for rollout screens', () => {
     expect(HYBRID_ARTWORK_HOVER).toEqual({

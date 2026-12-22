@@ -131,7 +131,7 @@ export default function SteerPills({ steer, mobile = false, queueIsThisPlaylist,
         }}>
           <span style={{ flex: 1, minWidth: 180 }}>{STEER_COPY.queueStale}</span>
           <button type="button" style={{
-            ...smallButton, background: 'var(--accent)', borderColor: 'var(--accent)', color: '#fff', fontWeight: 700,
+            ...smallButton, background: 'var(--accent)', borderColor: 'var(--accent)', color: 'var(--on-accent, #fff)', fontWeight: 700,
           }} onClick={() => { onUpdateQueue(); steer.answerQueue(); }}>
             {STEER_COPY.updateNext}
           </button>

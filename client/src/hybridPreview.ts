@@ -6,7 +6,7 @@ import type React from 'react';
 import type { AppSettings } from './types';
 import { getVintageStyle, type VintageStyle } from './vintageThemes';
 
-export type HybridThemeMode = 'light' | 'dark' | 'custom' | 'vintage';
+export type HybridThemeMode = 'light' | 'dark' | 'dark-classic' | 'custom' | 'vintage';
 
 export interface HybridPreviewConfig {
   enabled: boolean;
@@ -14,9 +14,17 @@ export interface HybridPreviewConfig {
 }
 
 /** Modes supported on every shell (mobile + desktop). */
-export const HYBRID_THEME_MODES: HybridThemeMode[] = ['light', 'dark', 'custom'];
+export const HYBRID_THEME_MODES: HybridThemeMode[] = ['light', 'dark', 'dark-classic', 'custom'];
 /** Desktop-only superset: Vintage is not available in the mobile shell. */
 export const DESKTOP_THEME_MODES: HybridThemeMode[] = [...HYBRID_THEME_MODES, 'vintage'];
+/** Names shown in the theme pickers. */
+export const THEME_MODE_LABELS: Record<HybridThemeMode, string> = {
+  light: 'Light',
+  dark: 'Dark',
+  'dark-classic': 'Dark (classic)',
+  custom: 'Custom',
+  vintage: 'Vintage',
+};
 const HYBRID_THEME_MODE_SET = new Set<HybridThemeMode>(DESKTOP_THEME_MODES);
 
 export const HYBRID_FONT_FAMILY =
@@ -42,7 +50,18 @@ const HYBRID_LIGHT = {
   colorTextMuted: '#71665e',
 } as const;
 
+/** Cool Ink Blue. */
 const HYBRID_DARK = {
+  colorBg: '#0b0f17',
+  colorSurface: '#162032',
+  colorBorder: '#2b3a4e',
+  colorAccent: '#38bdf8',
+  colorText: '#f1f5f9',
+  colorTextMuted: '#94a3b8',
+} as const;
+
+/** The warm brown and copper Dark theme used before 0.9.253. */
+const HYBRID_DARK_CLASSIC = {
   colorBg: '#141211',
   colorSurface: '#1d1a18',
   colorBorder: '#332d29',
@@ -51,7 +70,25 @@ const HYBRID_DARK = {
   colorTextMuted: '#b9aaa0',
 } as const;
 
+const HYBRID_PALETTES = {
+  light: HYBRID_LIGHT,
+  dark: HYBRID_DARK,
+  'dark-classic': HYBRID_DARK_CLASSIC,
+} as const;
+
+/** Status colors and shadows both Dark themes share. */
+const DARK_SHARED_TOKENS = {
+  '--success': '#65c590',
+  '--warning': '#e3b05f',
+  '--danger': '#f07b76',
+  '--overlay': 'rgba(0,0,0,0.66)',
+  '--shadow-subtle': '0 2px 8px rgba(0,0,0,0.34)',
+  '--shadow-raised': '0 20px 46px rgba(0,0,0,0.48)',
+} as const;
+
 export const HYBRID_SEMANTIC_TOKEN_KEYS = [
+  '--surface-nav',
+  '--surface-dock',
   '--surface-raised',
   '--surface-subtle',
   '--surface-hover',
@@ -111,7 +148,7 @@ export function resolveHybridThemeSettings(
   }
   return {
     ...settings,
-    ...(mode === 'light' ? HYBRID_LIGHT : HYBRID_DARK),
+    ...HYBRID_PALETTES[mode],
     bgTexture: 'none',
     fontFamily: HYBRID_FONT_FAMILY,
   };
@@ -139,6 +176,8 @@ export function getHybridSemanticTokens(
   }
   if (mode === 'light') {
     return {
+      '--surface-nav': HYBRID_LIGHT.colorBg,
+      '--surface-dock': HYBRID_LIGHT.colorSurface,
       '--surface-raised': '#ffffff',
       '--surface-subtle': '#efeae4',
       '--surface-hover': '#e9e3dc',
@@ -160,6 +199,26 @@ export function getHybridSemanticTokens(
   }
   if (mode === 'dark') {
     return {
+      '--surface-nav': '#111827',
+      '--surface-dock': '#111827',
+      '--surface-raised': '#1e293b',
+      '--surface-subtle': '#223046',
+      '--surface-hover': '#283649',
+      '--divider-subtle': '#223044',
+      '--border-strong': '#3d506a',
+      '--text-faint': '#7486a0',
+      '--accent-soft': '#12344a',
+      '--accent-secondary': '#818cf8',
+      '--on-accent': '#0b0f17',
+      '--focus': '#38bdf8',
+      '--focus-ring': '0 0 0 3px rgba(56,189,248,0.28)',
+      ...DARK_SHARED_TOKENS,
+    };
+  }
+  if (mode === 'dark-classic') {
+    return {
+      '--surface-nav': HYBRID_DARK_CLASSIC.colorBg,
+      '--surface-dock': HYBRID_DARK_CLASSIC.colorSurface,
       '--surface-raised': '#231f1c',
       '--surface-subtle': '#27221f',
       '--surface-hover': '#302925',
@@ -171,15 +230,12 @@ export function getHybridSemanticTokens(
       '--on-accent': '#241108',
       '--focus': '#e39162',
       '--focus-ring': '0 0 0 3px rgba(227,145,98,0.28)',
-      '--success': '#65c590',
-      '--warning': '#e3b05f',
-      '--danger': '#f07b76',
-      '--overlay': 'rgba(0,0,0,0.66)',
-      '--shadow-subtle': '0 2px 8px rgba(0,0,0,0.34)',
-      '--shadow-raised': '0 20px 46px rgba(0,0,0,0.48)',
+      ...DARK_SHARED_TOKENS,
     };
   }
   return {
+    '--surface-nav': settings.colorBg,
+    '--surface-dock': settings.colorSurface,
     '--surface-raised': `color-mix(in srgb, ${settings.colorSurface} 94%, ${settings.colorText})`,
     '--surface-subtle': `color-mix(in srgb, ${settings.colorSurface} 76%, ${settings.colorBg})`,
     '--surface-hover': `color-mix(in srgb, ${settings.colorSurface} 82%, ${settings.colorText})`,
@@ -212,7 +268,7 @@ export const hybridShellStyles: Record<string, React.CSSProperties> = {
     backgroundImage: 'none',
   },
   sidebar: {
-    backgroundColor: 'var(--bg)',
+    backgroundColor: 'var(--surface-nav)',
     borderRight: '1px solid var(--border)',
     boxShadow: 'none',
   },
@@ -1693,7 +1749,7 @@ export const hybridPlayerStyles: Record<string, React.CSSProperties> = {
     height: DESKTOP_PLAYER_DOCK_HEIGHT,
     minHeight: DESKTOP_PLAYER_DOCK_HEIGHT,
     padding: '0 18px',
-    background: 'color-mix(in srgb, var(--surface) 88%, transparent)',
+    background: 'color-mix(in srgb, var(--surface-dock) 88%, transparent)',
     backdropFilter: 'blur(16px) saturate(1.2)',
     borderTop: '1px solid var(--border)',
     boxShadow: '0 -10px 28px rgba(0,0,0,0.12)',

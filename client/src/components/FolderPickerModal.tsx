@@ -136,7 +136,7 @@ const S = {
   btnRow: { display: 'flex', gap: 8 },
   btnPrimary: {
     backgroundColor: 'var(--accent)',
-    color: '#fff',
+    color: 'var(--on-accent, #fff)',
     border: 'none',
     borderRadius: 6,
     padding: '7px 16px',

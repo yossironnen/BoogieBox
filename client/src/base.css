@@ -362,12 +362,12 @@ select option { background-color: var(--surface); color: var(--text); }
   width: 38px;
   height: 38px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 .icon-action-btn.icon-action-btn--primary:hover,
 .icon-action-btn.icon-action-btn--primary:focus-visible {
   background: color-mix(in srgb, var(--accent) 88%, white 12%);
-  color: #fff;
+  color: var(--on-accent, #fff);
   border-color: transparent;
 }
 /* "BoogieMix ready" badge button (playlist detail toolbar). */

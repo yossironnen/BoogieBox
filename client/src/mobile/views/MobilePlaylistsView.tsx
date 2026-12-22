@@ -1286,7 +1286,7 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     paddingRight: 18,
     background: 'linear-gradient(90deg, color-mix(in srgb, var(--danger) 8%, var(--surface)), var(--danger))',
-    color: 'var(--on-accent)',
+    color: 'var(--on-accent-base, #fff)',
     fontSize: 13,
     fontWeight: 800,
     letterSpacing: 0.4,

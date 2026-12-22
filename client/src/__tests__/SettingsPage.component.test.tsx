@@ -1096,8 +1096,10 @@ describe('SettingsPage component flows', () => {
 
     const modes = within(screen.getByRole('group', { name: 'New design theme mode' })).getAllByRole('button');
     expect(modes.map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Use light theme', 'Use dark theme', 'Use custom theme', 'Use vintage theme',
+      'Use light theme', 'Use dark theme', 'Use dark (classic) theme', 'Use custom theme', 'Use vintage theme',
     ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Use dark (classic) theme' }));
+    expect(onHybridThemeModeChange).toHaveBeenCalledWith('dark-classic');
     // Icon-first segments.
     for (const mode of modes) expect(mode.querySelector('svg')).not.toBeNull();
     expect(screen.queryByRole('region', { name: 'Vintage style' })).toBeNull();

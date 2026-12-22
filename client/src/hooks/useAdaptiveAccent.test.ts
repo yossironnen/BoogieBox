@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useAdaptiveAccentEnabled } from './useAdaptiveAccent';
+import { inkOnAccent, useAdaptiveAccentEnabled } from './useAdaptiveAccent';
 
 const { getColorAsync } = vi.hoisted(() => ({ getColorAsync: vi.fn() }));
 
@@ -40,6 +40,35 @@ describe('useAdaptiveAccentEnabled', () => {
     expect(document.documentElement.style.getPropertyValue('--accent')).toBe(sampled);
     expect(getColorAsync).toHaveBeenCalledTimes(1);
     cached.unmount();
+  });
+
+  it('sets a readable text color for the artwork accent and restores the theme one', async () => {
+    getColorAsync.mockResolvedValue({ value: [90, 20, 120, 255] });
+    const image = document.createElement('img');
+    Object.defineProperties(image, {
+      currentSrc: { configurable: true, value: new URL('/cover-purple.jpg', window.location.href).toString() },
+      complete: { configurable: true, value: true },
+      naturalWidth: { configurable: true, value: 300 },
+    });
+    const style = document.documentElement.style;
+    style.setProperty('--on-accent-base', '#0b0f17');
+
+    const hook = renderHook(() => useAdaptiveAccentEnabled('/cover-purple.jpg', true, image));
+    await waitFor(() => expect(style.getPropertyValue('--on-accent')).toBe('#ffffff'));
+    hook.unmount();
+    expect(style.getPropertyValue('--on-accent')).toBe('#0b0f17');
+
+    // Without a theme value (mobile shell) nothing is left behind.
+    style.removeProperty('--on-accent-base');
+    renderHook(() => useAdaptiveAccentEnabled(null, false));
+    expect(style.getPropertyValue('--on-accent')).toBe('');
+  });
+
+  it('picks dark text on light accents and white text on dark ones', () => {
+    expect(inkOnAccent('#38bdf8')).toBe('#0b0f17');
+    expect(inkOnAccent('#c9c59f')).toBe('#0b0f17');
+    expect(inkOnAccent('#5a1478')).toBe('#ffffff');
+    expect(inkOnAccent('#000000')).toBe('#ffffff');
   });
 
   it('waits for an existing image load and adjusts overly bright colors', async () => {

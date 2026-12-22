@@ -228,6 +228,8 @@ test('Auto EQ owns the curve graph while it is on and leaves my own EQ alone', a
       await expect(eq.getByText(/^Auto EQ active - preset:/)).toBeVisible()
       await expect(eq.getByRole('spinbutton', { name: 'Band 2 gain value' })).toBeDisabled()
       await expect(eq.getByRole('combobox', { name: 'EQ profile' })).toBeDisabled()
+      // My own curve stays on show until the server names the song's preset.
+      await expect.poll(bassLabel).not.toBe(mine)
       const chosen = await bassLabel()
       await dragBass(-25)
       await page.waitForTimeout(300)

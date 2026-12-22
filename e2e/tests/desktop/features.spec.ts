@@ -4,7 +4,8 @@
 
 import { fixtureTrack } from '../../support/boogiemix.ts'
 import {
-  dock, expect, expectAudioPlaying, goTo, main, openAdvancedSection, openAlbum, openApp, openSettingsTab, test, trackRow, uniqueName,
+  dock, expect, expectAudioPlaying, forgetCachedTheme, goTo, main, openAdvancedSection, openAlbum, openApp, openSettingsTab, pickTheme, rootToken,
+  test, trackRow, uniqueName,
 } from '../../support/test.ts'
 
 test.beforeEach(async ({ page }) => openApp(page))
@@ -63,6 +64,33 @@ test('theme mode switch persists across reloads', async ({ page }) => {
   await expect(group.getByRole('button', { name: 'Use light theme' })).toHaveAttribute('aria-pressed', 'true')
   await group.getByRole('button', { name: 'Use dark theme' }).click()
   await expect(group.getByRole('button', { name: 'Use dark theme' })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('Dark (classic) is its own theme and is kept by the server', async ({ page }) => {
+  await openSettingsTab(page, 'Appearance')
+  const classic = page.getByRole('button', { name: 'Use dark (classic) theme' })
+  try {
+    await expect(classic).toHaveText('Dark (classic)')
+    const dark = { page: await rootToken(page, '--bg'), sidebar: await rootToken(page, '--surface-nav') }
+    // Dark: the sidebar has its own shade.
+    expect(dark.sidebar).not.toBe(dark.page)
+
+    await pickTheme(page, 'Use dark (classic) theme')
+    await expect(classic).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(() => rootToken(page, '--bg')).not.toBe(dark.page)
+    const classicPage = await rootToken(page, '--bg')
+
+    await forgetCachedTheme(page)
+    await page.reload()
+    await openSettingsTab(page, 'Appearance')
+    await expect(classic).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(() => rootToken(page, '--bg')).toBe(classicPage)
+
+    await pickTheme(page, 'Use dark theme')
+    await expect.poll(() => rootToken(page, '--bg')).toBe(dark.page)
+  } finally {
+    await page.request.put('/api/user/settings', { data: { uiThemeMode: 'dark' } })
+  }
 })
 
 test('vintage theme renders the shell', async ({ page }) => {

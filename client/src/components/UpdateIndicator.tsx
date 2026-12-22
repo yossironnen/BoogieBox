@@ -252,7 +252,7 @@ const S: Record<string, React.CSSProperties> = {
   actions: { display: 'flex', flexDirection: 'column', gap: 6 },
   primary: {
     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, height: 36, borderRadius: 8,
-    background: 'var(--accent)', color: '#fff', fontSize: 13, fontWeight: 600, textDecoration: 'none',
+    background: 'var(--accent)', color: 'var(--on-accent, #fff)', fontSize: 13, fontWeight: 600, textDecoration: 'none',
   },
   secondary: {
     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, height: 36, borderRadius: 8,

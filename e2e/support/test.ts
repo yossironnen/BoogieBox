@@ -42,6 +42,26 @@ export const test = base.extend<Guard & { guard: void }>({
 
 export { expect }
 
+/** A CSS custom property on :root, e.g. the page color of the theme in use. */
+export function rootToken(page: Page, name: string): Promise<string> {
+  return page.evaluate((key) => getComputedStyle(document.documentElement).getPropertyValue(key).trim(), name)
+}
+
+/** Clicks a theme mode button and waits until the server has stored the choice. */
+export async function pickTheme(page: Page, button: string): Promise<void> {
+  const saved = page.waitForResponse((res) => res.request().method() === 'PUT' && res.url().endsWith('/api/user/settings')
+    && (res.request().postData() ?? '').includes('uiThemeMode'))
+  await page.getByRole('group', { name: 'New design theme mode' }).getByRole('button', { name: button, exact: true }).click()
+  expect((await saved).ok(), `${button} is stored by the server`).toBe(true)
+}
+
+/** Forgets this browser's cached theme, so the next load can only take it from the server. */
+export async function forgetCachedTheme(page: Page): Promise<void> {
+  await page.evaluate(() => Object.keys(localStorage)
+    .filter((key) => key.startsWith('boogiebox.ui.hybridThemeMode'))
+    .forEach((key) => localStorage.removeItem(key)))
+}
+
 export function main(page: Page): Locator {
   return page.getByRole('main')
 }

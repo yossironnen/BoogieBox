@@ -175,7 +175,7 @@ export default function MergeArtistsModal({ artists, onClose, onMerged }: Props)
               padding: '8px 18px',
               background: saving ? 'color-mix(in srgb, var(--accent) 50%, var(--surface))' : 'var(--accent)',
               border: 'none', borderRadius: 6,
-              color: '#fff', fontSize: 15, fontWeight: 700,
+              color: saving ? 'var(--text)' : 'var(--on-accent, #fff)', fontSize: 15, fontWeight: 700,
               cursor: canSubmit ? 'pointer' : 'not-allowed',
               opacity: canSubmit ? 1 : 0.6,
               fontFamily: 'var(--font), monospace',

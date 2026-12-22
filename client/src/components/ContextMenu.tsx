@@ -388,7 +388,7 @@ function CrossfadeOverridePanel({ entityType, entityId, onDone }: {
               flex: 1, padding: '5px 0', fontSize: 13, fontWeight: 600, cursor: 'pointer',
               border: 'none', outline: 'none', fontFamily: 'inherit',
               backgroundColor: mode === opt.value ? 'var(--accent)' : 'var(--bg)',
-              color: mode === opt.value ? '#fff' : 'var(--text)',
+              color: mode === opt.value ? 'var(--on-accent, #fff)' : 'var(--text)',
             }}
           >
             {opt.label}
@@ -911,7 +911,7 @@ const CM: Record<string, React.CSSProperties> = {
   },
   newPlCreate: {
     backgroundColor: 'var(--accent)',
-    color: '#fff',
+    color: 'var(--on-accent, #fff)',
     border: 'none',
     borderRadius: 5,
     padding: '5px 10px',

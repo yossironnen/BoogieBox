@@ -190,7 +190,7 @@ export default function MetadataRefreshModal({ mode, entityId, initialArtist, in
               padding: '8px 20px',
               background: artist.trim() && !loading ? 'var(--accent)' : 'color-mix(in srgb, var(--accent) 35%, var(--surface))',
               border: 'none', borderRadius: 6,
-              color: '#fff', fontSize: 14, fontWeight: 700,
+              color: artist.trim() && !loading ? 'var(--on-accent, #fff)' : 'var(--text)', fontSize: 14, fontWeight: 700,
               cursor: loading || !artist.trim() ? 'not-allowed' : 'pointer',
               fontFamily: 'var(--font), monospace',
             }}
@@ -282,7 +282,7 @@ export default function MetadataRefreshModal({ mode, entityId, initialArtist, in
                             padding: '6px 14px',
                             background: 'var(--accent)',
                             border: 'none', borderRadius: 6,
-                            color: '#fff', fontSize: 13, fontWeight: 700,
+                            color: 'var(--on-accent, #fff)', fontSize: 13, fontWeight: 700,
                             cursor: isApplying ? 'wait' : 'pointer',
                             flexShrink: 0,
                             fontFamily: 'var(--font), monospace',

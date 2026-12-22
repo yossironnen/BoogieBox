@@ -215,7 +215,7 @@ const S = {
   split: { display: 'inline-flex', borderRadius: 9, overflow: 'hidden', border: '1px solid var(--accent)' } as React.CSSProperties,
   main: {
     width: 38, height: 36, display: 'grid', placeItems: 'center', border: 0, cursor: 'pointer',
-    background: 'var(--accent)', color: '#fff',
+    background: 'var(--accent)', color: 'var(--on-accent, #fff)',
   } as React.CSSProperties,
   chev: {
     width: 26, height: 36, display: 'grid', placeItems: 'center', border: 0, cursor: 'pointer',
@@ -236,7 +236,7 @@ const S = {
 const segButton = (on: boolean): React.CSSProperties => ({
   flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, padding: '7px 8px',
   border: 0, borderRadius: 7, cursor: 'pointer', font: 'inherit', fontSize: 13,
-  background: on ? 'var(--accent)' : 'transparent', color: on ? '#fff' : 'var(--text-muted)', fontWeight: on ? 600 : 400,
+  background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--on-accent, #fff)' : 'var(--text-muted)', fontWeight: on ? 600 : 400,
 });
 
 const chipStyle = (on: boolean, dim: boolean): React.CSSProperties => ({
@@ -451,7 +451,7 @@ export function ArtistRadioSplitButton({
         </button>
         <button
           type="button"
-          style={{ ...S.chev, ...(open ? { background: 'var(--accent)', color: '#fff' } : {}) }}
+          style={{ ...S.chev, ...(open ? { background: 'var(--accent)', color: 'var(--on-accent, #fff)' } : {}) }}
           aria-label="Radio options"
           title="Radio options"
           aria-haspopup="dialog"

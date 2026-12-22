@@ -59,6 +59,7 @@ describe('MobileSettingsView', () => {
 
     expect(screen.getByRole('button', { name: 'Use custom theme' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Use light theme' })).toHaveStyle({ minHeight: '44px' });
+    expect(screen.getByRole('button', { name: 'Use dark (classic) theme' })).toHaveTextContent('Dark (classic)');
     fireEvent.click(screen.getByRole('button', { name: 'Use light theme' }));
     fireEvent.click(screen.getByRole('switch', { name: 'Adaptive accent' }));
     fireEvent.change(screen.getByLabelText('Accent color'), { target: { value: '#123456' } });

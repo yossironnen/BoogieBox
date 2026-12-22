@@ -4774,7 +4774,7 @@ const P: Record<string, React.CSSProperties> = {
   controls:     { display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 },
   ctrlBtn:      { background: 'rgba(255,255,255,0.03)', border: `1px solid color-mix(in srgb, ${PLAYER_THEME_TOKENS.border} 62%, transparent)`, color: PLAYER_THEME_TOKENS.textMuted, cursor: 'pointer', padding: 8, borderRadius: 999, display: 'flex', alignItems: 'center' },
   ctrlBtnActive: { background: `color-mix(in srgb, ${PLAYER_THEME_TOKENS.accent} 18%, transparent)`, boxShadow: `inset 0 1px 3px color-mix(in srgb, ${PLAYER_THEME_TOKENS.accent} 30%, transparent)` },
-  playBtn:      { backgroundColor: PLAYER_THEME_TOKENS.accent, color: '#fff', borderRadius: '50%', width: 44, height: 44, justifyContent: 'center', padding: 0, transition: 'background-color 300ms ease, box-shadow 300ms ease', boxShadow: '0 0 18px color-mix(in srgb, var(--accent-primary, var(--accent)) 35%, transparent)' },
+  playBtn:      { backgroundColor: PLAYER_THEME_TOKENS.accent, color: 'var(--on-accent, #fff)', borderRadius: '50%', width: 44, height: 44, justifyContent: 'center', padding: 0, transition: 'background-color 300ms ease, box-shadow 300ms ease', boxShadow: '0 0 18px color-mix(in srgb, var(--accent-primary, var(--accent)) 35%, transparent)' },
   progressArea: {
     flex: '1 1 0',
     minWidth: PLAYER_LAYOUT.progressMinWidth,
@@ -4832,7 +4832,7 @@ const P: Record<string, React.CSSProperties> = {
     padding: '0 3px',
     borderRadius: 6,
     background: PLAYER_THEME_TOKENS.accent,
-    color: '#fff',
+    color: 'var(--on-accent, #fff)',
     fontSize: 9,
     fontWeight: 700,
     lineHeight: '13px',

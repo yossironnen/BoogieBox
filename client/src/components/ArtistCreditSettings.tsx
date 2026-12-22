@@ -31,7 +31,7 @@ const btn = (primary = false): React.CSSProperties => ({
   display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 14px', borderRadius: 6, fontSize: 14,
   fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
   border: primary ? 'none' : '1px solid var(--border)',
-  background: primary ? 'var(--accent)' : 'var(--bg)', color: primary ? '#fff' : 'var(--text)',
+  background: primary ? 'var(--accent)' : 'var(--bg)', color: primary ? 'var(--on-accent, #fff)' : 'var(--text)',
 });
 const input: React.CSSProperties = {
   background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 6, padding: '8px 10px',

@@ -171,7 +171,7 @@ interface SearchEntry {
 }
 
 const SEARCH_ENTRIES: SearchEntry[] = [
-  { label: 'Theme mode', tab: 'appearance', anchor: 'appearance-theme-mode', keywords: 'light dark custom vintage colours colors palette look' },
+  { label: 'Theme mode', tab: 'appearance', anchor: 'appearance-theme-mode', keywords: 'light dark classic custom vintage colours colors palette look' },
   { label: 'Accent source', tab: 'appearance', anchor: 'appearance-accent', keywords: 'adaptive artwork accent colour color' },
   { label: 'Audio output', tab: 'playback', anchor: 'user-audio-output', keywords: 'this pc hi-res device dac exclusive output speakers' },
   { label: 'Volume levelling', tab: 'playback', anchor: 'playback-levelling', keywords: 'replaygain loudness normalise normalize pre-amp volume' },

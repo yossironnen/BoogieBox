@@ -9,6 +9,7 @@ import type { AppSettings, ScanSchedule, WaveformMappingStatus, BpmAnalysisStatu
 import { DEFAULT_SETTINGS } from '../types';
 import {
   DESKTOP_THEME_MODES,
+  THEME_MODE_LABELS,
   hybridControlStyles,
   hybridSettingsStyles,
   HYBRID_FONT_FAMILY,
@@ -594,6 +595,10 @@ function ThemeModeIcon({ mode }: { mode: HybridThemeMode }) {
   }
   if (mode === 'dark') {
     return <svg {...THEME_MODE_ICON_PROPS}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>;
+  }
+  if (mode === 'dark-classic') {
+    // The Dark moon with a star beside it.
+    return <svg {...THEME_MODE_ICON_PROPS}><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /><path d="M18.5 2.5v5M16 5h5" /></svg>;
   }
   if (mode === 'custom') {
     return <svg {...THEME_MODE_ICON_PROPS}><circle cx="13.5" cy="6.5" r="1.5" /><circle cx="17.5" cy="10.5" r="1.5" /><circle cx="8.5" cy="7.5" r="1.5" /><circle cx="6.5" cy="12.5" r="1.5" /><path d="M12 2a10 10 0 0 0 0 20c1 0 1.7-.8 1.7-1.7 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.8-1.7 1.7-1.7h2A5.5 5.5 0 0 0 22 11c0-5-4.5-9-10-9z" /></svg>;
@@ -1670,7 +1675,7 @@ export default function SettingsPage({
           <SettingsPanel
             id="appearance-theme-mode"
             title="Theme mode"
-            description="Light and Dark use supported New-design defaults. Custom keeps your own saved palette. Vintage restyles the desktop app after classic hi-fi gear."
+            description="Light and Dark use supported New-design defaults. Dark (classic) is the earlier brown and copper look. Custom keeps your own saved palette. Vintage restyles the desktop app after classic hi-fi gear."
           >
             <div role="group" aria-label="New design theme mode" style={hybridControlStyles.segmentedGroup}>
               {DESKTOP_THEME_MODES.map(mode => {
@@ -1679,7 +1684,7 @@ export default function SettingsPage({
                   <button
                     key={mode}
                     type="button"
-                    aria-label={`Use ${mode} theme`}
+                    aria-label={`Use ${THEME_MODE_LABELS[mode].toLowerCase()} theme`}
                     aria-pressed={active}
                     onClick={() => onHybridThemeModeChange?.(mode)}
                     style={{
@@ -1693,7 +1698,7 @@ export default function SettingsPage({
                     }}
                   >
                     <ThemeModeIcon mode={mode} />
-                    {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                    {THEME_MODE_LABELS[mode]}
                   </button>
                 );
               })}

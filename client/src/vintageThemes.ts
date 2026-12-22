@@ -140,6 +140,8 @@ const RECORD_SHOP: VintageStyleDefinition = {
   },
   fontFamily: RECORD_SHOP_BODY_FONT,
   semanticTokens: {
+    '--surface-nav': '#efe4cc',
+    '--surface-dock': '#f7efdc',
     '--surface-raised': '#fbf5e6',
     '--surface-subtle': '#e9dcc0',
     '--surface-hover': '#e4d5b6',
@@ -406,6 +408,8 @@ const HIFI_CONSOLE: VintageStyleDefinition = {
   },
   fontFamily: HIFI_BODY_FONT,
   semanticTokens: {
+    '--surface-nav': '#121417',
+    '--surface-dock': '#1a1d21',
     '--surface-raised': '#20242a',
     '--surface-subtle': '#16191c',
     '--surface-hover': '#262a30',

@@ -62,7 +62,7 @@ export default function ConfirmModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, onCancel]);
 
-  // `--danger`/`--on-accent` are only set while the hybrid desktop theme is
+  // `--danger`/`--on-accent-base` are only set while the hybrid desktop theme is
   // active (App.tsx applies them to <html> conditionally); fall back to fixed
   // colors so the dialog still reads correctly on mobile or before that runs.
   const accentColor = tone === 'danger' ? 'var(--danger, #dc2626)' : 'var(--accent)';
@@ -132,7 +132,7 @@ export default function ConfirmModal({
               padding: '8px 18px',
               background: busy ? `color-mix(in srgb, ${accentColor} 50%, var(--surface))` : accentColor,
               border: 'none', borderRadius: 6,
-              color: 'var(--on-accent, #fff)', fontSize: 15, fontWeight: 700,
+              color: 'var(--on-accent-base, #fff)', fontSize: 15, fontWeight: 700,
               cursor: busy ? 'not-allowed' : 'pointer',
               fontFamily: 'var(--font), monospace',
             }}

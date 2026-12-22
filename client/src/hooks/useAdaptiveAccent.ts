@@ -65,7 +65,17 @@ export function adjustContrast(r: number, g: number, b: number): [number, number
   return [r, g, b];
 }
 
+/** Text color for content on an accent background: near-black or white, whichever reads better. */
+export function inkOnAccent(accent: string): string {
+  const channel = (at: number) => parseInt(accent.slice(at, at + 2), 16);
+  const lum = relativeLuminance(channel(1), channel(3), channel(5));
+  const onDark = (lum + 0.05) / (relativeLuminance(0x0b, 0x0f, 0x17) + 0.05);
+  const onWhite = 1.05 / (lum + 0.05);
+  return onDark >= onWhite ? '#0b0f17' : '#ffffff';
+}
+
 function applyColors(primary: string, secondary: string): void {
+  document.documentElement.style.setProperty('--on-accent', inkOnAccent(primary));
   document.documentElement.style.setProperty('--accent', primary);
   document.documentElement.style.setProperty('--accent-primary', primary);
   document.documentElement.style.setProperty('--accent-secondary', secondary);
@@ -73,6 +83,9 @@ function applyColors(primary: string, secondary: string): void {
 
 function resetColors(): void {
   const root = document.documentElement;
+  const baseInk = getComputedStyle(root).getPropertyValue('--on-accent-base').trim();
+  if (baseInk) root.style.setProperty('--on-accent', baseInk);
+  else root.style.removeProperty('--on-accent');
   const baseAccent = getComputedStyle(root).getPropertyValue('--accent-base').trim();
   if (baseAccent) {
     root.style.setProperty('--accent', baseAccent);

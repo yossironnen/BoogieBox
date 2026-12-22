@@ -115,7 +115,7 @@ pub const LOUDNESS_TRANSCODE_MODES: &[&str] = &["off", "track", "album"];
 pub const LOUDNESS_PREAMP_RANGE: std::ops::RangeInclusive<f64> = -6.0..=6.0;
 
 /// Theme modes accepted for the `uiThemeMode` user setting.
-pub const UI_THEME_MODES: &[&str] = &["light", "dark", "custom", "vintage"];
+pub const UI_THEME_MODES: &[&str] = &["light", "dark", "dark-classic", "custom", "vintage"];
 
 /// Vintage theme styles accepted for the `uiVintageStyle` user setting.
 /// Mirrors `VintageStyle` in `client/src/vintageThemes.ts`.
@@ -127,9 +127,10 @@ pub const USER_SETTING_MAX_VALUE_LEN: usize = 4096;
 /// Validates user-setting values that have a constrained production contract.
 pub fn validate_user_setting_value(key: &str, value: &str) -> Result<(), String> {
     if key == "uiThemeMode" && !UI_THEME_MODES.contains(&value) {
-        return Err(
-            "Setting 'uiThemeMode' must be 'light', 'dark', 'custom', or 'vintage'".to_string(),
-        );
+        return Err(format!(
+            "Setting 'uiThemeMode' must be one of: {}",
+            UI_THEME_MODES.join(", ")
+        ));
     }
     if key == "uiVintageStyle" && !UI_VINTAGE_STYLES.contains(&value) {
         return Err(format!(
@@ -638,6 +639,7 @@ mod tests {
     fn validates_hybrid_theme_modes() {
         assert!(validate_user_setting_value("uiThemeMode", "light").is_ok());
         assert!(validate_user_setting_value("uiThemeMode", "dark").is_ok());
+        assert!(validate_user_setting_value("uiThemeMode", "dark-classic").is_ok());
         assert!(validate_user_setting_value("uiThemeMode", "custom").is_ok());
         assert!(validate_user_setting_value("uiThemeMode", "vintage").is_ok());
         assert!(validate_user_setting_value("uiThemeMode", "neon").is_err());

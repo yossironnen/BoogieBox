@@ -6,7 +6,7 @@
 
 import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, { HYBRID_THEME_MODE_STORAGE_KEY, VINTAGE_STYLE_STORAGE_KEY } from './App';
 import { api } from './api';
 
@@ -76,8 +76,20 @@ vi.mock('./api', () => ({
   },
 }));
 
+const shell = vi.hoisted(() => ({ mobile: false }));
 vi.mock('./mobile/useMobileShell', () => ({
-  useMobileShell: () => false,
+  useMobileShell: () => shell.mobile,
+}));
+
+vi.mock('./mobile/MobileApp', () => ({
+  default: ({ hybridThemeMode, onHybridThemeModeChange }: {
+    hybridThemeMode: string; onHybridThemeModeChange: (mode: 'light') => void;
+  }) => (
+    <div>
+      mobile-view <span data-testid="mobile-theme">{hybridThemeMode}</span>
+      <button type="button" onClick={() => onHybridThemeModeChange('light')}>pick light</button>
+    </div>
+  ),
 }));
 
 vi.mock('./components/Player', () => ({
@@ -178,6 +190,7 @@ describe('App sidebar', () => {
     expect(root.style.getPropertyValue('--bg')).toBe('#efe4cc');
     expect(root.style.getPropertyValue('--vu-face')).toBe('#f2c57a');
     expect(root.style.getPropertyValue('--on-accent')).toBe('#fff8ea');
+    expect(root.style.getPropertyValue('--on-accent-base')).toBe('#fff8ea');
     expect(container.querySelector('[data-vintage-stripes]')?.children).toHaveLength(4);
     // Active nav item is the teal crate-divider tab.
     expect(screen.getByRole('button', { name: 'Home' }).style.borderRadius).toBe('0 23px 23px 0');
@@ -186,6 +199,7 @@ describe('App sidebar', () => {
     // Nothing leaks once the Vintage shell is gone.
     expect(root.dataset.vintageStyle).toBeUndefined();
     expect(root.style.getPropertyValue('--vu-face')).toBe('');
+    expect(root.style.getPropertyValue('--on-accent-base')).toBe('');
   });
 
   it('takes the Vintage mode and style from the server and caches them locally', async () => {
@@ -197,6 +211,37 @@ describe('App sidebar', () => {
     });
     expect(window.localStorage.getItem(`${VINTAGE_STYLE_STORAGE_KEY}.u1`)).toBe('recordshop');
     expect(window.localStorage.getItem(`${HYBRID_THEME_MODE_STORAGE_KEY}.u1`)).toBe('vintage');
+  });
+
+  describe('on the mobile shell', () => {
+    beforeEach(() => { shell.mobile = true; });
+    afterEach(() => { shell.mobile = false; });
+
+    it('applies the saved theme and a new pick', async () => {
+      window.localStorage.setItem(`${HYBRID_THEME_MODE_STORAGE_KEY}.u1`, 'dark-classic');
+      render(<App />);
+
+      await waitFor(() => expect(screen.getByTestId('mobile-theme')).toHaveTextContent('dark-classic'));
+      const style = document.documentElement.style;
+      expect(style.getPropertyValue('--bg')).toBe('#141211');
+      expect(style.getPropertyValue('--surface-raised')).toBe('#231f1c');
+
+      fireEvent.click(screen.getByRole('button', { name: 'pick light' }));
+      expect(screen.getByTestId('mobile-theme')).toHaveTextContent('light');
+      expect(style.getPropertyValue('--bg')).toBe('#f7f5f2');
+      expect(style.getPropertyValue('--on-accent')).toBe('#ffffff');
+      expect(window.localStorage.getItem(`${HYBRID_THEME_MODE_STORAGE_KEY}.u1`)).toBe('light');
+    });
+
+    it('shows Dark for a user on the desktop-only Vintage theme and keeps their choice', async () => {
+      window.localStorage.setItem(`${HYBRID_THEME_MODE_STORAGE_KEY}.u1`, 'vintage');
+      render(<App />);
+
+      await waitFor(() => expect(screen.getByTestId('mobile-theme')).toHaveTextContent('dark'));
+      expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#0b0f17');
+      expect(document.documentElement.dataset.vintageStyle).toBeUndefined();
+      expect(window.localStorage.getItem(`${HYBRID_THEME_MODE_STORAGE_KEY}.u1`)).toBe('vintage');
+    });
   });
 
   it('keeps Dark free of Vintage tokens', async () => {

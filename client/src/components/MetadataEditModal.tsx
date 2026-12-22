@@ -343,7 +343,7 @@ export default function MetadataEditModal({ mode, entityId, initialData, onClose
               padding: '8px 18px',
               background: saving ? 'color-mix(in srgb, var(--accent) 50%, var(--surface))' : 'var(--accent)',
               border: 'none', borderRadius: 6,
-              color: '#fff', fontSize: 15, fontWeight: 700,
+              color: saving ? 'var(--text)' : 'var(--on-accent, #fff)', fontSize: 15, fontWeight: 700,
               cursor: saving ? 'not-allowed' : 'pointer',
               fontFamily: 'var(--font), monospace',
             }}

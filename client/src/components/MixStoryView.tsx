@@ -561,7 +561,7 @@ const S: Record<string, React.CSSProperties> = {
   metaItem: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' },
   metaIcon: { display: 'flex', color: 'var(--accent)', opacity: 0.85 },
   btn: { width: 34, height: 34, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text)', cursor: 'pointer', textDecoration: 'none' },
-  btnPrimary: { background: 'var(--accent)', borderColor: 'var(--accent)', color: '#fff' },
+  btnPrimary: { background: 'var(--accent)', borderColor: 'var(--accent)', color: 'var(--on-accent, #fff)' },
   empty: { padding: '48px 0', textAlign: 'center', color: 'var(--text-muted)' },
   infoBanner: { display: 'flex', alignItems: 'center', gap: 10, background: 'var(--surface-subtle)', border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 16, fontSize: 12, color: 'var(--text-muted)' },
   sectionTitle: { fontSize: 13, fontWeight: 600, color: 'var(--text)', margin: '18px 0 4px', display: 'flex', alignItems: 'center', gap: 8 },

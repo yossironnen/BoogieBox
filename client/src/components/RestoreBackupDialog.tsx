@@ -189,6 +189,6 @@ const S: Record<string, React.CSSProperties> = {
   },
   confirm: {
     minHeight: 40, padding: '8px 18px', border: 'none', borderRadius: 8, background: 'var(--danger, #f07b76)',
-    color: 'var(--on-accent, #fff)', fontSize: 15, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer',
+    color: 'var(--on-accent-base, #fff)', fontSize: 15, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer',
   },
 };

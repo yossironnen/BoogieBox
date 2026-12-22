@@ -6,6 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { api, getStreamDirect, setStreamDirect } from '../../api';
 import {
   HYBRID_THEME_MODES,
+  THEME_MODE_LABELS,
   hybridMobileContentStyles,
   type HybridThemeMode,
 } from '../../hybridPreview';
@@ -253,12 +254,12 @@ export default function MobileSettingsView({
                 <button
                   key={mode}
                   type="button"
-                  aria-label={`Use ${mode} theme`}
+                  aria-label={`Use ${THEME_MODE_LABELS[mode].toLowerCase()} theme`}
                   aria-pressed={active}
                   style={{ ...styles.modeButton, ...(active ? styles.modeButtonActive : null) }}
                   onClick={() => onHybridThemeModeChange?.(mode)}
                 >
-                  {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                  {THEME_MODE_LABELS[mode]}
                 </button>
               );
             })}
@@ -488,7 +489,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   modeGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
     gap: 6,
     padding: 4,
     border: '1px solid var(--divider-subtle)',

@@ -65,6 +65,7 @@ import {
   hybridSearchStyles,
   hybridShellStyles,
   HYBRID_THEME_MODES,
+  THEME_MODE_LABELS,
   HYBRID_SEMANTIC_TOKEN_KEYS,
   mountHybridFont,
   parseHybridPreview,
@@ -121,6 +122,9 @@ function applyHybridSemanticTokens(
     if (tokens) style.setProperty(key, tokens[key]);
     else style.removeProperty(key);
   }
+  // The theme's own value: useAdaptiveAccent replaces --on-accent to suit an artwork color.
+  if (tokens) style.setProperty('--on-accent-base', tokens['--on-accent']);
+  else style.removeProperty('--on-accent-base');
 }
 
 type ThemeSettings = Pick<AppSettings,
@@ -1099,13 +1103,13 @@ export default function App() {
     [],
   );
   const hybridPreviewActive = initialHybridPreview.enabled && !isMobileShell;
-  const hybridDesignActive = !isMobileShell;
   const [hybridPreviewMode, setHybridPreviewMode] = useState<HybridThemeMode>(initialHybridPreview.mode);
   const [hybridThemeMode, setHybridThemeMode] = useState<HybridThemeMode>('dark');
-  const activeHybridThemeMode = hybridPreviewActive ? hybridPreviewMode : hybridThemeMode;
+  const chosenThemeMode = hybridPreviewActive ? hybridPreviewMode : hybridThemeMode;
+  // Vintage restyles the desktop shell only: the mobile shell shows Dark instead.
+  const activeHybridThemeMode = isMobileShell && chosenThemeMode === 'vintage' ? 'dark' : chosenThemeMode;
   const [vintageStyle, setVintageStyle] = useState<VintageStyle>(DEFAULT_VINTAGE_STYLE);
-  // Vintage is a desktop-only theme mode; the mobile shell keeps its own look.
-  const activeVintage = hybridDesignActive && activeHybridThemeMode === 'vintage'
+  const activeVintage = activeHybridThemeMode === 'vintage'
     ? getVintageStyle(vintageStyle)
     : null;
   const [currentUser, setCurrentUser] = useState<AuthUser | null | 'loading'>('loading');
@@ -1250,26 +1254,18 @@ export default function App() {
   const themeSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Apply the approved Hybrid foundation without overwriting saved Custom values.
-  useEffect(() => {
-    if (!hybridDesignActive) return undefined;
-    return mountHybridFont();
-  }, [hybridDesignActive]);
+  useEffect(() => mountHybridFont(), []);
 
   useEffect(() => {
-    const activeSettings = hybridDesignActive
-      ? resolveHybridThemeSettings(settings, activeHybridThemeMode, vintageStyle)
-      : settings;
-    applyTheme(activeSettings);
-    applyHybridSemanticTokens(
-      hybridDesignActive ? getHybridSemanticTokens(settings, activeHybridThemeMode, vintageStyle) : null,
-    );
+    applyTheme(resolveHybridThemeSettings(settings, activeHybridThemeMode, vintageStyle));
+    applyHybridSemanticTokens(getHybridSemanticTokens(settings, activeHybridThemeMode, vintageStyle));
     // Always written (or cleared) so vintage tokens never leak into Light/Dark/Custom.
     applyVintageTokens(activeVintage);
     return () => {
-      if (hybridDesignActive) applyHybridSemanticTokens(null);
+      applyHybridSemanticTokens(null);
       applyVintageTokens(null);
     };
-  }, [activeHybridThemeMode, activeVintage, hybridDesignActive, settings, vintageStyle]);
+  }, [activeHybridThemeMode, activeVintage, settings, vintageStyle]);
 
   useEffect(() => {
     if (activeVintage) void mountVintageFonts(activeVintage);
@@ -1657,13 +1653,13 @@ export default function App() {
   const sidebarRowStyles: SidebarRowStyles = {
     row: {
       ...S.navItem,
-      ...(hybridDesignActive ? hybridShellStyles.navItem : {}),
+      ...hybridShellStyles.navItem,
       ...(sidebarCollapsed ? S.navItemCollapsed : {}),
       ...(activeVintage && !sidebarCollapsed ? activeVintage.styles.navItem : {}),
     },
     rowActive: {
       ...S.navItemActive,
-      ...(hybridDesignActive ? hybridShellStyles.navItemActive : {}),
+      ...hybridShellStyles.navItemActive,
       ...(activeVintage
         ? (sidebarCollapsed ? activeVintage.styles.navItemActiveCollapsed : activeVintage.styles.navItemActive)
         : {}),
@@ -1753,7 +1749,7 @@ export default function App() {
         libraries={libraries}
         stats={stats}
         settings={settings}
-        hybridThemeMode={hybridThemeMode}
+        hybridThemeMode={activeHybridThemeMode}
         adaptiveAccentEnabled={adaptiveAccentEnabled}
         hideCompilationOnlyArtists={hideCompilationOnlyArtists}
         ffmpegAvailable={ffmpegAvailable}
@@ -1814,7 +1810,7 @@ export default function App() {
       data-ui-theme={activeHybridThemeMode}
       data-ui-preview={hybridPreviewActive ? 'hybrid' : undefined}
       data-ui-preview-theme={hybridPreviewActive ? hybridPreviewMode : undefined}
-      style={{ ...S.root, ...(hybridDesignActive ? hybridShellStyles.root : {}) }}
+      style={{ ...S.root, ...hybridShellStyles.root }}
     >
       {hybridPreviewActive && (
         <div style={hybridShellStyles.previewBar} aria-label="Hybrid preview controls">
@@ -1831,7 +1827,7 @@ export default function App() {
                 }}
                 onClick={() => selectHybridPreviewMode(mode)}
               >
-                {mode.charAt(0).toUpperCase() + mode.slice(1)}
+                {THEME_MODE_LABELS[mode]}
               </button>
             ))}
           </div>
@@ -1855,7 +1851,7 @@ export default function App() {
         {/* Sidebar */}
         <aside style={{
           ...S.sidebar,
-          ...(hybridDesignActive ? hybridShellStyles.sidebar : {}),
+          ...hybridShellStyles.sidebar,
           ...(activeVintage ? activeVintage.styles.sidebar : {}),
           ...(view === 'settings' ? S.sidebarSettings : {}),
           ...(sidebarCollapsed ? S.sidebarCollapsed : {}),
@@ -1863,7 +1859,7 @@ export default function App() {
           <div
             style={{
               ...S.logo,
-              ...(hybridDesignActive ? hybridShellStyles.logo : {}),
+              ...hybridShellStyles.logo,
               ...(sidebarCollapsed ? S.logoCollapsed : {}),
             }}
             title={`BoogieBox v${serverVersion ?? APP_VERSION}`}
@@ -2027,7 +2023,7 @@ export default function App() {
         {/* Main */}
         <main style={{
           ...S.main,
-          ...(hybridDesignActive ? hybridShellStyles.main : {}),
+          ...hybridShellStyles.main,
           ...(activeVintage ? activeVintage.styles.main : {}),
         }}>
           {view === 'home'      && (
@@ -2096,7 +2092,7 @@ export default function App() {
                   playTrack(tracks[0], tracks, { type: 'playlist', id: playlist.id, rememberProgress: !!playlist.remember_progress });
                 }
               }}
-              hybridDesign={hybridDesignActive}
+              hybridDesign
             />
           )}
           {view === 'search'    && (
@@ -2122,7 +2118,7 @@ export default function App() {
                 openAlbumsRequest={browseOpenAlbumsRequest}
                 resetRequest={browseResetRequest}
                 adaptiveAccentEnabled={effectiveAdaptiveAccent}
-                hybridPreview={hybridDesignActive}
+                hybridPreview
                 hideCompilationOnlyArtists={hideCompilationOnlyArtists}
                 canEditMetadata={currentUser.role === 'admin' || currentUser.canEditMetadata}
                 isAdmin={currentUser.role === 'admin'}
@@ -2212,7 +2208,7 @@ export default function App() {
         loudnessPreampDb={loudness.preampDb}
         onPlaybackSnapshotChange={handlePlaybackSnapshot}
         onTransportControlsChange={setTransportControls}
-        hybridPreview={hybridDesignActive}
+        hybridPreview
         adaptiveAccentEnabled={effectiveAdaptiveAccent}
         shuffled={shuffleRepeat.shuffled}
         repeatMode={shuffleRepeat.repeatMode}
@@ -2558,7 +2554,7 @@ const S: Record<string, React.CSSProperties> = {
   panelTitle: { fontSize: 20, fontWeight: 700, marginBottom: 20, color: 'var(--text)' },
   addForm: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' },
   input: { flex: 1, backgroundColor: 'var(--bg)', border: '1px solid var(--border)', color: 'var(--text)', borderRadius: 6, padding: '8px 12px', fontSize: 15, fontFamily: 'inherit', outline: 'none' },
-  btnPrimary: { display: 'flex', alignItems: 'center', gap: 6, backgroundColor: 'var(--accent)', color: '#fff', border: 'none', borderRadius: 6, padding: '8px 16px', cursor: 'pointer', fontSize: 15, fontFamily: 'inherit', fontWeight: 600 },
+  btnPrimary: { display: 'flex', alignItems: 'center', gap: 6, backgroundColor: 'var(--accent)', color: 'var(--on-accent, #fff)', border: 'none', borderRadius: 6, padding: '8px 16px', cursor: 'pointer', fontSize: 15, fontFamily: 'inherit', fontWeight: 600 },
   btnSecondary: { display: 'flex', alignItems: 'center', gap: 6, backgroundColor: 'var(--bg)', color: 'var(--text-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 12px', cursor: 'pointer', fontSize: 14, fontFamily: 'inherit' },
   btnDanger: { display: 'flex', alignItems: 'center', backgroundColor: 'transparent', color: 'var(--text-muted)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', cursor: 'pointer' },
   errorMsg: { color: '#ef4444', marginTop: 8, fontSize: 14 },
