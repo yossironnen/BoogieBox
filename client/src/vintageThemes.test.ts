@@ -83,6 +83,8 @@ describe.each(ALL_STYLES.map((def) => [def.id, def] as const))('vintage style %s
     expect(contrastRatio(dock['--text'], dock['--bg'])).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(dock['--text-muted'], dock['--bg'])).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(dock['--accent'], dock['--bg'])).toBeGreaterThanOrEqual(4.5);
+    // Bass row of the Sonic Fingerprint panel.
+    expect(contrastRatio(dock['--info'], dock['--surface-raised'])).toBeGreaterThanOrEqual(3);
     // Play button glyph on its face.
     const scope = { ...getVintagePageVars(def), ...def.tokens, ...dock };
     const play = def.styles.dockPlayBtn;

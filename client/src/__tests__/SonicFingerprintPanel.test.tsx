@@ -7,6 +7,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 import SonicFingerprintPanel from '../components/SonicFingerprintPanel';
 import type { SonicFingerprint } from '../types';
+import { HYBRID_SEMANTIC_TOKEN_KEYS } from '../hybridPreview';
 
 const makeFingerprint = (overrides?: Partial<SonicFingerprint>): SonicFingerprint => ({
   trackId: 'track-1',
@@ -67,6 +68,25 @@ describe('SonicFingerprintPanel', () => {
     expect(screen.getByTestId('stem-row-vocals')).toBeInTheDocument();
     expect(screen.getByTestId('stem-row-drums')).toBeInTheDocument();
     expect(screen.getByTestId('stem-row-bass')).toBeInTheDocument();
+  });
+
+  it('colours every stem row with a colour the themes define', () => {
+    render(
+      <SonicFingerprintPanel
+        fingerprint={makeFingerprint()}
+        waveformPoints={null}
+        waveformStatus="missing"
+        duration={210}
+        currentTime={0}
+        onSeek={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    for (const stem of ['vocals', 'drums', 'bass']) {
+      const label = screen.getByTestId(`stem-row-${stem}`).querySelector('span');
+      const token = /^var\((--[\w-]+)\)$/.exec(label?.style.color ?? '')?.[1];
+      expect(HYBRID_SEMANTIC_TOKEN_KEYS).toContain(token);
+    }
   });
 
   it('renders stem rows without energy curve', () => {

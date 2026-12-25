@@ -1295,27 +1295,24 @@ export default function App() {
     api.userSettings.update({ uiVintageStyle: style }).catch(() => {});
   }, [currentUser]);
 
-  // Persist appearance per-user: localStorage for instant load, server for cross-browser sync.
-  useEffect(() => {
+  // Per-user preferences are saved only when the user changes them (localStorage for instant load, server
+  // for cross-browser sync). Saving from an effect would write the defaults over the saved values at sign-in.
+  const changeSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
     if (!currentUser || currentUser === 'loading') return;
-    const userId = (currentUser as AuthUser).id;
-    saveThemeToStorage(settings, userId);
+    saveThemeToStorage(next, (currentUser as AuthUser).id);
     if (themeSaveTimerRef.current) clearTimeout(themeSaveTimerRef.current);
     themeSaveTimerRef.current = setTimeout(() => {
-      api.userSettings.update({ theme: JSON.stringify(extractThemeSettings(settings)) }).catch(() => {});
+      api.userSettings.update({ theme: JSON.stringify(extractThemeSettings(next)) }).catch(() => {});
     }, 1000);
-  }, [currentUser, settings]);
+  }, [currentUser]);
 
-  useEffect(() => {
+  const changeAdaptiveAccent = useCallback((enabled: boolean) => {
+    setAdaptiveAccentEnabled(enabled);
     if (!currentUser || currentUser === 'loading') return;
-    saveAdaptiveAccentToStorage(adaptiveAccentEnabled, (currentUser as AuthUser).id);
-    api.userSettings.update({ adaptiveAccent: String(adaptiveAccentEnabled) }).catch(() => {});
-  }, [adaptiveAccentEnabled, currentUser]);
-
-  useEffect(() => {
-    if (!currentUser || currentUser === 'loading') return;
-    api.userSettings.update({ hideCompilationOnlyArtists: String(hideCompilationOnlyArtists) }).catch(() => {});
-  }, [hideCompilationOnlyArtists, currentUser]);
+    saveAdaptiveAccentToStorage(enabled, (currentUser as AuthUser).id);
+    api.userSettings.update({ adaptiveAccent: String(enabled) }).catch(() => {});
+  }, [currentUser]);
 
   // Vinyl on/off is a live playback toggle, shared across users on this device.
   useEffect(() => {
@@ -1357,25 +1354,28 @@ export default function App() {
     return () => window.removeEventListener(JOURNEY_EVENT, onJourney);
   }, []);
 
-  // Vinyl mode preferences (hardcore/needle-drop/analog FX) are per-user: localStorage for instant
-  // load, server for cross-browser sync.
-  useEffect(() => {
-    if (!currentUser || currentUser === 'loading') return;
-    const userId = (currentUser as AuthUser).id;
+  // Vinyl mode preferences (hardcore/needle-drop/analog FX) are per-user.
+  const changeVinylPrefs = (change: Partial<VinylPrefs>) => {
     const prefs: VinylPrefs = {
       hardcore: vinylHardcore,
       needleDrop: vinylNeedleDrop,
       analogFxDisabled: vinylAnalogFxDisabled,
       needleDropIntensity: vinylNeedleDropIntensity,
+      ...change,
     };
-    saveVinylPrefsToStorage(prefs, userId);
+    setVinylHardcore(prefs.hardcore);
+    setVinylNeedleDrop(prefs.needleDrop);
+    setVinylAnalogFxDisabled(prefs.analogFxDisabled);
+    setVinylNeedleDropIntensity(prefs.needleDropIntensity);
+    if (!currentUser || currentUser === 'loading') return;
+    saveVinylPrefsToStorage(prefs, (currentUser as AuthUser).id);
     api.userSettings.update({
-      vinylHardcore: String(vinylHardcore),
-      vinylNeedleDrop: String(vinylNeedleDrop),
-      vinylAnalogFxDisabled: String(vinylAnalogFxDisabled),
-      vinylNeedleDropIntensity: String(vinylNeedleDropIntensity),
+      vinylHardcore: String(prefs.hardcore),
+      vinylNeedleDrop: String(prefs.needleDrop),
+      vinylAnalogFxDisabled: String(prefs.analogFxDisabled),
+      vinylNeedleDropIntensity: String(prefs.needleDropIntensity),
     }).catch(() => {});
-  }, [currentUser, vinylHardcore, vinylNeedleDrop, vinylAnalogFxDisabled, vinylNeedleDropIntensity]);
+  };
 
   // Favourites (hearts) belong to the signed-in user.
   const favouritesUserId = currentUser && currentUser !== 'loading' ? String(currentUser.id) : null;
@@ -1770,14 +1770,14 @@ export default function App() {
         onReplaceUpcoming={replaceUpcoming}
         onPlayRadioStation={playRadioStation}
         onConsumeOpenPlaylist={() => setOpenPlaylistRequest(null)}
-        onSettingsChange={setSettings}
+        onSettingsChange={changeSettings}
         onHybridThemeModeChange={selectHybridThemeMode}
-        onAdaptiveAccentEnabledChange={setAdaptiveAccentEnabled}
+        onAdaptiveAccentEnabledChange={changeAdaptiveAccent}
         onPlaybackModeChange={setPlaybackMode}
-        onVinylHardcoreChange={setVinylHardcore}
-        onVinylNeedleDropChange={setVinylNeedleDrop}
-        onVinylAnalogFxDisabledChange={setVinylAnalogFxDisabled}
-        onVinylNeedleDropIntensityChange={setVinylNeedleDropIntensity}
+        onVinylHardcoreChange={(hardcore) => changeVinylPrefs({ hardcore })}
+        onVinylNeedleDropChange={(needleDrop) => changeVinylPrefs({ needleDrop })}
+        onVinylAnalogFxDisabledChange={(analogFxDisabled) => changeVinylPrefs({ analogFxDisabled })}
+        onVinylNeedleDropIntensityChange={(needleDropIntensity) => changeVinylPrefs({ needleDropIntensity })}
       />
       </React.Suspense>
       {soundsLikeRequest && (
@@ -2163,24 +2163,24 @@ export default function App() {
               settings={settings}
               libraries={libraries}
               onLibrariesRefresh={refresh}
-              onSettingsChange={setSettings}
+              onSettingsChange={changeSettings}
               onStreamDirectChange={setStreamDirect}
               loudness={loudness}
               onLoudnessChange={changeLoudness}
               adaptiveAccentEnabled={adaptiveAccentEnabled}
-              onAdaptiveAccentEnabledChange={setAdaptiveAccentEnabled}
+              onAdaptiveAccentEnabledChange={changeAdaptiveAccent}
               hybridThemeMode={hybridThemeMode}
               onHybridThemeModeChange={selectHybridThemeMode}
               vintageStyle={vintageStyle}
               onVintageStyleChange={selectVintageStyle}
               vinylHardcore={vinylHardcore}
-              onVinylHardcoreChange={setVinylHardcore}
+              onVinylHardcoreChange={(hardcore) => changeVinylPrefs({ hardcore })}
               vinylNeedleDrop={vinylNeedleDrop}
-              onVinylNeedleDropChange={setVinylNeedleDrop}
+              onVinylNeedleDropChange={(needleDrop) => changeVinylPrefs({ needleDrop })}
               vinylAnalogFxDisabled={vinylAnalogFxDisabled}
-              onVinylAnalogFxDisabledChange={setVinylAnalogFxDisabled}
+              onVinylAnalogFxDisabledChange={(analogFxDisabled) => changeVinylPrefs({ analogFxDisabled })}
               vinylNeedleDropIntensity={vinylNeedleDropIntensity}
-              onVinylNeedleDropIntensityChange={setVinylNeedleDropIntensity}
+              onVinylNeedleDropIntensityChange={(needleDropIntensity) => changeVinylPrefs({ needleDropIntensity })}
               sectionRequest={settingsSectionRequest}
               sidebarSlot={settingsSidebarSlot}
               sidebarCollapsed={sidebarCollapsed}

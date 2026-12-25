@@ -672,10 +672,13 @@ function waveStyleLabel(s: WaveStyle): string {
   return 'FILL';
 }
 
+/** Meter shown until the user picks one (the choice is kept in localStorage `vizMode`). */
+const DEFAULT_VIZ_MODE: VizMode = 'needle';
+
 /** Normalize Viz Mode is part of this module's public API. */
 export function normalizeVizMode(value: string | null | undefined): VizMode {
   if (value === 'needle' || value === 'hifi' || value === 'wave' || value === 'bars') return value;
-  return 'bars';
+  return DEFAULT_VIZ_MODE;
 }
 
 /** Get Next Viz Mode is part of this module's public API. */
@@ -2229,7 +2232,7 @@ export default function Player({
   }, [headless]);
   const showMeters = shouldShowDockMeters(dockWidth);
   const [vizMode,     setVizMode]     = useState<VizMode>(() => {
-    try { return normalizeVizMode(localStorage.getItem('vizMode')); } catch { return 'bars'; }
+    try { return normalizeVizMode(localStorage.getItem('vizMode')); } catch { return DEFAULT_VIZ_MODE; }
   });
   const seekValueRef = useRef(0);
   const waveformPollRef = useRef<number | null>(null);

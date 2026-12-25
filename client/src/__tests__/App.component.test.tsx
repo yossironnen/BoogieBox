@@ -6,7 +6,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import App, { THEME_STORAGE_KEY, sortSearchTracks } from '../App';
+import App, { ADAPTIVE_ACCENT_STORAGE_KEY, THEME_STORAGE_KEY, sortSearchTracks } from '../App';
 import { DEFAULT_SETTINGS } from '../types';
 
 const { apiMock, getStreamDirectMock, openContextMenuMock, kebabPropsMock } = vi.hoisted(() => ({
@@ -537,6 +537,39 @@ describe('App component flows', () => {
     fireEvent.click(screen.getByText('home-open-playlists'));
     expect(await screen.findByTestId('playlists-view')).toBeInTheDocument();
   });
+
+  it('keeps saved preferences at sign-in and saves them only when the user changes them', async () => {
+    const saved = {
+      adaptiveAccent: 'false',
+      vinylHardcore: 'true',
+      vinylNeedleDrop: 'true',
+      vinylAnalogFxDisabled: 'false',
+      vinylNeedleDropIntensity: '0.4',
+      theme: JSON.stringify({ colorAccent: '#123456' }),
+    };
+    window.localStorage.clear();
+    window.localStorage.setItem(`${ADAPTIVE_ACCENT_STORAGE_KEY}.u1`, 'false');
+    apiMock.userSettings.get.mockResolvedValue(saved);
+    render(<App />);
+    await screen.findByTestId('home-view');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1200)); });
+    expect(apiMock.userSettings.update).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(`${ADAPTIVE_ACCENT_STORAGE_KEY}.u1`)).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(await screen.findByText('set-adaptive'));
+    expect(apiMock.userSettings.update).toHaveBeenLastCalledWith({ adaptiveAccent: 'false' });
+    fireEvent.click(screen.getByText('set-analog-off'));
+    // The other vinyl preferences keep their saved values.
+    expect(apiMock.userSettings.update).toHaveBeenLastCalledWith({
+      vinylHardcore: 'true',
+      vinylNeedleDrop: 'true',
+      vinylAnalogFxDisabled: 'true',
+      vinylNeedleDropIntensity: '0.4',
+    });
+    fireEvent.click(screen.getByText('change-settings'));
+    await waitFor(() => expect(apiMock.userSettings.update).toHaveBeenLastCalledWith({ theme: expect.any(String) }), { timeout: 2000 });
+  }, 10000);
 
   it('executes Browse, Settings, and Player callback state flows', async () => {
     render(<App />);

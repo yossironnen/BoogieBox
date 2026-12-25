@@ -312,9 +312,9 @@ describe('viz mode helpers', () => {
     expect(normalizeVizMode('needle')).toBe('needle');
     expect(normalizeVizMode('hifi')).toBe('hifi');
     expect(normalizeVizMode('wave')).toBe('wave');
-    expect(normalizeVizMode('tube')).toBe('bars'); // legacy value falls back
-    expect(normalizeVizMode('unknown')).toBe('bars');
-    expect(normalizeVizMode(null)).toBe('bars');
+    expect(normalizeVizMode('tube')).toBe('needle'); // legacy value falls back
+    expect(normalizeVizMode('unknown')).toBe('needle');
+    expect(normalizeVizMode(null)).toBe('needle');
   });
 
   it('cycles visualizer modes bars -> needle -> hifi -> wave -> bars', () => {

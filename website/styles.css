@@ -345,7 +345,13 @@ h2 {
   order: 1;
 }
 
-.spotlight-eyebrow-pink {
+/* .spotlight p sets the muted text colour, so the labels need the extra class to win. */
+.spotlight .eyebrow {
+  color: var(--cyan);
+}
+
+.spotlight-eyebrow-pink,
+.spotlight .spotlight-eyebrow-pink {
   color: var(--accent);
 }
 
@@ -501,6 +507,10 @@ h2 {
 .gallery .image-button img {
   height: 100%;
   object-fit: cover;
+}
+
+.gallery-strip .image-button img {
+  object-fit: contain;
 }
 
 .gallery-mobile .image-button img {
@@ -660,7 +670,7 @@ footer div {
   }
 
   h1 {
-    font-size: clamp(62px, 22vw, 96px);
+    font-size: clamp(56px, 19vw, 96px);
   }
 
   .intro,

@@ -24,7 +24,13 @@ Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSu
 
 ### Artist Page
 
-![Artist detail page](docs/Screenshots/artist_page.png)
+![Artist page with a bio, listener stats, and Top 5 Songs](docs/Screenshots/artist_page.png)
+
+![Artist albums as cover tiles](docs/Screenshots/artist_album_tiles.png)
+
+### Sonically Similar Albums
+
+![Albums that sound like Portishead's Dummy](docs/Screenshots/sonically_similar_albums.png)
 
 ### BoogieMix
 
@@ -58,11 +64,13 @@ Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSu
 
 ### Mobile Playback
 
-![Mobile playback](docs/Screenshots/mobile_playback.png)
+<img src="docs/Screenshots/mobile_playback.png" alt="Mobile playback" width="375">
 
 ### Themes
 
-![BoogieBox themes](docs/Screenshots/themes.png)
+![Home in the Dark (classic) theme](docs/Screenshots/home_dark_classic.png)
+
+![Home in the Record Shop '74 vintage theme](docs/Screenshots/themes.png)
 
 ### Library Settings
 

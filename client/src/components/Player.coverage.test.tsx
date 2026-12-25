@@ -243,9 +243,10 @@ describe('Player comprehensive behavior', () => {
     expect(localStorage.getItem('vizMode')).toBe('wave');
   });
 
-  it('falls back to the bar meter when the stored visualizer mode is invalid', async () => {
+  it.each([['nothing is stored', null], ['the stored mode is invalid', 'tube']])('shows the needle meter when %s', async (_case, stored) => {
     const { context } = installAudioContext();
-    localStorage.setItem('vizMode', 'tube');
+    localStorage.removeItem('vizMode');
+    if (stored) localStorage.setItem('vizMode', stored);
     const state: PlayerState = {
       queue: [track('1')],
       currentIndex: 0,
@@ -256,7 +257,7 @@ describe('Player comprehensive behavior', () => {
 
     await waitFor(() => expect(context.createAnalyser).toHaveBeenCalled());
     const selector = screen.getByRole('group', { name: 'Visualizer mode' });
-    expect(within(selector).getByRole('button', { name: 'Bar meter' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(selector).getByRole('button', { name: 'Needle meter' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('renders a multi-tile collage in the playbar for a BoogieMix track, and a single image for a normal track', () => {
