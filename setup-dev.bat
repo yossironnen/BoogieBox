@@ -63,7 +63,7 @@ if errorlevel 2 (
     if errorlevel 1 exit /b 1
 )
 
-call :ask "Configure Rust stable MSVC toolchain" Y
+call :ask "Install or update the Rust stable MSVC toolchain" Y
 if errorlevel 2 (
     call :configure_rust
     if errorlevel 1 exit /b 1
@@ -235,6 +235,9 @@ if errorlevel 1 (
     exit /b 1
 )
 rustup default stable-msvc
+if errorlevel 1 exit /b 1
+REM An installed stable toolchain stays at its old version until updated; the desktop crates need Rust 1.97+.
+rustup update stable
 if errorlevel 1 exit /b 1
 rustup component add rustfmt clippy
 if errorlevel 1 exit /b 1
