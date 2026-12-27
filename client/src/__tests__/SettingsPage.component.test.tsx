@@ -20,6 +20,7 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     updates: { status: () => Promise.resolve({ enabled: true, currentVersion: '0.0.0', latest: null, updateAvailable: false, checkedAt: null }), check: () => Promise.reject(new Error('not in this test')) },
     crossfade: { config: vi.fn() },
     waveforms: { status: vi.fn(), runMap: vi.fn() },
+    bpm: { status: vi.fn(), run: vi.fn() },
     integrations: {
       spotifyTest: vi.fn(),
       providerOrder: vi.fn(() => Promise.resolve({ mode: 'auto', kinds: [] })),
@@ -562,6 +563,26 @@ describe('SettingsPage component flows', () => {
       waveforms: { text: '99%' },
       dlna: { text: 'Running' },
     });
+  });
+
+  it('shows a running BPM analysis and holds back a second one', async () => {
+    apiMock.bpm.status.mockResolvedValue({
+      enabled: true, backgroundEnabled: true, frequencyHours: 2, lastRun: '2026-12-27 14:25:48', nextRun: '2026-12-27 16:25:48',
+      spotifyFallbackEnabled: false, totalTracks: 100, analyzedTracks: 40, missingTracks: 60,
+      inProgress: true, activeRun: { processed: 30, analyzed: 29, skipped: 1, errors: 0 },
+    });
+    render(
+        <SettingsPage
+          currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+          onLogout={() => {}}
+          settings={DEFAULT_SETTINGS}
+          onSettingsChange={() => {}}
+        />
+      );
+    openAdvanced('BPM analysis');
+    expect(await screen.findByText('Next run: Running now')).toBeInTheDocument();
+    expect(screen.getByText('In progress: 30 processed, 29 analyzed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run BPM Analysis' })).toBeDisabled();
   });
 
   it('shows icon-only rows, named for screen readers, in the collapsed left bar', () => {

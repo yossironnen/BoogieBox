@@ -327,6 +327,46 @@ pub fn mood_bucket_of(tag: &str) -> Option<&'static str> {
     classify(tag).bucket
 }
 
+/// File genres that say nothing about the music.
+const EMPTY_GENRES: &[&str] = &[
+    "other",
+    "others",
+    "unknown",
+    "unknown genre",
+    "misc",
+    "miscellaneous",
+    "various",
+    "genre",
+    "none",
+    "n/a",
+    "music",
+    "default",
+    "undefined",
+];
+
+/// The tags in a file's genre text, in the same spelling as provider tags: "Progressive House, Deep House"
+/// or "Electronic: Trip Hop" name several.
+pub fn file_genre_tags(genre: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if EMPTY_GENRES.contains(&genre.trim().to_lowercase().as_str()) {
+        return out;
+    }
+    for part in genre.split([',', ';', '/', '|', ':', '\\', '\0']) {
+        let Some(tag) = normalize_tag(part, &[]) else {
+            continue;
+        };
+        // "(17)" is an ID3v1 genre number, not a name.
+        if tag.chars().any(char::is_alphabetic)
+            && !EMPTY_GENRES.contains(&tag.as_str())
+            && classify(&tag).kind != TagKind::Era
+            && !out.contains(&tag)
+        {
+            out.push(tag);
+        }
+    }
+    out
+}
+
 /// Every raw tag that maps to `bucket` (used to count how many tracks can
 /// serve a mood).
 pub fn tags_for_bucket(bucket: &str) -> Vec<String> {
@@ -400,6 +440,39 @@ mod tests {
     #[test]
     fn smart_playlist_mood_pills_know_the_same_buckets() {
         assert_eq!(boogiebox_db::smart_steer::MOOD_BUCKETS, MOOD_BUCKETS);
+    }
+
+    #[test]
+    fn file_genres_split_into_provider_spelled_tags() {
+        assert_eq!(
+            file_genre_tags("Progressive House, Deep House; progressive house"),
+            vec!["progressive house", "deep house"]
+        );
+        assert_eq!(
+            file_genre_tags("Electronic: Trip Hop"),
+            vec!["electronic", "trip-hop"]
+        );
+        assert_eq!(
+            file_genre_tags("Electronic/Funk / Soul/Pop"),
+            vec!["electronic", "funk", "soul", "pop"]
+        );
+        assert_eq!(
+            file_genre_tags("Melodic House & Techno"),
+            vec!["melodic house & techno"]
+        );
+        for nothing in [
+            "",
+            " ",
+            "Other",
+            "Unknown Genre",
+            "N/A",
+            "Misc",
+            "1998",
+            "(17)",
+            "80s",
+        ] {
+            assert!(file_genre_tags(nothing).is_empty(), "{nothing:?}");
+        }
     }
 
     #[test]

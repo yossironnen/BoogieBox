@@ -7,17 +7,17 @@ use crate::{
     },
     image_thumb::generate_thumbnail,
     providers::{
-        download_image, fetch_lrclib_lyrics, fetch_lyricsovh, get_spotify_access_token,
+        ask_lrclib_lyrics, ask_lyricsovh, download_image, get_spotify_access_token,
         search_deezer_artist_match, search_discogs_artist_match,
-        search_spotify_artist_match_with_token, ArtistProviderMatch,
+        search_spotify_artist_match_with_token, ArtistProviderMatch, LyricsAnswer,
     },
     tag_taxonomy::normalize_tag,
     DbPool,
 };
 use boogiebox_db::{
     artwork::{
-        get_album_for_art, get_artist_for_art, get_setting, get_track_for_lyrics,
-        upsert_cached_lyrics,
+        get_album_for_art, get_artist_for_art, get_setting, save_lyrics_miss,
+        tracks_needing_lyrics, upsert_cached_lyrics, TrackNeedingLyrics,
     },
     jobs::{ClaimedPostScanJob, JobError, PostScanLane},
     music::{
@@ -27,15 +27,39 @@ use boogiebox_db::{
     },
 };
 use reqwest::Client;
-use rusqlite::OptionalExtension;
 use std::{
+    future::Future,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 const ARTIST_THUMB_SIZES: &[u32] = &[300, 800];
 const ALBUM_THUMB_SIZES: &[u32] = &[300, 800];
+
+/// How often a running job reports that it is alive. Well under the shortest stale timeout, so a long job is
+/// never marked failed, and a second one started beside it, while it still works.
+const JOB_HEARTBEAT: Duration = Duration::from_secs(60);
+
+/// How long one lyrics run may take before the other follow-up jobs get their turn.
+const LYRICS_RUN_BUDGET: Duration = Duration::from_secs(15 * 60);
+
+/// How long a song no provider has lyrics for is left alone.
+const LYRICS_MISS_DAYS: i64 = 30;
+
+/// The same when only LRCLIB answered.
+const LYRICS_PARTIAL_MISS_DAYS: i64 = 7;
+
+/// A lyrics provider that fails this many times in a row is not asked again in the same run.
+const LYRICS_MAX_FAILURES: u32 = 5;
+
+/// How a follow-up job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JobOutcome {
+    Done,
+    /// Its time was up with work left; it goes back to the end of the queue.
+    OutOfTime,
+}
 
 /// Default between-item delay shared by the post-scan lanes that call an
 /// external provider once (or a couple of times) per artist/album/track — a
@@ -132,16 +156,23 @@ async fn run_one_pending_post_scan_in_lane(state: &PostScanState, lane: PostScan
         claimed.job_type,
         claimed.job_id
     );
-    let result = process_post_scan_job(state, &claimed).await;
-    let failed_msg = result.as_ref().err().map(|e| e.to_string());
+    let result = with_heartbeat(
+        &state.db,
+        &claimed.job_id,
+        JOB_HEARTBEAT,
+        process_post_scan_job(state, &claimed),
+    )
+    .await;
+    let finished = result.as_ref().map(|o| *o).map_err(|e| e.to_string());
 
     let db = state.db.clone();
     let job_id = claimed.job_id.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-        match failed_msg {
-            None => boogiebox_db::jobs::mark_post_scan_done(&conn, &job_id),
-            Some(ref msg) => boogiebox_db::jobs::mark_post_scan_failed(&conn, &job_id, msg),
+        match finished {
+            Ok(JobOutcome::Done) => boogiebox_db::jobs::mark_post_scan_done(&conn, &job_id),
+            Ok(JobOutcome::OutOfTime) => boogiebox_db::jobs::requeue_post_scan_job(&conn, &job_id),
+            Err(ref msg) => boogiebox_db::jobs::mark_post_scan_failed(&conn, &job_id, msg),
         }
     })
     .await;
@@ -151,22 +182,37 @@ async fn run_one_pending_post_scan_in_lane(state: &PostScanState, lane: PostScan
     }
 }
 
+/// Runs `work`, marking the job alive every `every` until it ends.
+async fn with_heartbeat<T>(
+    db: &DbPool,
+    job_id: &EntityId,
+    every: Duration,
+    work: impl Future<Output = T>,
+) -> T {
+    tokio::pin!(work);
+    let mut beat = tokio::time::interval(every);
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            result = &mut work => return result,
+            _ = beat.tick() => {
+                let db = db.clone();
+                let job_id = job_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+                    boogiebox_db::jobs::touch_post_scan_job(&conn, &job_id)
+                })
+                .await;
+            }
+        }
+    }
+}
+
 async fn process_post_scan_job(
     state: &PostScanState,
     job: &ClaimedPostScanJob,
-) -> Result<(), JobError> {
-    // Heartbeat
-    {
-        let db = state.db.clone();
-        let job_id = job.job_id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            boogiebox_db::jobs::touch_post_scan_job(&conn, &job_id)
-        })
-        .await;
-    }
-
-    match job.job_type.as_str() {
+) -> Result<JobOutcome, JobError> {
+    let finished = match job.job_type.as_str() {
         "refresh_library_mappings" => {
             let db = state.db.clone();
             let library_id = job.library_id.clone();
@@ -193,13 +239,20 @@ async fn process_post_scan_job(
             .await
         }
         "warm_track_lyrics" => {
-            run_warm_track_lyrics(state, &job.library_id, job.payload.as_deref()).await
+            return run_warm_track_lyrics(
+                state,
+                &job.library_id,
+                job.payload.as_deref(),
+                LYRICS_RUN_BUDGET,
+            )
+            .await;
         }
         // Album details moved to the metadata scheduler (`album_details`, ADR-0016); jobs queued by older builds
         // finish here without work.
         "sync_discogs_album_metadata" => Ok(()),
         other => Err(JobError::UnsupportedPostScanJob(other.to_owned())),
-    }
+    };
+    finished.map(|()| JobOutcome::Done)
 }
 
 // -- Helpers -------------------------------------------------------------------
@@ -682,96 +735,118 @@ async fn finalize_pending_identity_lock(db: &DbPool, artist_id: &EntityId) {
 
 // -- warm_track_lyrics ---------------------------------------------------------
 
+/// Looks up lyrics for the library's tracks that have none, until `budget` is used up. Found lyrics and songs
+/// without any are both remembered, so the next run continues with the rest.
 async fn run_warm_track_lyrics(
     state: &PostScanState,
     library_id: &EntityId,
     payload: Option<&str>,
-) -> Result<(), JobError> {
-    let track_ids = parse_entity_ids_from_payload(payload, "trackIds");
-    let track_ids = if track_ids.is_empty() {
-        get_library_entity_ids(
-            &state.db,
-            "SELECT id FROM tracks WHERE library_id=?1",
-            library_id.clone(),
-        )
+    budget: Duration,
+) -> Result<JobOutcome, JobError> {
+    let started = Instant::now();
+    let mut tracks = {
+        let db = state.db.clone();
+        let library_id = library_id.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+            tracks_needing_lyrics(&conn, &library_id)
+        })
         .await
-    } else {
-        track_ids
+        .expect("lyrics selection task")?
     };
+    let requested = parse_entity_ids_from_payload(payload, "trackIds");
+    if !requested.is_empty() {
+        tracks.retain(|track| requested.contains(&track.id));
+    }
 
-    for track_id in &track_ids {
-        let track = {
-            let db = state.db.clone();
-            let id = track_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                get_track_for_lyrics(&conn, &id)
-            })
-            .await
-            .ok()
-            .flatten()
-        };
-        let Some(track) = track else { continue };
+    let mut lrclib_failures = 0;
+    let mut ovh_failures = 0;
+    let mut progress = false;
+    let mut left = tracks.len();
+    for track in tracks {
+        if state.cancel.is_cancelled() {
+            break;
+        }
+        left -= 1;
 
-        // Check if already cached
-        let is_cached = {
-            let db = state.db.clone();
-            let id = track_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-                conn.query_row(
-                    "SELECT 1 FROM lyrics_cache WHERE track_id=?",
-                    rusqlite::params![id],
-                    |_| Ok(true),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(false)
-            })
-            .await
-            .unwrap_or(false)
+        let answer = ask_lrclib_lyrics(&state.http_client, &track.artist, &track.title).await;
+        let lrclib_failed = matches!(answer, LyricsAnswer::Failed);
+        lrclib_failures = if lrclib_failed {
+            lrclib_failures + 1
+        } else {
+            0
         };
-        if is_cached {
-            continue;
+        let answer = match answer {
+            LyricsAnswer::Found(lyrics) => LyricsAnswer::Found(lyrics),
+            _ if ovh_failures >= LYRICS_MAX_FAILURES => LyricsAnswer::Failed,
+            _ => {
+                let answer = ask_lyricsovh(&state.http_client, &track.artist, &track.title).await;
+                ovh_failures = if matches!(answer, LyricsAnswer::Failed) {
+                    ovh_failures + 1
+                } else {
+                    0
+                };
+                answer
+            }
+        };
+        // Without an answer from LRCLIB nothing is known about the song, so a miss is not remembered.
+        let miss_days = match (&answer, lrclib_failed) {
+            (LyricsAnswer::NotFound, false) => Some(LYRICS_MISS_DAYS),
+            (LyricsAnswer::Failed, false) => Some(LYRICS_PARTIAL_MISS_DAYS),
+            _ => None,
+        };
+        if miss_days.is_some() || matches!(answer, LyricsAnswer::Found(_)) {
+            progress = true;
+            save_lyrics_answer(&state.db, track, answer, miss_days).await?;
         }
 
-        // Try LRCLIB first, then lyrics.ovh
-        let lr = fetch_lrclib_lyrics(&state.http_client, &track.artist, &track.title).await;
-        let lr = if lr.is_none() {
-            fetch_lyricsovh(&state.http_client, &track.artist, &track.title).await
-        } else {
-            lr
-        };
+        if lrclib_failures >= LYRICS_MAX_FAILURES {
+            tracing::warn!(
+                "Lyrics lookup stopped: LRCLIB does not answer; {left} track(s) wait for the next scan"
+            );
+            break;
+        }
+        // Going on later only helps when this run got somewhere.
+        if left > 0 && progress && started.elapsed() >= budget {
+            tracing::info!("Lyrics lookup paused for other jobs; {left} track(s) left");
+            return Ok(JobOutcome::OutOfTime);
+        }
         tokio::time::sleep(provider_sweep_delay()).await;
-        let Some(lr) = lr else { continue };
+    }
+    Ok(JobOutcome::Done)
+}
 
-        let synced_json = lr
-            .synced
-            .as_ref()
-            .and_then(|s| serde_json::to_string(s).ok());
-
-        let db = state.db.clone();
-        let id = track_id.clone();
-        let artist = track.artist.clone();
-        let title = track.title.clone();
-        let lyrics_text = lr.lyrics.clone();
-        let source = lr.source.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+/// Stores found lyrics, or remembers for `miss_days` that there are none.
+async fn save_lyrics_answer(
+    db: &DbPool,
+    track: TrackNeedingLyrics,
+    answer: LyricsAnswer,
+    miss_days: Option<i64>,
+) -> Result<(), JobError> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        if let LyricsAnswer::Found(found) = answer {
+            let synced_json = found
+                .synced
+                .as_ref()
+                .and_then(|s| serde_json::to_string(s).ok());
             upsert_cached_lyrics(
                 &conn,
-                &id,
-                &artist,
-                &title,
-                &lyrics_text,
-                &source,
+                &track.id,
+                &track.artist,
+                &track.title,
+                &found.lyrics,
+                &found.source,
                 synced_json.as_deref(),
             );
-        })
-        .await;
-    }
-    Ok(())
+        } else if let Some(days) = miss_days {
+            save_lyrics_miss(&conn, &track.artist, &track.title, days)?;
+        }
+        Ok(())
+    })
+    .await
+    .expect("lyrics save task")
 }
 
 // -- album detail parsing (used by `album_details`) ------------------------------
@@ -1712,9 +1787,14 @@ mod tests {
         let payload = format!(r#"{{"trackIds":["{}", "does-not-exist"]}}"#, f.track_id);
         // No mock server mounted — proves both the missing-track and
         // already-cached branches short-circuit before any HTTP fetch.
-        let result =
-            super::run_warm_track_lyrics(&f.state, &f.library_id_entity(), Some(&payload)).await;
-        assert!(result.is_ok());
+        let result = super::run_warm_track_lyrics(
+            &f.state,
+            &f.library_id_entity(),
+            Some(&payload),
+            super::LYRICS_RUN_BUDGET,
+        )
+        .await;
+        assert_eq!(result.unwrap(), super::JobOutcome::Done);
     }
 
     #[tokio::test]
@@ -1740,8 +1820,14 @@ mod tests {
             .await;
 
         let f = fixture("lyrics-fallback");
-        let result = super::run_warm_track_lyrics(&f.state, &f.library_id_entity(), None).await;
-        assert!(result.is_ok());
+        let result = super::run_warm_track_lyrics(
+            &f.state,
+            &f.library_id_entity(),
+            None,
+            super::LYRICS_RUN_BUDGET,
+        )
+        .await;
+        assert_eq!(result.unwrap(), super::JobOutcome::Done);
         let stored: String = {
             let conn = f.state.db.lock().unwrap();
             conn.query_row(
@@ -1755,6 +1841,143 @@ mod tests {
 
         std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
         std::env::remove_var("BOOGIEBOX_LYRICS_OVH_API_BASE");
+    }
+
+    /// Points both lyrics providers at one mock server that always answers `status`.
+    async fn lyrics_server(status: u16) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_LRCLIB_API_BASE", server.uri());
+        std::env::set_var("BOOGIEBOX_LYRICS_OVH_API_BASE", server.uri());
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn requests(server: &wiremock::MockServer) -> usize {
+        server.received_requests().await.unwrap().len()
+    }
+
+    fn add_tracks(f: &Fixture, count: usize) {
+        let conn = f.state.db.lock().unwrap();
+        for n in 0..count {
+            conn.execute(
+                "INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path)
+                 VALUES (?1, ?2, ?3, ?4, ?1, ?1)",
+                rusqlite::params![format!("extra-{n}"), f.library_id, f.artist_id, f.album_id],
+            )
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lyrics_run_out_of_time_goes_back_in_the_queue_and_never_asks_a_miss_twice() {
+        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+            .lock()
+            .await;
+        let server = lyrics_server(404).await;
+        let f = fixture("lyrics-budget");
+        add_tracks(&f, 2);
+        let run = |budget| {
+            let (state, library) = (f.state.clone(), f.library_id_entity());
+            async move {
+                super::run_warm_track_lyrics(&state, &library, None, budget)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // No time at all still handles one track per run (two requests: both providers).
+        let none = std::time::Duration::ZERO;
+        assert_eq!(run(none).await, super::JobOutcome::OutOfTime);
+        assert_eq!(requests(&server).await, 2);
+        assert_eq!(run(none).await, super::JobOutcome::OutOfTime);
+        assert_eq!(run(none).await, super::JobOutcome::Done);
+        assert_eq!(requests(&server).await, 6);
+        assert_eq!(run(super::LYRICS_RUN_BUDGET).await, super::JobOutcome::Done);
+        assert_eq!(requests(&server).await, 6, "misses are not asked again");
+
+        std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
+        std::env::remove_var("BOOGIEBOX_LYRICS_OVH_API_BASE");
+    }
+
+    #[tokio::test]
+    async fn a_lyrics_run_stops_when_the_providers_do_not_answer_and_remembers_no_miss() {
+        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+            .lock()
+            .await;
+        let server = lyrics_server(503).await;
+        let f = fixture("lyrics-outage");
+        add_tracks(&f, 20);
+        let outcome = super::run_warm_track_lyrics(
+            &f.state,
+            &f.library_id_entity(),
+            None,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, super::JobOutcome::Done);
+        assert_eq!(
+            requests(&server).await,
+            2 * super::LYRICS_MAX_FAILURES as usize
+        );
+        let waiting = {
+            let conn = f.state.db.lock().unwrap();
+            boogiebox_db::artwork::tracks_needing_lyrics(&conn, &f.library_id_entity()).unwrap()
+        };
+        assert_eq!(waiting.len(), 21);
+
+        std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
+        std::env::remove_var("BOOGIEBOX_LYRICS_OVH_API_BASE");
+    }
+
+    #[tokio::test]
+    async fn a_long_job_keeps_its_heartbeat_fresh() {
+        let f = fixture("job-heartbeat");
+        let job_id = boogiebox_db::music::coerce_entity_id("long-job");
+        let set_old_heartbeat = |db: &DbPool| {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "UPDATE post_scan_jobs SET heartbeat_at=datetime('now', '-5 hours')",
+                    [],
+                )
+                .unwrap()
+        };
+        f.state
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO post_scan_jobs(id, library_id, job_type, status, started_at)
+                 VALUES('long-job', ?, 'cache_album_images', 'running', datetime('now', '-5 hours'))",
+                rusqlite::params![f.library_id],
+            )
+            .unwrap();
+        let every = std::time::Duration::from_millis(20);
+        let result = super::with_heartbeat(&f.state.db, &job_id, every, async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            set_old_heartbeat(&f.state.db);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            7
+        })
+        .await;
+        assert_eq!(result, 7);
+
+        let conn = f.state.db.lock().unwrap();
+        // A claim recovers stale jobs first; this one is alive, so the lane stays busy.
+        assert!(boogiebox_db::jobs::claim_next_post_scan_job(
+            &conn,
+            boogiebox_db::jobs::PostScanLane::Music
+        )
+        .unwrap()
+        .is_none());
+        let status: String = conn
+            .query_row("SELECT status FROM post_scan_jobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "running");
     }
 
     impl Fixture {

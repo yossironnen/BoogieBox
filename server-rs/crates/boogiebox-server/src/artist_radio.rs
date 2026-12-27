@@ -7,12 +7,15 @@
 
 use crate::{
     similar_artists::{resolve_local_similar_artists, RelatedSet},
-    tag_taxonomy::{mood_bucket_of, mood_similarity, tags_for_bucket, MOOD_BUCKETS},
+    tag_taxonomy::{
+        file_genre_tags, mood_bucket_of, mood_similarity, tags_for_bucket, MOOD_BUCKETS,
+    },
 };
 use boogiebox_db::{
     music::EntityId,
     radio::{
-        count_tracks_with_any_tag, load_radio_tracks, radio_ids_for_artists,
+        artist_file_genres, count_tracks_by_file_genre, count_tracks_with_any_tag,
+        distinct_file_genres, load_radio_tracks, radio_ids_by_file_genre, radio_ids_for_artists,
         radio_ids_matching_tags, recent_play_ages, seed_audio_profile, seed_tag_vector,
         track_tag_progress, RadioTrack, SeedAudio, TagLayer, TagWeight, SOURCE_MUSICBRAINZ,
     },
@@ -45,6 +48,10 @@ const W_MOOD: f64 = 0.20;
 const W_AUDIO: f64 = 0.10;
 const W_RATING: f64 = 0.15;
 const W_RECENT: f64 = 0.45;
+/// The file's own genre is the weakest tag source ("House" on everything): a match on it counts for this much
+/// of a match on provider tags, and its tags carry this weight.
+const FILE_GENRE_TRUST: f64 = 0.6;
+const FILE_GENRE_WEIGHT: f64 = 0.4;
 /// Floor so nothing is ever impossible to draw.
 const MIN_SAMPLE_WEIGHT: f64 = 0.02;
 
@@ -376,7 +383,16 @@ fn score_track(ctx: &ScoreContext<'_>, pool: Pool, candidate: &RadioTrack) -> f6
     };
     add(W_ARTIST, affinity);
     if candidate.tag_layer != TagLayer::None && !ctx.seed_tags.is_empty() {
-        add(W_TAGS, tag_similarity(ctx.seed_tags, &candidate.tags));
+        // The similarity ignores how heavy a vector is, so the weak source is scaled here.
+        let trust = if candidate.tag_layer == TagLayer::FileGenre {
+            FILE_GENRE_TRUST
+        } else {
+            1.0
+        };
+        add(
+            W_TAGS,
+            trust * tag_similarity(ctx.seed_tags, &candidate.tags),
+        );
     }
     if !ctx.moods.is_empty() {
         add(
@@ -742,6 +758,66 @@ const SEED_POOL_LIMIT: i64 = 400;
 const SIMILAR_TRACKS_PER_ARTIST: i64 = 8;
 const MOOD_POOL_LIMIT: i64 = 500;
 
+/// The seed artist's tags; without any from a provider, the genres of its files, weighted by the share of
+/// tracks that carry them.
+fn seed_tags_or_genres(
+    conn: &Connection,
+    artist_id: &EntityId,
+) -> rusqlite::Result<Vec<TagWeight>> {
+    let tags = seed_tag_vector(conn, artist_id)?;
+    if !tags.is_empty() {
+        return Ok(tags);
+    }
+    let genres = artist_file_genres(conn, artist_id)?;
+    let total: i64 = genres.iter().map(|(_, count)| count).sum();
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for (genre, count) in &genres {
+        for tag in file_genre_tags(genre) {
+            *counts.entry(tag).or_default() += count;
+        }
+    }
+    let mut tags: Vec<TagWeight> = counts
+        .into_iter()
+        .map(|(tag, count)| TagWeight {
+            tag,
+            weight: count as f64 / total as f64,
+        })
+        .collect();
+    tags.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    tags.truncate(30);
+    Ok(tags)
+}
+
+/// Gives candidates without any provider tag the genres of their file.
+fn fill_file_genres(tracks: &mut [RadioTrack]) {
+    for candidate in tracks {
+        if candidate.tag_layer != TagLayer::None {
+            continue;
+        }
+        let genres = file_genre_tags(candidate.track.genre.as_deref().unwrap_or(""));
+        if genres.is_empty() {
+            continue;
+        }
+        candidate.tags = genres
+            .into_iter()
+            .map(|tag| TagWeight {
+                tag,
+                weight: FILE_GENRE_WEIGHT,
+            })
+            .collect();
+        candidate.tag_layer = TagLayer::FileGenre;
+    }
+}
+
+/// The library's genre texts that name any of `tags`.
+fn genres_naming(genres: &[String], tags: &[String]) -> Vec<String> {
+    genres
+        .iter()
+        .filter(|genre| file_genre_tags(genre).iter().any(|t| tags.contains(t)))
+        .cloned()
+        .collect()
+}
+
 /// Fetches the three candidate pools (seed / similar / mood) and everything
 /// needed to score them. Reads only the local database and provider caches.
 pub fn load_inputs(
@@ -752,7 +828,7 @@ pub fn load_inputs(
     related: &RelatedSet,
     options: &RadioOptions,
 ) -> rusqlite::Result<RadioInputs> {
-    let seed_tags = seed_tag_vector(conn, artist_id)?;
+    let seed_tags = seed_tags_or_genres(conn, artist_id)?;
     let seed_audio = seed_audio_profile(conn, artist_id)?;
     let moods = effective_moods(&options.moods, &seed_tags);
     let similar = resolve_local_similar_artists(
@@ -770,7 +846,11 @@ pub fn load_inputs(
     let seed_ids = radio_ids_for_artists(conn, std::slice::from_ref(artist_id), SEED_POOL_LIMIT)?;
     let similar_track_ids = radio_ids_for_artists(conn, &similar_ids, SIMILAR_TRACKS_PER_ARTIST)?;
     let tags = pool_tags(&seed_tags, &moods, options.focus);
-    let mood_ids = radio_ids_matching_tags(conn, &tags, artist_id, MOOD_POOL_LIMIT)?;
+    let mut mood_ids = radio_ids_matching_tags(conn, &tags, artist_id, MOOD_POOL_LIMIT)?;
+    // Tracks known only by their file genre fill up a small pool, and always get some room in a full one.
+    let room = (MOOD_POOL_LIMIT - mood_ids.len() as i64).max(MOOD_POOL_LIMIT / 2);
+    let genres = genres_naming(&distinct_file_genres(conn)?, &tags);
+    mood_ids.extend(radio_ids_by_file_genre(conn, &genres, artist_id, room)?);
 
     let mut unique: Vec<EntityId> = Vec::new();
     let mut seen: HashSet<EntityId> = HashSet::new();
@@ -779,7 +859,9 @@ pub fn load_inputs(
             unique.push(id.clone());
         }
     }
-    let loaded: HashMap<EntityId, RadioTrack> = load_radio_tracks(conn, user_id, &unique)?
+    let mut candidates = load_radio_tracks(conn, user_id, &unique)?;
+    fill_file_genres(&mut candidates);
+    let loaded: HashMap<EntityId, RadioTrack> = candidates
         .into_iter()
         .map(|t| (t.track.id.clone(), t))
         .collect();
@@ -850,7 +932,7 @@ pub async fn build_radio(
     let options = options.clone();
     tokio::task::spawn_blocking(move || {
         let conn = build_db.lock().unwrap_or_else(|p| p.into_inner());
-        let tags: Vec<String> = seed_tag_vector(&conn, &artist_id)?
+        let tags: Vec<String> = seed_tags_or_genres(&conn, &artist_id)?
             .into_iter()
             .take(12)
             .map(|t| t.tag)
@@ -905,12 +987,17 @@ pub fn radio_options(
     conn: &Connection,
     artist_id: &EntityId,
 ) -> rusqlite::Result<RadioOptionsSnapshot> {
-    let seed_tags = seed_tag_vector(conn, artist_id)?;
+    let seed_tags = seed_tags_or_genres(conn, artist_id)?;
     let auto = auto_moods(&seed_tags);
+    let genres = distinct_file_genres(conn)?;
     let mut moods = Vec::with_capacity(MOOD_BUCKETS.len());
     for bucket in MOOD_BUCKETS {
-        let count =
-            count_tracks_with_any_tag(conn, &tags_for_bucket(bucket), MOOD_AVAILABLE_MIN_TRACKS)?;
+        let words = tags_for_bucket(bucket);
+        let mut count = count_tracks_with_any_tag(conn, &words, MOOD_AVAILABLE_MIN_TRACKS)?;
+        if count < MOOD_AVAILABLE_MIN_TRACKS {
+            let named = genres_naming(&genres, &words);
+            count += count_tracks_by_file_genre(conn, &named, MOOD_AVAILABLE_MIN_TRACKS)?;
+        }
         moods.push(MoodOption {
             bucket,
             available: count >= MOOD_AVAILABLE_MIN_TRACKS,
@@ -1633,6 +1720,92 @@ mod tests {
         let kinds: HashSet<&str> = plan.tracks.iter().map(|p| p.reason.kind).collect();
         assert!(kinds.contains("seed") && kinds.contains("similar"));
         assert_eq!(plan.moods, vec!["melancholic"]);
+    }
+
+    /// Production, 2026-12-27: 24,723 of 58,886 tracks had no provider tag, nearly all of them a file genre.
+    #[test]
+    fn file_genres_stand_in_when_there_are_no_provider_tags() {
+        let conn = fixture_db();
+        conn.execute("DELETE FROM artist_styles", []).unwrap();
+        conn.execute_batch(
+            "UPDATE tracks SET genre = 'Progressive House, Chill Out' WHERE artist_id = 'seed';
+             UPDATE tracks SET genre = 'progressive house' WHERE id = 'o1';
+             UPDATE tracks SET genre = 'Death Metal' WHERE id = 'o2';",
+        )
+        .unwrap();
+        let seed = EntityId::Str("seed".into());
+        let load = || {
+            load_inputs(
+                &conn,
+                "u1",
+                &seed,
+                "Seed".into(),
+                &RelatedSet::default(),
+                &options(50),
+            )
+            .unwrap()
+        };
+        let inputs = load();
+        assert_eq!(inputs.seed_tags.len(), 2);
+        assert_eq!(inputs.mood_pool.len(), 1, "metal stays out");
+        assert_eq!(inputs.mood_pool[0].track.id, EntityId::Str("o1".into()));
+        assert_eq!(inputs.mood_pool[0].tag_layer, TagLayer::FileGenre);
+        let plan = plan_radio(inputs, &options(50), &mut rng(1));
+        assert_eq!(plan.moods, vec!["chill"]);
+        assert_eq!(
+            plan.coverage.tagged, 0,
+            "a file genre is not a collected tag"
+        );
+
+        // Provider tags win: neither the seed nor the track falls back to its file genre any more.
+        conn.execute_batch(
+            "INSERT INTO artist_styles(artist_id, style, kind, bucket, weight) VALUES
+               ('seed', 'trip-hop', 'genre', NULL, 1.0), ('other', 'trip-hop', 'genre', NULL, 1.0);",
+        )
+        .unwrap();
+        let inputs = load();
+        assert_eq!(inputs.seed_tags, vec![tw("trip-hop", 1.0)]);
+        assert_eq!(inputs.mood_pool.len(), 2);
+        for candidate in &inputs.mood_pool {
+            assert_eq!(candidate.tag_layer, TagLayer::Artist);
+            assert_eq!(candidate.tags, vec![tw("trip-hop", 0.7)]);
+        }
+    }
+
+    #[test]
+    fn a_file_genre_match_counts_less_than_a_provider_tag_match() {
+        let seed_tags = vec![tw("house", 1.0)];
+        let (no_audio, sim, recent) = (SeedAudio::default(), HashMap::new(), HashMap::new());
+        let ctx = ctx_for(&seed_tags, &no_audio, &[], &sim, &recent);
+        let provider = track("a", "x", &[("house", 0.4)]);
+        let mut genre_only = provider.clone();
+        genre_only.tag_layer = TagLayer::FileGenre;
+        let mut other_genre = track("b", "x", &[("metal", 0.4)]);
+        other_genre.tag_layer = TagLayer::FileGenre;
+        let score = |t: &RadioTrack| score_track(&ctx, Pool::Mood, t);
+        assert!(score(&provider) > score(&genre_only));
+        assert!(score(&genre_only) > score(&other_genre));
+    }
+
+    #[test]
+    fn moods_named_by_file_genres_count_as_available() {
+        let conn = fixture_db();
+        for n in 0..MOOD_AVAILABLE_MIN_TRACKS {
+            conn.execute(
+                "INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, genre)
+                 VALUES('g' || ?1, 'lib', 'sim', 'a-sim', 'g', '/m/g' || ?1, 'Lounge')",
+                [n],
+            )
+            .unwrap();
+        }
+        let opts = radio_options(&conn, &EntityId::Str("seed".into())).unwrap();
+        let available: Vec<&str> = opts
+            .moods
+            .iter()
+            .filter(|m| m.available)
+            .map(|m| m.bucket)
+            .collect();
+        assert_eq!(available, vec!["chill"]);
     }
 
     #[test]

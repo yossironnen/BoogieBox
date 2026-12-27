@@ -1,5 +1,6 @@
 //! Defines SQLite data access and schema helpers for Artwork.
 
+use crate::music::EntityId;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -352,6 +353,67 @@ pub fn upsert_cached_lyrics(
     );
 }
 
+/// A track the background lyrics job still has to look up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackNeedingLyrics {
+    /// Track id.
+    pub id: String,
+    /// Artist name, trimmed.
+    pub artist: String,
+    /// Track title, trimmed.
+    pub title: String,
+}
+
+/// Tracks of a library with an artist and a title, no cached lyrics, and no remembered miss (see
+/// [`save_lyrics_miss`]).
+pub fn tracks_needing_lyrics(
+    conn: &Connection,
+    library_id: &EntityId,
+) -> Result<Vec<TrackNeedingLyrics>, rusqlite::Error> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, TRIM(ar.name), TRIM(t.title)
+         FROM tracks t JOIN artists ar ON ar.id = t.artist_id
+         WHERE t.library_id = ?1
+           AND TRIM(COALESCE(ar.name, '')) <> '' AND TRIM(COALESCE(t.title, '')) <> ''
+           AND NOT EXISTS (SELECT 1 FROM lyrics_cache lc WHERE lc.track_id = t.id)
+           AND NOT EXISTS (
+             SELECT 1 FROM lastfm_cache miss
+             WHERE miss.cache_key =
+                     'lyrics-miss:' || LOWER(TRIM(ar.name)) || char(31) || LOWER(TRIM(t.title))
+               AND miss.expires_at > datetime('now'))
+         ORDER BY t.id",
+    )?;
+    let rows = stmt
+        .query_map([library_id], |row| {
+            Ok(TrackNeedingLyrics {
+                id: row.get::<_, EntityId>(0)?.to_string(),
+                artist: row.get(1)?,
+                title: row.get(2)?,
+            })
+        })?
+        .collect();
+    rows
+}
+
+/// Remembers for `days` that no provider has lyrics for this song. Kept by artist and title in the shared
+/// provider cache, so a corrected tag is looked up again. The key must match [`tracks_needing_lyrics`].
+pub fn save_lyrics_miss(
+    conn: &Connection,
+    artist: &str,
+    title: &str,
+    days: i64,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO lastfm_cache(cache_key, data, fetched_at, expires_at)
+         VALUES('lyrics-miss:' || LOWER(TRIM(?1)) || char(31) || LOWER(TRIM(?2)), '1',
+                datetime('now'), datetime('now', '+' || ?3 || ' days'))
+         ON CONFLICT(cache_key) DO UPDATE SET
+           fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
+        params![artist, title, days],
+    )?;
+    Ok(())
+}
+
 // ── Last.fm cache ─────────────────────────────────────────────────────────────
 
 /// Documents the Get Lastfm Cached public API surface.
@@ -608,6 +670,72 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1, "same track_id must update, not duplicate");
+    }
+
+    #[test]
+    fn tracks_needing_lyrics_skips_cached_and_remembered_misses_until_they_expire_or_the_tag_changes(
+    ) {
+        let f = fixture("lyrics-needed");
+        let library_id: EntityId = f
+            .conn
+            .query_row(
+                "SELECT library_id FROM tracks WHERE id = ?",
+                params![f.track_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let needed = || {
+            tracks_needing_lyrics(&f.conn, &library_id)
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.id, t.artist, t.title))
+                .collect::<Vec<_>>()
+        };
+        let row = |title: &str| {
+            vec![(
+                f.track_id.clone(),
+                "Test Artist".to_string(),
+                title.to_string(),
+            )]
+        };
+        assert_eq!(needed(), row("Test Track"));
+
+        save_lyrics_miss(&f.conn, " test artist ", "TEST TRACK", 30).unwrap();
+        assert!(needed().is_empty(), "a remembered miss is skipped");
+
+        f.conn
+            .execute(
+                "UPDATE lastfm_cache SET expires_at = datetime('now', '-1 minutes')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            needed(),
+            row("Test Track"),
+            "an expired miss is asked again"
+        );
+
+        save_lyrics_miss(&f.conn, "Test Artist", "Test Track", 30).unwrap();
+        assert!(needed().is_empty());
+        f.conn
+            .execute("UPDATE tracks SET title = 'Fixed Title'", [])
+            .unwrap();
+        assert_eq!(
+            needed(),
+            row("Fixed Title"),
+            "a corrected tag is asked again"
+        );
+
+        upsert_cached_lyrics(
+            &f.conn,
+            &f.track_id,
+            "Test Artist",
+            "Fixed Title",
+            "la",
+            "lrclib",
+            None,
+        );
+        assert!(needed().is_empty(), "cached lyrics are skipped");
     }
 
     #[test]

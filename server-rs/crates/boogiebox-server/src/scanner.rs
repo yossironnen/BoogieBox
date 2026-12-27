@@ -69,8 +69,8 @@ struct AudioTags {
 
 /// Documents the Run One Pending Scan public API surface.
 ///
-/// Claims and runs whichever scan job is globally oldest-pending. Used by the
-/// background scheduler tick, where "some due library" is the point.
+/// Claims and runs whichever scan job is globally oldest-pending. Used at startup
+/// to work through the scans left from before a restart.
 pub async fn run_one_pending_scan(state: crate::post_scan::PostScanState) {
     run_pending_scan(state, None).await;
 }
@@ -113,7 +113,11 @@ async fn run_pending_scan(state: crate::post_scan::PostScanState, target_job_id:
     if let Err(err) = result {
         tracing::error!("Rust scan worker task failed: {err}");
     }
-    crate::post_scan::run_one_pending_music_post_scan(&state).await;
+    // Started on its own: a follow-up job can take many minutes, and the next library's scan must not wait
+    // for it.
+    tokio::spawn(crate::post_scan::run_one_pending_music_post_scan_owned(
+        state,
+    ));
 }
 
 /// Documents the Start Scan Scheduler public API surface.
@@ -172,7 +176,13 @@ async fn run_scheduler_tick(state: &crate::post_scan::PostScanState) {
     match result {
         Ok(Ok(job_ids)) if !job_ids.is_empty() => {
             tracing::info!("Rust scheduler queued {} scan job(s)", job_ids.len());
-            run_one_pending_scan(state.clone()).await;
+            // Every library that came due, one after another. A job claimed elsewhere meanwhile is skipped.
+            for job_id in job_ids {
+                if state.cancel.is_cancelled() {
+                    break;
+                }
+                run_scan_job(state.clone(), job_id).await;
+            }
         }
         Ok(Ok(_)) => {}
         Ok(Err(err)) => tracing::warn!("Rust scheduler tick failed: {err}"),
@@ -3308,6 +3318,77 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pending, 0);
+    }
+
+    #[tokio::test]
+    async fn run_scheduler_tick_scans_every_due_library_without_waiting_for_a_slow_lyrics_job() {
+        let _guard = crate::providers::provider_fetch_tests::ENV_LOCK
+            .lock()
+            .await;
+        let server = wiremock::MockServer::start().await;
+        std::env::set_var("BOOGIEBOX_LRCLIB_API_BASE", server.uri());
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(404).set_delay(std::time::Duration::from_secs(120)),
+            )
+            .mount(&server)
+            .await;
+
+        let (db, dir) = init_test_db("scheduler-all-due");
+        {
+            let conn = db.lock().unwrap();
+            // The oldest follow-up job is a lyrics lookup that hangs on its provider.
+            conn.execute_batch(
+                "INSERT INTO libraries(id, path, name) VALUES('lib-lyrics', '/lyrics', 'Lyrics');
+                 INSERT INTO artists(id, name) VALUES('artist-1', 'Artist');
+                 INSERT INTO tracks(id, library_id, artist_id, title, file_path)
+                   VALUES('track-1', 'lib-lyrics', 'artist-1', 'Song', '/lyrics/song.mp3');
+                 INSERT INTO post_scan_jobs(id, library_id, job_type, status)
+                   VALUES('0-lyrics', 'lib-lyrics', 'warm_track_lyrics', 'pending');",
+            )
+            .unwrap();
+            for name in ["One", "Two", "Three"] {
+                let music_dir = dir.join(name);
+                fs::create_dir_all(&music_dir).unwrap();
+                fs::write(music_dir.join("song.mp3"), b"fake mp3").unwrap();
+                let library = create_library(
+                    &conn,
+                    CreateLibraryInput {
+                        folders: vec![music_dir.to_string_lossy().into_owned()],
+                        name: Some(name.into()),
+                        library_type: None,
+                        scanner_profile: None,
+                        metadata_mode: None,
+                    },
+                )
+                .unwrap();
+                boogiebox_db::jobs::upsert_schedule(&conn, &library.id, true, 24.0).unwrap();
+            }
+            conn.execute(
+                "UPDATE scan_schedules SET next_run=datetime('now', '-1 hours')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let state = build_post_scan_state(db.clone());
+        let tick = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            run_scheduler_tick(&state),
+        )
+        .await;
+        std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
+        assert!(tick.is_ok(), "the scans must not wait for the lyrics job");
+
+        let conn = db.lock().unwrap();
+        let done: i64 = conn
+            .query_row(
+                "SELECT COUNT(DISTINCT library_id) FROM scan_jobs WHERE status='done'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(done, 3);
     }
 
     #[tokio::test]

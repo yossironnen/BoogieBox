@@ -752,9 +752,11 @@ const NOT_MARKED_NO_BEAT: &str = "NOT (bpm_detected IS NULL
                 AND bpm_analyzed_at IS NOT NULL
                 AND julianday(bpm_analyzed_at) >= julianday(scanned_at))";
 
-/// Documents the List Tracks Missing Bpm public API surface.
+/// Tracks without a BPM, by id. `after_id` starts past that id, so a sweep walks the library once and always
+/// ends; an empty string starts at the beginning.
 pub fn list_tracks_missing_bpm(
     conn: &Connection,
+    after_id: &str,
     limit: i64,
 ) -> rusqlite::Result<Vec<TrackStreamRow>> {
     let limit = limit.clamp(1, 1000);
@@ -765,11 +767,12 @@ pub fn list_tracks_missing_bpm(
            AND (bpm IS NULL OR bpm <= 0)
            AND TRIM(COALESCE(file_path, '')) != ''
            AND {NOT_MARKED_NO_BEAT}
+           AND id > ?1
          ORDER BY id
-         LIMIT ?"
+         LIMIT ?2"
     ))?;
     let rows = stmt
-        .query_map(params![limit], |row| {
+        .query_map(params![after_id, limit], |row| {
             Ok(TrackStreamRow {
                 id: row.get(0)?,
                 file_path: row.get(1)?,
@@ -1640,11 +1643,14 @@ mod tests {
     #[test]
     fn list_and_save_tracks_missing_bpm() {
         let f = fixture("bpm-missing");
-        let missing = list_tracks_missing_bpm(&f.conn, 10).unwrap();
+        let missing = list_tracks_missing_bpm(&f.conn, "", 10).unwrap();
         assert_eq!(missing.len(), 1);
+        assert!(list_tracks_missing_bpm(&f.conn, &missing[0].id, 10)
+            .unwrap()
+            .is_empty());
 
         save_track_bpm_detected(&f.conn, &f.track_id, 128.0, "librosa", 1.5).unwrap();
-        let missing_after = list_tracks_missing_bpm(&f.conn, 10).unwrap();
+        let missing_after = list_tracks_missing_bpm(&f.conn, "", 10).unwrap();
         assert!(missing_after.is_empty());
 
         // confidence is clamped to [0,1] even when an out-of-range value is passed.
@@ -1669,7 +1675,7 @@ mod tests {
             )
             .unwrap();
         mark_track_bpm_not_found(&f.conn, &f.track_id).unwrap();
-        assert!(list_tracks_missing_bpm(&f.conn, 10).unwrap().is_empty());
+        assert!(list_tracks_missing_bpm(&f.conn, "", 10).unwrap().is_empty());
         let ids = [f.track_id.clone()];
         assert!(list_tracks_missing_bpm_for_ids(&f.conn, &ids)
             .unwrap()
@@ -1682,7 +1688,7 @@ mod tests {
                 params![f.track_id],
             )
             .unwrap();
-        assert_eq!(list_tracks_missing_bpm(&f.conn, 10).unwrap().len(), 1);
+        assert_eq!(list_tracks_missing_bpm(&f.conn, "", 10).unwrap().len(), 1);
         assert_eq!(
             list_tracks_missing_bpm_for_ids(&f.conn, &ids)
                 .unwrap()

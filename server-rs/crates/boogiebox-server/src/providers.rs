@@ -1436,12 +1436,45 @@ fn parse_synced_lyrics(raw: &str) -> Vec<SyncedLine> {
     parsed
 }
 
-/// Documents the Fetch Lrclib Lyrics public API surface.
+/// What a lyrics provider said about one song.
+#[derive(Debug)]
+pub enum LyricsAnswer {
+    /// The lyrics.
+    Found(LyricsResult),
+    /// The provider answered and has no lyrics for this song.
+    NotFound,
+    /// No usable answer (unreachable, rate limited, server error); says nothing about the song.
+    Failed,
+}
+
+impl LyricsAnswer {
+    fn found(self) -> Option<LyricsResult> {
+        match self {
+            Self::Found(lyrics) => Some(lyrics),
+            Self::NotFound | Self::Failed => None,
+        }
+    }
+
+    /// The answer an unsuccessful HTTP status stands for: a refused name counts as not found.
+    fn from_error_status(status: reqwest::StatusCode) -> Self {
+        match status.as_u16() {
+            400 | 404 | 422 => Self::NotFound,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// Lyrics from LRCLIB, or `None` when it has none or did not answer.
 pub async fn fetch_lrclib_lyrics(
     client: &Client,
     artist: &str,
     title: &str,
 ) -> Option<LyricsResult> {
+    ask_lrclib_lyrics(client, artist, title).await.found()
+}
+
+/// Asks LRCLIB for a song's lyrics, telling "has none" from "did not answer".
+pub async fn ask_lrclib_lyrics(client: &Client, artist: &str, title: &str) -> LyricsAnswer {
     let url = format!(
         "{}/api/get?artist_name={}&track_name={}",
         lrclib_api_base(),
@@ -1450,19 +1483,23 @@ pub async fn fetch_lrclib_lyrics(
     );
 
     let t0 = log_request("lrclib", "lyrics", &format!("{artist} — {title}"));
-    let resp = client
+    let Ok(resp) = client
         .get(&url)
         .header("User-Agent", USER_AGENT)
         .send()
         .await
-        .ok()?;
+    else {
+        return LyricsAnswer::Failed;
+    };
     log_response("lrclib", "lyrics", t0, resp.status());
 
     if !resp.status().is_success() {
-        return None;
+        return LyricsAnswer::from_error_status(resp.status());
     }
 
-    let data: Value = resp.json().await.ok()?;
+    let Ok(data) = resp.json::<Value>().await else {
+        return LyricsAnswer::Failed;
+    };
     let plain = data["plainLyrics"]
         .as_str()
         .map(clean_text)
@@ -1480,7 +1517,7 @@ pub async fn fetch_lrclib_lyrics(
     };
 
     if let Some(lyrics) = plain {
-        return Some(LyricsResult {
+        return LyricsAnswer::Found(LyricsResult {
             lyrics,
             source: "lrclib".to_owned(),
             synced: synced_lines,
@@ -1492,17 +1529,22 @@ pub async fn fetch_lrclib_lyrics(
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        return Some(LyricsResult {
+        return LyricsAnswer::Found(LyricsResult {
             lyrics,
             source: "lrclib".to_owned(),
             synced: synced_lines,
         });
     }
-    None
+    LyricsAnswer::NotFound
 }
 
-/// Documents the Fetch Lyricsovh public API surface.
+/// Lyrics from lyrics.ovh, or `None` when it has none or did not answer.
 pub async fn fetch_lyricsovh(client: &Client, artist: &str, title: &str) -> Option<LyricsResult> {
+    ask_lyricsovh(client, artist, title).await.found()
+}
+
+/// Asks lyrics.ovh for a song's lyrics, telling "has none" from "did not answer".
+pub async fn ask_lyricsovh(client: &Client, artist: &str, title: &str) -> LyricsAnswer {
     let url = format!(
         "{}/v1/{}/{}",
         lyrics_ovh_api_base(),
@@ -1511,25 +1553,32 @@ pub async fn fetch_lyricsovh(client: &Client, artist: &str, title: &str) -> Opti
     );
 
     let t0 = log_request("lyrics.ovh", "lyrics", &format!("{artist} — {title}"));
-    let resp = client
+    let Ok(resp) = client
         .get(&url)
         .header("User-Agent", USER_AGENT)
         .send()
         .await
-        .ok()?;
+    else {
+        return LyricsAnswer::Failed;
+    };
     log_response("lyrics.ovh", "lyrics", t0, resp.status());
 
     if !resp.status().is_success() {
-        return None;
+        return LyricsAnswer::from_error_status(resp.status());
     }
 
-    let data: Value = resp.json().await.ok()?;
-    let lyrics = data["lyrics"]
+    let Ok(data) = resp.json::<Value>().await else {
+        return LyricsAnswer::Failed;
+    };
+    let Some(lyrics) = data["lyrics"]
         .as_str()
         .map(clean_text)
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| !s.is_empty())
+    else {
+        return LyricsAnswer::NotFound;
+    };
 
-    Some(LyricsResult {
+    LyricsAnswer::Found(LyricsResult {
         lyrics,
         source: "lyrics.ovh".to_owned(),
         synced: None,
@@ -2842,6 +2891,39 @@ pub(crate) mod provider_fetch_tests {
             .is_none());
 
         std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
+    }
+
+    #[tokio::test]
+    async fn lyrics_answers_tell_no_lyrics_from_no_answer() {
+        let _guard = ENV_LOCK.lock().await;
+        let client = Client::new();
+        for (status, body, not_found) in [
+            (404, serde_json::json!({}), true),
+            (200, serde_json::json!({ "instrumental": true }), true),
+            (429, serde_json::json!({}), false),
+            (503, serde_json::json!({}), false),
+        ] {
+            let server = MockServer::start().await;
+            std::env::set_var("BOOGIEBOX_LRCLIB_API_BASE", server.uri());
+            std::env::set_var("BOOGIEBOX_LYRICS_OVH_API_BASE", server.uri());
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(&server)
+                .await;
+            for answer in [
+                ask_lrclib_lyrics(&client, "Artist", "Title").await,
+                ask_lyricsovh(&client, "Artist", "Title").await,
+            ] {
+                assert_eq!(
+                    matches!(answer, LyricsAnswer::NotFound),
+                    not_found,
+                    "status {status}: {answer:?}"
+                );
+                assert_eq!(matches!(answer, LyricsAnswer::Failed), !not_found);
+            }
+        }
+        std::env::remove_var("BOOGIEBOX_LRCLIB_API_BASE");
+        std::env::remove_var("BOOGIEBOX_LYRICS_OVH_API_BASE");
     }
 
     #[tokio::test]

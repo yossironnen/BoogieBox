@@ -1289,7 +1289,8 @@ pub fn enqueue_missing_artist_identity_backfill_jobs(conn: &Connection) -> Resul
     Ok(library_ids.len())
 }
 
-/// Documents the Claim Next Post Scan Job public API surface.
+/// Claims the next follow-up job, or nothing while one is running. Jobs that have not run yet go first; a job
+/// put back by [`requeue_post_scan_job`] continues after them.
 pub fn claim_next_post_scan_job(
     conn: &Connection,
     lane: PostScanLane,
@@ -1308,7 +1309,7 @@ pub fn claim_next_post_scan_job(
         "SELECT id, library_id, job_type, payload
          FROM post_scan_jobs
          WHERE status='pending' AND job_type IN ({placeholders})
-         ORDER BY id LIMIT 1"
+         ORDER BY COALESCE(started_at, ''), id LIMIT 1"
     );
     let Some(job) = conn
         .query_row(&select_sql, params_from_iter(job_types), |row| {
@@ -1340,6 +1341,17 @@ pub fn claim_next_post_scan_job(
 pub fn touch_post_scan_job(conn: &Connection, job_id: &EntityId) -> Result<(), JobError> {
     conn.execute(
         "UPDATE post_scan_jobs SET heartbeat_at=datetime('now') WHERE id=?1 AND status='running'",
+        [job_id],
+    )?;
+    Ok(())
+}
+
+/// Puts a running job that used up its time back in the queue. It keeps `started_at`, which places it behind
+/// every job that has not run yet. Does nothing if an admin has stopped the job meanwhile.
+pub fn requeue_post_scan_job(conn: &Connection, job_id: &EntityId) -> Result<(), JobError> {
+    conn.execute(
+        "UPDATE post_scan_jobs SET status='pending', heartbeat_at=NULL
+         WHERE id=?1 AND status='running'",
         [job_id],
     )?;
     Ok(())
@@ -2907,6 +2919,30 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "failed");
+    }
+
+    #[test]
+    fn a_requeued_post_scan_job_continues_after_the_jobs_still_waiting() {
+        let f = fixture("post-scan-requeue");
+        let job_ids = enqueue_default_music_post_scan_jobs(&f.conn, &f.library_id).unwrap();
+        let claim = || {
+            claim_next_post_scan_job(&f.conn, PostScanLane::Music)
+                .unwrap()
+                .map(|job| job.job_id)
+        };
+        let first = claim().expect("a job to claim");
+        requeue_post_scan_job(&f.conn, &first).unwrap();
+        for _ in 1..job_ids.len() {
+            let next = claim().expect("a waiting job");
+            assert_ne!(next, first);
+            mark_post_scan_done(&f.conn, &next).unwrap();
+        }
+        assert_eq!(claim(), Some(first.clone()));
+
+        // Stopped by an admin while running: it stays stopped.
+        fail_post_scan_job(&f.conn, &first.to_string()).unwrap();
+        requeue_post_scan_job(&f.conn, &first).unwrap();
+        assert_eq!(claim(), None);
     }
 
     #[test]

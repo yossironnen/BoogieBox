@@ -3,26 +3,63 @@
 use crate::{ffmpeg, lane_failures::LaneFailures, mix_priority_gate, DbPool};
 use boogiebox_db::playback::TrackStreamRow;
 use serde::Serialize;
-use std::{
-    path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::{path, sync::Mutex, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const BPM_BATCH_SIZE: i64 = 50;
 
-static BPM_ANALYSIS_RUNNING: AtomicBool = AtomicBool::new(false);
+/// The library run in progress and what it did so far.
+static ACTIVE_RUN: Mutex<Option<BpmBatchResult>> = Mutex::new(None);
 
-/// True while a library BPM batch runs (shown on the Activity page).
-pub fn is_running() -> bool {
-    BPM_ANALYSIS_RUNNING.load(Ordering::SeqCst)
+/// What the library run in progress did so far; `None` when none runs (shown in Settings).
+pub fn active_run() -> Option<BpmBatchResult> {
+    *ACTIVE_RUN.lock().unwrap_or_else(|p| p.into_inner())
 }
+
+/// True while a library BPM run is going (shown on the Activity page).
+pub fn is_running() -> bool {
+    active_run().is_some()
+}
+
+/// The one library run allowed at a time. Dropping it ends the run, also when its future is dropped halfway
+/// (a browser that leaves during a manual run).
+struct ActiveRun;
+
+impl ActiveRun {
+    fn begin() -> Option<Self> {
+        let mut active = ACTIVE_RUN.lock().unwrap_or_else(|p| p.into_inner());
+        if active.is_some() {
+            return None;
+        }
+        *active = Some(BpmBatchResult::default());
+        Some(Self)
+    }
+
+    fn add(&self, batch: &BpmBatchResult) {
+        let mut active = ACTIVE_RUN.lock().unwrap_or_else(|p| p.into_inner());
+        let totals = active.get_or_insert_default();
+        totals.processed += batch.processed;
+        totals.analyzed += batch.analyzed;
+        totals.skipped += batch.skipped;
+        totals.errors += batch.errors;
+    }
+
+    fn totals(&self) -> BpmBatchResult {
+        active_run().unwrap_or_default()
+    }
+}
+
+impl Drop for ActiveRun {
+    fn drop(&mut self) {
+        *ACTIVE_RUN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 /// Tracks FFmpeg keeps failing to decode; left alone until the server restarts.
 static FAILURES: LaneFailures = LaneFailures::new("bpm");
 
 /// Public Bpm Batch Result data shape used by BoogieBox.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BpmBatchResult {
     /// Documents the Processed public API surface.
@@ -38,18 +75,18 @@ pub struct BpmBatchResult {
 /// Documents the Start Bpm Analysis Scheduler public API surface.
 pub fn start_bpm_analysis_scheduler(db: DbPool, cancel: CancellationToken) {
     tokio::spawn(async move {
-        run_bpm_analysis_if_due(&db).await;
+        run_bpm_analysis_if_due(&db, &cancel).await;
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = interval.tick() => run_bpm_analysis_if_due(&db).await,
+                _ = interval.tick() => run_bpm_analysis_if_due(&db, &cancel).await,
             }
         }
     });
 }
 
-async fn run_bpm_analysis_if_due(db: &DbPool) {
+async fn run_bpm_analysis_if_due(db: &DbPool, cancel: &CancellationToken) {
     // A BoogieMix build's own targeted request outranks the generic
     // library sweep — stand down from claiming a new background batch while
     // one is in flight (wip/boogiemix-story-timeline-plan.md §4.7). Already
@@ -86,8 +123,9 @@ async fn run_bpm_analysis_if_due(db: &DbPool) {
     .await;
 
     match due {
-        Ok(Ok(true)) => match run_bpm_analysis_batch(db.clone(), "scheduled").await {
-            Ok(result) => tracing::info!(
+        Ok(Ok(true)) => match run_library_sweep(db, cancel).await {
+            Ok(None) => {}
+            Ok(Some(result)) => tracing::info!(
                 processed = result.processed,
                 analyzed = result.analyzed,
                 skipped = result.skipped,
@@ -102,57 +140,104 @@ async fn run_bpm_analysis_if_due(db: &DbPool) {
     }
 }
 
-/// Documents the Run Bpm Analysis Batch public API surface.
+/// Analyzes one batch of library tracks right away (the "Run BPM Analysis" button). Does nothing while another
+/// library run is going.
 pub async fn run_bpm_analysis_batch(db: DbPool, reason: &str) -> Result<BpmBatchResult, String> {
-    if BPM_ANALYSIS_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Ok(BpmBatchResult {
-            processed: 0,
-            analyzed: 0,
-            skipped: 0,
-            errors: 0,
-        });
-    }
-
+    let Some(_run) = ActiveRun::begin() else {
+        return Ok(BpmBatchResult::default());
+    };
     tracing::info!(reason, "BPM analysis run started");
-    let result = run_bpm_analysis_batch_inner(db).await;
-    BPM_ANALYSIS_RUNNING.store(false, Ordering::SeqCst);
-    result
+    let batch = run_one_batch(&db, String::new()).await?;
+    if let Err(error) = mark_run_complete(&db).await {
+        tracing::warn!("could not store the BPM analysis run time: {error}");
+    }
+    Ok(batch.result)
 }
 
-async fn run_bpm_analysis_batch_inner(db: DbPool) -> Result<BpmBatchResult, String> {
-    let setup = tokio::task::spawn_blocking({
-        let db = db.clone();
-        move || {
-            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            let settings = boogiebox_db::playback::get_bpm_settings(&conn);
-            let tracks = boogiebox_db::playback::list_tracks_missing_bpm(
-                &conn,
-                BPM_BATCH_SIZE + FAILURES.count() as i64,
-            )?;
-            let tracks = FAILURES.without_skipped(tracks, |t| &t.id, BPM_BATCH_SIZE as usize);
-            Ok::<_, rusqlite::Error>((settings, tracks))
+/// One batch of library tracks without a BPM, starting past `after_id`.
+struct Batch {
+    result: BpmBatchResult,
+    /// Where the next batch starts; `None` when the end of the library was reached.
+    next_after: Option<String>,
+}
+
+async fn run_one_batch(db: &DbPool, after_id: String) -> Result<Batch, String> {
+    let (tracks, next_after) = blocking(db, move |conn| {
+        let limit = BPM_BATCH_SIZE + FAILURES.count() as i64;
+        let listed = boogiebox_db::playback::list_tracks_missing_bpm(conn, &after_id, limit)?;
+        let last_listed = listed.last().map(|t| t.id.clone());
+        let tracks = FAILURES.without_skipped(listed, |t| &t.id, BPM_BATCH_SIZE as usize);
+        // A full batch may have left listed tracks behind: go on from the last one it took.
+        let next_after = if tracks.len() == BPM_BATCH_SIZE as usize {
+            tracks.last().map(|t| t.id.clone())
+        } else {
+            last_listed
+        };
+        Ok((tracks, next_after))
+    })
+    .await?;
+    Ok(Batch {
+        result: analyze_bpm_tracks(db, tracks).await,
+        next_after,
+    })
+}
+
+/// Sets when the next scheduled run is due, counted from now.
+async fn mark_run_complete(db: &DbPool) -> Result<(), String> {
+    blocking(db, |conn| {
+        let settings = boogiebox_db::playback::get_bpm_settings(conn);
+        boogiebox_db::playback::mark_bpm_analysis_run_complete(conn, settings.frequency_hours)
+    })
+    .await
+}
+
+/// Analyzes every library track without a BPM, batch after batch, once through the library. Stops early when
+/// the server stops, a BoogieMix build has priority, or the admin turns the analysis off; the run then stays
+/// due, so it goes on at a later tick (or after a restart) instead of waiting for the next scheduled time.
+/// Returns `None` when another run is going.
+async fn run_library_sweep(
+    db: &DbPool,
+    cancel: &CancellationToken,
+) -> Result<Option<BpmBatchResult>, String> {
+    let Some(run) = ActiveRun::begin() else {
+        return Ok(None);
+    };
+    let mut after_id = String::new();
+    loop {
+        if cancel.is_cancelled() || mix_priority_gate::is_active() {
+            return Ok(Some(run.totals()));
         }
+        let wanted = blocking(db, |conn| {
+            let settings = boogiebox_db::playback::get_bpm_settings(conn);
+            Ok(settings.enabled && settings.background_enabled)
+        })
+        .await?;
+        if !wanted {
+            return Ok(Some(run.totals()));
+        }
+        let batch = run_one_batch(db, after_id).await?;
+        run.add(&batch.result);
+        match batch.next_after {
+            Some(next) => after_id = next,
+            None => break,
+        }
+    }
+    mark_run_complete(db).await?;
+    Ok(Some(run.totals()))
+}
+
+async fn blocking<T: Send + 'static>(
+    db: &DbPool,
+    work: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        work(&conn)
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
-
-    let (settings, tracks) = setup;
-    let result = analyze_bpm_tracks(&db, tracks).await;
-
-    let _ = tokio::task::spawn_blocking({
-        let db = db.clone();
-        move || {
-            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            boogiebox_db::playback::mark_bpm_analysis_run_complete(&conn, settings.frequency_hours)
-        }
-    })
-    .await;
-
-    Ok(result)
+    .map_err(|e| e.to_string())
 }
 
 /// Runs BPM detection + save for an already-resolved list of tracks. Shared
@@ -170,7 +255,8 @@ async fn analyze_bpm_tracks(db: &DbPool, tracks: Vec<TrackStreamRow>) -> BpmBatc
         let file_path = path::Path::new(&track.file_path).to_path_buf();
         if !file_path.exists() {
             skipped += 1;
-            tracing::warn!(track_id = %track.id, "BPM analysis skipped missing file");
+            // Not a warning: a sweep over a library whose share is offline would log every track.
+            tracing::debug!(track_id = %track.id, "BPM analysis skipped missing file");
             continue;
         }
 
@@ -226,7 +312,7 @@ async fn analyze_bpm_tracks(db: &DbPool, tracks: Vec<TrackStreamRow>) -> BpmBatc
 /// entirely — used by a BoogieMix build's pre-render wait to prioritize its
 /// own tracks ahead of the general library sweep
 /// (wip/boogiemix-story-timeline-plan.md §4.7). Deliberately does not use
-/// the `BPM_ANALYSIS_RUNNING` guard: a targeted call for a handful of
+/// the [`ActiveRun`] guard: a targeted call for a handful of
 /// playlist tracks should never be blocked by an in-progress background
 /// sweep, and the two writing the same `tracks` row is a harmless race
 /// (last write wins), not a correctness issue.
@@ -266,7 +352,7 @@ mod tests {
     use std::time::SystemTime;
     use uuid::Uuid;
 
-    /// `BPM_ANALYSIS_RUNNING` is a module-wide static: two tests calling
+    /// `ACTIVE_RUN` is a module-wide static: two tests calling
     /// `run_bpm_analysis_batch` concurrently (the default) could otherwise race
     /// on it, with one seeing "already running" and returning a no-op result.
     /// Every test that drives a batch run holds this (a `tokio::sync::Mutex` so
@@ -378,7 +464,7 @@ mod tests {
         // Fresh DB defaults: bpmAnalysisEnabled=true, bpmBackgroundEnabled=false
         // (see seed_default_settings in boogiebox-db/lib.rs) — background
         // scheduling is off, so this must not run a batch at all.
-        run_bpm_analysis_if_due(&db).await;
+        run_bpm_analysis_if_due(&db, &CancellationToken::new()).await;
         let status = boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap()).unwrap();
         assert!(status.last_run.is_none(), "no batch should have run");
 
@@ -390,7 +476,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        run_bpm_analysis_if_due(&db).await;
+        run_bpm_analysis_if_due(&db, &CancellationToken::new()).await;
         let status_after =
             boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap()).unwrap();
         assert!(
@@ -412,9 +498,113 @@ mod tests {
             )
             .unwrap();
 
-        run_bpm_analysis_if_due(&db).await;
+        run_bpm_analysis_if_due(&db, &CancellationToken::new()).await;
         let status = boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap()).unwrap();
         assert!(status.last_run.is_some(), "a due batch should have run");
+    }
+
+    fn enable_background(db: &DbPool) {
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE settings SET value='true' WHERE key='bpmBackgroundEnabled'",
+                [],
+            )
+            .unwrap();
+    }
+
+    /// Production, 2026-12-27: a run did 50 tracks in 17 seconds and then waited two hours, 600 tracks a day.
+    #[tokio::test]
+    async fn a_due_run_goes_through_the_whole_library_not_one_batch() {
+        let _guard = RUN_LOCK.lock().await;
+        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        FAILURES.clear();
+        let db = temp_db("sweep-all");
+        let total = BPM_BATCH_SIZE * 2 + 5;
+        for _ in 0..total {
+            seed_track_missing_bpm(&db);
+        }
+        enable_background(&db);
+
+        let result = run_library_sweep(&db, &CancellationToken::new())
+            .await
+            .unwrap()
+            .expect("no other run");
+        assert_eq!((result.processed, result.skipped), (total, total));
+        assert!(!is_running());
+        let status = boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap()).unwrap();
+        assert!(status.next_run.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_sweep_goes_on_past_tracks_it_gave_up_on() {
+        let _guard = RUN_LOCK.lock().await;
+        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        FAILURES.clear();
+        let db = temp_db("sweep-failures");
+        let given_up = 7;
+        for n in 0..(BPM_BATCH_SIZE * 2) {
+            let id = seed_track_missing_bpm(&db);
+            if n < given_up {
+                FAILURES.note_failure(&id, true);
+            }
+        }
+        enable_background(&db);
+        let result = run_library_sweep(&db, &CancellationToken::new())
+            .await
+            .unwrap()
+            .expect("no other run");
+        FAILURES.clear();
+        assert_eq!(result.processed, BPM_BATCH_SIZE * 2 - given_up);
+    }
+
+    #[tokio::test]
+    async fn a_sweep_cut_short_stays_due() {
+        let _guard = RUN_LOCK.lock().await;
+        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
+        let db = temp_db("sweep-cut-short");
+        seed_track_missing_bpm(&db);
+        let next_run = |db: &DbPool| {
+            boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap())
+                .unwrap()
+                .next_run
+        };
+
+        // Turned off by the admin.
+        let result = run_library_sweep(&db, &CancellationToken::new())
+            .await
+            .unwrap()
+            .expect("no other run");
+        assert_eq!(result.processed, 0);
+        assert!(next_run(&db).is_none());
+
+        // The server stops.
+        enable_background(&db);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let result = run_library_sweep(&db, &cancel)
+            .await
+            .unwrap()
+            .expect("no other run");
+        assert_eq!(result.processed, 0);
+        assert!(next_run(&db).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_one_library_run_at_a_time_and_a_dropped_one_frees_its_place() {
+        let _guard = RUN_LOCK.lock().await;
+        let db = temp_db("one-at-a-time");
+        seed_track_missing_bpm(&db);
+        let run = ActiveRun::begin().unwrap();
+        assert!(is_running());
+        let manual = run_bpm_analysis_batch(db.clone(), "test").await.unwrap();
+        assert_eq!(manual.processed, 0);
+        assert!(run_library_sweep(&db, &CancellationToken::new())
+            .await
+            .unwrap()
+            .is_none());
+        drop(run);
+        assert!(!is_running());
     }
 
     #[tokio::test]
@@ -432,7 +622,7 @@ mod tests {
             .unwrap();
 
         let priority_guard = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
-        run_bpm_analysis_if_due(&db).await;
+        run_bpm_analysis_if_due(&db, &CancellationToken::new()).await;
         drop(priority_guard);
 
         let status = boogiebox_db::playback::get_bpm_analysis_status(&db.lock().unwrap()).unwrap();

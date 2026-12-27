@@ -947,7 +947,17 @@ async fn bpm_status_handler(
     .await;
 
     match result {
-        Ok(Ok(status)) => (StatusCode::OK, Json(status)).into_response(),
+        Ok(Ok(mut status)) => {
+            status.active_run =
+                bpm_analysis::active_run().map(|run| boogiebox_db::playback::BpmActiveRun {
+                    processed: run.processed,
+                    analyzed: run.analyzed,
+                    skipped: run.skipped,
+                    errors: run.errors,
+                });
+            status.in_progress = status.active_run.is_some();
+            (StatusCode::OK, Json(status)).into_response()
+        }
         _ => internal_error(),
     }
 }

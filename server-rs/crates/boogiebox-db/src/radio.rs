@@ -43,6 +43,8 @@ pub struct TagWeight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TagLayer {
     None,
+    /// Only the genre written in the file (no tag from any provider).
+    FileGenre,
     Artist,
     Album,
     Track,
@@ -609,6 +611,79 @@ pub fn radio_ids_matching_tags(
     Ok(out)
 }
 
+/// A track with no tag from any provider: none of its own, none on its album, none on its artist.
+const NO_PROVIDER_TAGS: &str = "NOT EXISTS (SELECT 1 FROM track_tags x WHERE x.track_id = t.id)
+           AND NOT EXISTS (SELECT 1 FROM album_styles x WHERE x.album_id = t.album_id)
+           AND NOT EXISTS (SELECT 1 FROM artist_styles x WHERE x.artist_id = t.artist_id)";
+
+/// Every different genre text the library's files carry.
+pub fn distinct_file_genres(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT DISTINCT genre FROM tracks WHERE genre > ''")?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+/// The genre texts of an artist's files, with how many of its tracks carry each.
+pub fn artist_file_genres(
+    conn: &Connection,
+    artist_id: &EntityId,
+) -> rusqlite::Result<Vec<(String, i64)>> {
+    conn.prepare(
+        "SELECT genre, COUNT(*) FROM tracks
+         WHERE artist_id = ?1 AND genre > '' GROUP BY genre",
+    )?
+    .query_map([artist_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
+/// Up to `limit` random tracks whose file genre is one of `genres` (as written in the files) and that have no
+/// provider tag, excluding `exclude_artist`.
+pub fn radio_ids_by_file_genre(
+    conn: &Connection,
+    genres: &[String],
+    exclude_artist: &EntityId,
+    limit: i64,
+) -> rusqlite::Result<Vec<EntityId>> {
+    if genres.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut values: Vec<Value> = genres.iter().map(|g| Value::Text(g.clone())).collect();
+    values.push(id_to_value(exclude_artist));
+    values.push(Value::Integer(limit));
+    conn.prepare(&format!(
+        "SELECT t.id FROM tracks t
+         WHERE t.genre IN ({}) AND COALESCE(t.artist_id, '') <> ?
+           AND {NO_PROVIDER_TAGS}
+         ORDER BY RANDOM() LIMIT ?",
+        placeholders(genres.len())
+    ))?
+    .query_map(params_from_iter(values), |row| row.get(0))?
+    .collect()
+}
+
+/// Number of tracks [`radio_ids_by_file_genre`] picks from, counted up to `cap`.
+pub fn count_tracks_by_file_genre(
+    conn: &Connection,
+    genres: &[String],
+    cap: i64,
+) -> rusqlite::Result<i64> {
+    if genres.is_empty() {
+        return Ok(0);
+    }
+    let mut values: Vec<Value> = genres.iter().map(|g| Value::Text(g.clone())).collect();
+    values.push(Value::Integer(cap));
+    conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM (
+               SELECT t.id FROM tracks t WHERE t.genre IN ({}) AND {NO_PROVIDER_TAGS} LIMIT ?
+             )",
+            placeholders(genres.len())
+        ),
+        params_from_iter(values),
+        |row| row.get(0),
+    )
+}
+
 /// Number of distinct tracks carrying any of `tags` at track or artist level,
 /// counted up to `cap` (enough to decide whether a mood is offerable).
 pub fn count_tracks_with_any_tag(
@@ -1167,6 +1242,64 @@ mod tests {
             count_tracks_with_any_tag(&conn, &["nope".into()], 50).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn file_genre_queries_pick_only_tracks_without_provider_tags() {
+        let conn = db();
+        for (id, name) in [
+            ("seed", "Seed"),
+            ("a", "A"),
+            ("b", "B"),
+            ("c", "C"),
+            ("d", "D"),
+        ] {
+            artist(&conn, id, name);
+        }
+        for (t, a, genre) in [
+            ("s1", "seed", "House"),
+            ("s2", "seed", "House"),
+            ("s3", "seed", ""),
+            ("a1", "a", "House"),
+            ("a2", "a", "Metal"),
+            ("b1", "b", "House"),
+            ("c1", "c", "House"),
+            ("d1", "d", "House"),
+        ] {
+            track(&conn, t, a, t);
+            conn.execute(
+                "UPDATE tracks SET genre = ?1 WHERE id = ?2",
+                params![genre, t],
+            )
+            .unwrap();
+        }
+        let id = |v: &str| EntityId::Str(v.into());
+        replace_artist_tags(&conn, &id("b"), &[tag("techno", 1.0)]).unwrap();
+        replace_track_tags(&conn, &id("c1"), SOURCE_MUSICBRAINZ, &[tag("techno", 1.0)]).unwrap();
+        conn.execute(
+            "INSERT INTO album_styles(album_id, tag, kind) VALUES('al-d', 'techno', 'style')",
+            [],
+        )
+        .unwrap();
+
+        let mut genres = distinct_file_genres(&conn).unwrap();
+        genres.sort();
+        assert_eq!(genres, vec!["House", "Metal"]);
+        assert_eq!(
+            artist_file_genres(&conn, &id("seed")).unwrap(),
+            vec![("House".to_owned(), 2)]
+        );
+        let house = ["House".to_owned()];
+        assert_eq!(
+            radio_ids_by_file_genre(&conn, &house, &id("seed"), 50).unwrap(),
+            vec![id("a1")]
+        );
+        assert!(radio_ids_by_file_genre(&conn, &[], &id("seed"), 50)
+            .unwrap()
+            .is_empty());
+        assert_eq!(count_tracks_by_file_genre(&conn, &house, 50).unwrap(), 3);
+        assert_eq!(count_tracks_by_file_genre(&conn, &house, 2).unwrap(), 2);
+        assert_eq!(count_tracks_by_file_genre(&conn, &[], 50).unwrap(), 0);
     }
 
     #[test]

@@ -2845,7 +2845,8 @@ export default function SettingsPage({
                       setBpmRunResult(`Error: ${e.message}`);
                     }
                   }}
-                  style={{ ...hybridControlStyles.secondaryButton, whiteSpace: 'nowrap' }}
+                  disabled={bpmStatus?.inProgress}
+                  style={{ ...hybridControlStyles.secondaryButton, whiteSpace: 'nowrap', ...(bpmStatus?.inProgress ? hybridControlStyles.disabled : {}) }}
                 >
                   Run BPM Analysis
                 </button>
@@ -2857,7 +2858,7 @@ export default function SettingsPage({
                     ? <>
                         <div>Coverage: {bpmStatus.analyzedTracks} analyzed / {bpmStatus.totalTracks} total ({bpmStatus.missingTracks} pending)</div>
                         <div>Spotify fallback: {bpmStatus.spotifyFallbackEnabled ? 'Enabled' : 'Disabled'}</div>
-                        <div>Next run: {bpmStatus.backgroundEnabled ? fmtNextRun(bpmStatus.nextRun) : 'Disabled'}</div>
+                        <div>Next run: {bpmStatus.inProgress ? 'Running now' : bpmStatus.backgroundEnabled ? fmtNextRun(bpmStatus.nextRun) : 'Disabled'}</div>
                         <div>Last run: {fmtLastRun(bpmStatus.lastRun)}</div>
                         {bpmStatus.inProgress && bpmStatus.activeRun && (
                           <div>In progress: {bpmStatus.activeRun.processed} processed, {bpmStatus.activeRun.analyzed} analyzed</div>
