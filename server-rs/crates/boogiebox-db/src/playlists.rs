@@ -489,6 +489,62 @@ pub fn list_playlist_tracks(
     Ok(Some(rows))
 }
 
+/// What Suggestions and Smooth Order need of a playlist's track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistSoundRow {
+    pub id: String,
+    /// The track whose sound profile stands for this one: its preferred copy, or itself.
+    pub owner: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub artist_id: Option<String>,
+    pub album_id: Option<String>,
+    pub duration: Option<f64>,
+    pub bpm: Option<f64>,
+    pub bpm_detected: Option<f64>,
+    pub added_at: String,
+    pub position: i64,
+}
+
+/// A playlist's tracks in order, as stored (smart playlists are not refreshed). `None` when the user has no such
+/// playlist.
+pub fn playlist_sound_rows(
+    conn: &Connection,
+    playlist_id: &EntityId,
+    user_id: &str,
+) -> rusqlite::Result<Option<Vec<PlaylistSoundRow>>> {
+    if !find_owned_playlist(conn, playlist_id, user_id)? {
+        return Ok(None);
+    }
+    conn.prepare(
+        "SELECT t.id, COALESCE(t.copy_of, t.id), t.title,
+                COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.artist_id, t.album_id,
+                t.duration, t.bpm, t.bpm_detected, pt.added_at, pt.position
+         FROM playlist_tracks pt
+         JOIN tracks t ON t.id = pt.track_id
+         LEFT JOIN artists ar ON ar.id = t.artist_id
+         WHERE pt.playlist_id = ?
+         ORDER BY pt.position, pt.id",
+    )?
+    .query_map([playlist_id], |row| {
+        Ok(PlaylistSoundRow {
+            id: row.get(0)?,
+            owner: row.get(1)?,
+            title: row.get(2)?,
+            artist: row.get(3)?,
+            artist_id: row.get(4)?,
+            album_id: row.get(5)?,
+            duration: row.get(6)?,
+            bpm: row.get(7)?,
+            bpm_detected: row.get(8)?,
+            added_at: row.get(9)?,
+            position: row.get(10)?,
+        })
+    })?
+    .collect::<rusqlite::Result<_>>()
+    .map(Some)
+}
+
 const TRACK_ROW_COLUMNS: &str = "t.id, t.file_name, t.file_size, t.format,
      t.duration, t.bitrate, t.sample_rate, t.channels,
      t.title, t.track_number, t.disc_number, t.year, t.genre,
@@ -1394,6 +1450,47 @@ mod tests {
         )
         .expect("seed fixture");
         conn
+    }
+
+    #[test]
+    fn playlist_sound_rows_name_the_profile_owner_and_stay_private() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE artists (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE tracks (id TEXT PRIMARY KEY, copy_of TEXT, title TEXT,
+               artist_credit TEXT NOT NULL DEFAULT '', artist_id TEXT, album_id TEXT, duration REAL, bpm REAL,
+               bpm_detected REAL);
+             CREATE TABLE playlists (id TEXT PRIMARY KEY, user_id TEXT);
+             CREATE TABLE playlist_tracks (id TEXT PRIMARY KEY, playlist_id TEXT, track_id TEXT, position INTEGER,
+               added_at TEXT);
+             INSERT INTO artists VALUES ('ar', 'Named');
+             INSERT INTO tracks VALUES ('one', NULL, 'One', '', 'ar', 'al', 200.0, 120.0, NULL),
+               ('two', 'two-best', 'Two', 'Credited feat. Guest', 'ar', NULL, NULL, NULL, 98.5);
+             INSERT INTO playlists VALUES ('p', 'me');
+             INSERT INTO playlist_tracks VALUES ('b', 'p', 'one', 1, '2026-12-01 10:00:00'),
+               ('a', 'p', 'two', 0, '2026-12-02 10:00:00');",
+        )
+        .unwrap();
+        let playlist = EntityId::Str("p".into());
+        let rows = playlist_sound_rows(&conn, &playlist, "me")
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].id.as_str(), rows[0].owner.as_str()),
+            ("two", "two-best")
+        );
+        assert_eq!(rows[0].artist.as_deref(), Some("Credited feat. Guest"));
+        assert_eq!(rows[0].bpm_detected, Some(98.5));
+        assert_eq!(
+            (rows[1].id.as_str(), rows[1].owner.as_str()),
+            ("one", "one")
+        );
+        assert_eq!(rows[1].artist.as_deref(), Some("Named"));
+        assert_eq!(rows[1].added_at, "2026-12-01 10:00:00");
+        assert!(playlist_sound_rows(&conn, &playlist, "someone else")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

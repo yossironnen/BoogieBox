@@ -84,6 +84,10 @@ pub fn playlist_router(state: SharedState) -> Router {
         )
         .route("/api/playlists/{id}/snapshot", get(snapshot_handler))
         .route("/api/playlists/{id}/summary", get(summary_handler))
+        .route(
+            "/api/playlists/{id}/smooth-order",
+            get(smooth_order_handler),
+        )
         .route("/api/playlists/{id}/refresh", post(refresh_handler))
         .route("/api/playlists/{id}/static-copy", post(static_copy_handler))
         .route("/api/albums/{id}/rating", patch(album_rating_handler))
@@ -1173,6 +1177,37 @@ async fn refresh_handler(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     snapshot_response(state, user, id, true).await
+}
+
+/// The playlist's tracks in an order where each leads into the next; the stored order stays as it is. 404 for other
+/// users' playlists; 400 `too_many_tracks`; 409 `no_profile` when too few tracks have a sound profile.
+async fn smooth_order_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+) -> Response {
+    use crate::smooth_order::{playlist_order, PlaylistOrder};
+    let Some(db) = get_db(&state) else {
+        return setup_required();
+    };
+    match playlist_order(&db, coerce_entity_id(&id), &user.id).await {
+        Ok(PlaylistOrder::Order {
+            track_ids,
+            profiled,
+        }) => Json(serde_json::json!({
+            "total": track_ids.len(),
+            "trackIds": track_ids,
+            "profiled": profiled,
+        }))
+        .into_response(),
+        Ok(PlaylistOrder::Unknown) => error(StatusCode::NOT_FOUND, "Playlist not found"),
+        Ok(PlaylistOrder::TooMany) => error(StatusCode::BAD_REQUEST, "too_many_tracks"),
+        Ok(PlaylistOrder::NoProfile) => error(StatusCode::CONFLICT, "no_profile"),
+        Err(e) => {
+            tracing::warn!("[sound-profiles] smooth order failed: {e}");
+            internal_error()
+        }
+    }
 }
 
 async fn static_copy_handler(
@@ -2490,5 +2525,247 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json_body(&body)["kind"], "smart");
+    }
+
+    /// A playlist of `titles.len()` tracks by different artists; those with a tilt get a sound profile (the closer
+    /// two tilts, the more alike). Returns the playlist and its track ids.
+    async fn seed_sound_playlist(
+        app: &axum::Router,
+        pool: &DbPool,
+        cookie: &str,
+        tilts: &[Option<u16>],
+    ) -> (String, Vec<String>) {
+        let (_, album_id, first) = seed_music(pool);
+        let mut ids = Vec::new();
+        {
+            let conn = pool.lock().unwrap();
+            let mut profiles = Vec::new();
+            for (i, tilt) in tilts.iter().enumerate() {
+                let id = Uuid::now_v7().to_string();
+                let artist = Uuid::now_v7().to_string();
+                conn.execute(
+                    "INSERT INTO artists(id, name) VALUES (?, ?)",
+                    params![artist, format!("Artist {i}")],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, duration, bpm) \
+                     SELECT ?, library_id, ?, ?, ?, ?, 200, 120 FROM tracks WHERE id = ?",
+                    params![id, artist, album_id, format!("Song {i}"), format!("/music/{id}.mp3"), first],
+                )
+                .unwrap();
+                if let Some(tilt) = tilt {
+                    profiles.push((id.clone(), crate::sound_profiles::test_profile(*tilt)));
+                }
+                ids.push(id);
+            }
+            boogiebox_db::sound_profiles::record_profiles(
+                &conn,
+                crate::sound_profiles::MODEL_ID,
+                crate::sound_profiles::MODEL_VERSION,
+                &profiles,
+            )
+            .unwrap();
+        }
+        let playlist = seed_playlist_of(app, cookie, "Sounds", &ids).await;
+        (playlist, ids)
+    }
+
+    async fn seed_playlist_of(
+        app: &axum::Router,
+        cookie: &str,
+        name: &str,
+        ids: &[String],
+    ) -> String {
+        let (status, body) = send(
+            app.clone(),
+            post_json(
+                "/api/playlists",
+                cookie,
+                serde_json::json!({ "name": name }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let playlist = json_body(&body)["id"].as_str().unwrap().to_owned();
+        if !ids.is_empty() {
+            let (status, _) = send(
+                app.clone(),
+                post_json(
+                    &format!("/api/playlists/{playlist}/tracks/batch"),
+                    cookie,
+                    serde_json::json!({ "track_ids": ids }),
+                ),
+            )
+            .await;
+            assert!(status.is_success(), "{status}");
+        }
+        playlist
+    }
+
+    /// Half-precision tilts, nearest to furthest from the first: 0, 0.25, 0.5, 1, 2.
+    const TILTS: [u16; 5] = [0x0000, 0x3400, 0x3800, 0x3C00, 0x4000];
+
+    async fn smooth(app: &axum::Router, cookie: &str, id: &str) -> (StatusCode, serde_json::Value) {
+        let (status, body) = send(
+            app.clone(),
+            get_req(&format!("/api/playlists/{id}/smooth-order"), cookie),
+        )
+        .await;
+        (status, json_body(&body))
+    }
+
+    #[tokio::test]
+    async fn smooth_order_answers_an_order_and_leaves_the_playlist_alone() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("smooth-order");
+        let cookie = seed_user_session(&pool, "u1");
+        let other = seed_user_session(&pool, "u2");
+        // Listed far apart; the third track has no profile.
+        let (id, ids) = seed_sound_playlist(
+            &app,
+            &pool,
+            &cookie,
+            &[
+                Some(TILTS[0]),
+                Some(TILTS[4]),
+                None,
+                Some(TILTS[1]),
+                Some(TILTS[3]),
+                Some(TILTS[2]),
+            ],
+        )
+        .await;
+
+        let (status, body) = smooth(&app, &cookie, &id).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let expected: Vec<&String> = [0, 3, 5, 4, 1, 2].iter().map(|&i| &ids[i]).collect();
+        assert_eq!(body["trackIds"], serde_json::json!(expected));
+        assert_eq!(body["profiled"], 5);
+        assert_eq!(body["total"], 6);
+
+        let (_, tracks) = send(
+            app.clone(),
+            get_req(&format!("/api/playlists/{id}/tracks"), &cookie),
+        )
+        .await;
+        let stored: Vec<String> = json_body(&tracks)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(stored, ids, "the stored order must not change");
+
+        assert_eq!(smooth(&app, &other, &id).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(smooth(&app, &cookie, "nope").await.0, StatusCode::NOT_FOUND);
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
+    async fn smooth_order_uses_the_preferred_copy_and_works_for_smart_playlists() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("smooth-order-smart");
+        let cookie = seed_user_session(&pool, "u1");
+        let (_, ids) = seed_sound_playlist(
+            &app,
+            &pool,
+            &cookie,
+            &[Some(TILTS[0]), Some(TILTS[4]), Some(TILTS[1]), None],
+        )
+        .await;
+        // The last track has no profile of its own: it is a copy of the second.
+        {
+            let conn = pool.lock().unwrap();
+            conn.execute(
+                "UPDATE tracks SET copy_of = ? WHERE id = ?",
+                params![ids[1], ids[3]],
+            )
+            .unwrap();
+            conn.execute("UPDATE tracks SET genre = 'Rock' WHERE duration = 200", [])
+                .unwrap();
+        }
+        let copies = seed_playlist_of(
+            &app,
+            &cookie,
+            "Copies",
+            &[ids[0].clone(), ids[3].clone(), ids[2].clone()],
+        )
+        .await;
+        let (status, body) = smooth(&app, &cookie, &copies).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["trackIds"],
+            serde_json::json!([ids[0], ids[2], ids[3]])
+        );
+        assert_eq!(body["profiled"], 3);
+
+        let (status, body) = send(
+            app.clone(),
+            post_json(
+                "/api/playlists",
+                &cookie,
+                serde_json::json!({ "name": "Rock", "kind": "smart", "definition": genre_rules("Rock") }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let created = json_body(&body);
+        let smart = created["id"].as_str().unwrap();
+        let (status, body) = smooth(&app, &cookie, smart).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["total"], created["track_count"]);
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
+    async fn smooth_order_refuses_long_playlists_and_missing_profiles() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("smooth-order-limits");
+        let cookie = seed_user_session(&pool, "u1");
+        let (few, ids) = seed_sound_playlist(
+            &app,
+            &pool,
+            &cookie,
+            &[Some(TILTS[0]), Some(TILTS[1]), None, None],
+        )
+        .await;
+        let no_profile = (
+            StatusCode::CONFLICT,
+            serde_json::json!({ "error": "no_profile" }),
+        );
+        assert_eq!(smooth(&app, &cookie, &few).await, no_profile);
+        let empty = seed_playlist_of(&app, &cookie, "Empty", &[]).await;
+        assert_eq!(smooth(&app, &cookie, &empty).await, no_profile);
+
+        let long = seed_playlist_of(&app, &cookie, "Long", &[]).await;
+        {
+            let conn = pool.lock().unwrap();
+            for i in 0..=crate::smooth_order::MAX_TRACKS {
+                let id = Uuid::now_v7().to_string();
+                conn.execute(
+                    "INSERT INTO tracks(id, library_id, title, file_path) \
+                     SELECT ?, library_id, 'Long', ? FROM tracks WHERE id = ?",
+                    params![id, format!("/music/long-{i}.mp3"), ids[0]],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO playlist_tracks(id, playlist_id, track_id, position) VALUES (?, ?, ?, ?)",
+                    params![Uuid::now_v7().to_string(), long, id, i as i64],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            smooth(&app, &cookie, &long).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": "too_many_tracks" })
+            )
+        );
+        crate::sound_profiles::reset_index();
     }
 }

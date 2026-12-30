@@ -28,6 +28,8 @@ import SteerPills, { STEER_ADDED_ROW, SteerAddedDot, SteerChangedChip } from '..
 import { isQueueFrom } from '../../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../../hooks/useSmartCardSummaries';
 import { flacLossyHint } from '../../boogieMixFormat';
+import { SoundWaveIcon } from '../../soundsLike/SoundsLikePanel';
+import { SMOOTH_ORDER_ACTION, SMOOTH_ORDER_LABEL, useSmoothOrder } from '../../soundsLike/useSmoothOrder';
 
 type LoadedPlaylist = { playlist: Playlist; tracks: PlaylistTrack[]; refreshError: boolean };
 
@@ -414,6 +416,13 @@ export default function MobilePlaylistsView({
   const existingTrackIds = useMemo(() => new Set(selection.tracks.map((track) => track.id)), [selection.tracks]);
   const flacHint = useMemo(() => flacLossyHint(selection.tracks), [selection.tracks]);
 
+  const smoothOrder = useSmoothOrder({
+    playlistId: selection.playlist?.id ?? null,
+    tracks: selection.tracks,
+    onPlay: (ordered) => onPlayTrack(ordered[0], ordered),
+    onError: setError,
+  });
+
   const persistReorder = useCallback(async (from: number, to: number) => {
     if (!selection.playlist || from === to || from < 0 || to < 0 || to >= selection.tracks.length) return;
     const nextTracks = [...selection.tracks];
@@ -778,10 +787,30 @@ export default function MobilePlaylistsView({
             >
               Edit
             </button>
+            {smoothOrder.available ? (
+              <button
+                type="button"
+                style={{
+                  ...styles.heroGhostAction,
+                  ...styles.heroIconAction,
+                  ...(smoothOrder.limit || smoothOrder.busy ? hybridMobileContentStyles.disabled : null),
+                }}
+                aria-label={SMOOTH_ORDER_ACTION}
+                aria-description={smoothOrder.limit ?? undefined}
+                aria-disabled={smoothOrder.limit ? true : undefined}
+                aria-busy={smoothOrder.busy || undefined}
+                // Touch has no tooltip: a tap says why it is off.
+                onClick={() => (smoothOrder.limit ? setError(smoothOrder.limit) : smoothOrder.start())}
+                disabled={!selection.tracks.length}
+              >
+                <SoundWaveIcon />{SMOOTH_ORDER_LABEL}
+              </button>
+            ) : null}
             <button
               type="button"
               style={{
                 ...styles.heroPlay,
+                ...(smoothOrder.available ? { gridColumn: '1 / -1' } : null),
                 ...(!selection.tracks.length ? hybridMobileContentStyles.disabled : null),
               }}
               onClick={() => selection.tracks[0] && onPlayTrack(selection.tracks[0], selection.tracks)}
@@ -1221,6 +1250,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 13,
     fontWeight: 750,
   },
+  heroIconAction: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 7 },
   heroPlay: {
     minWidth: 0,
     minHeight: 44,

@@ -358,6 +358,19 @@ select option { background-color: var(--surface); color: var(--text); }
   cursor: not-allowed;
   pointer-events: none;
 }
+/* Off, but still says why in its tooltip (fading the button would fade the tooltip too). */
+.icon-action-btn[aria-disabled='true'],
+.icon-action-btn[aria-disabled='true']:hover,
+.icon-action-btn[aria-disabled='true']:focus-visible {
+  background: transparent;
+  border-color: transparent;
+  color: color-mix(in srgb, var(--text-muted) 45%, transparent);
+  cursor: not-allowed;
+}
+.icon-action-btn[aria-disabled='true']:hover {
+  box-shadow: none;
+  filter: none;
+}
 .icon-action-btn.icon-action-btn--primary {
   width: 38px;
   height: 38px;
@@ -433,8 +446,21 @@ select option { background-color: var(--surface); color: var(--text); }
   transition: opacity 120ms ease;
   z-index: 5;
 }
+/* The command bar sits at the top of the window: its tooltips open downwards. */
+[data-command-bar] .icon-action-btn[data-tip]::after {
+  bottom: auto;
+  top: calc(100% + 8px);
+  transform: translate(-50%, -4px);
+}
+[data-command-bar] .icon-action-btn[data-tip]::before {
+  bottom: auto;
+  top: calc(100% + 4px);
+  transform: translateX(-50%) rotate(180deg);
+}
 .icon-action-btn[data-tip]:hover::after,
-.icon-action-btn[data-tip]:focus-visible::after {
+.icon-action-btn[data-tip]:focus-visible::after,
+[data-command-bar] .icon-action-btn[data-tip]:hover::after,
+[data-command-bar] .icon-action-btn[data-tip]:focus-visible::after {
   opacity: 1;
   transform: translate(-50%, 0);
 }

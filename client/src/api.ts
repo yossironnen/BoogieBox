@@ -847,6 +847,11 @@ export const api = {
     removeTrack: (id: EntityId, trackId: ApiEntityId) => del<{ ok: boolean }>(`/playlists/${id}/tracks/${trackId}`),
     reorder:     (id: EntityId, trackIds: ApiEntityId[]) =>
                    put<{ ok: boolean }>(`/playlists/${id}/tracks/order`, { track_ids: trackIds }),
+    /**
+     * An order where each track leads into the next; changes nothing. Rejects with `no_profile` (too few tracks have a
+     * sound profile) or `too_many_tracks`.
+     */
+    smoothOrder: (id: ApiEntityId) => get<import('./types').SmoothOrderResult>(`/playlists/${id}/smooth-order`),
     saveTrackProgress: (playlistId: EntityId, trackId: ApiEntityId, seconds: number) =>
                    patch<{ ok: boolean }>(`/playlists/${playlistId}/tracks/${trackId}/progress`, { seconds }),
     exportM3uUrl: (id: EntityId) => `${BASE}/api/playlists/${id}/export.m3u`,

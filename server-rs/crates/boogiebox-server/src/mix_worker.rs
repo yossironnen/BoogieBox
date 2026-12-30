@@ -2644,6 +2644,36 @@ fn reorder_with_weights(
     (ordered, anthem_pos)
 }
 
+/// The order a Club Blend mix would play `tracks` in, from what is stored about them: what the Smooth Order harness
+/// compares with.
+#[cfg(test)]
+pub(crate) fn club_blend_order(
+    conn: &rusqlite::Connection,
+    tracks: &[MixTrackInput],
+    sound: &SoundAffinity,
+) -> Vec<usize> {
+    let deep_features: HashMap<String, DeepTrackFeatures> = tracks
+        .iter()
+        .filter_map(|t| {
+            let features = load_deep_track_features(conn, &t.track_id).ok()??;
+            Some((t.track_id.to_string(), features))
+        })
+        .collect();
+    let mut analyses: Vec<TrackMixAnalysis> = tracks
+        .iter()
+        .map(|t| build_analysis(t, None, None, None, None))
+        .collect();
+    adopt_beat_grid_bpm(&mut analyses, &deep_features);
+    reorder_for_curve(
+        tracks,
+        &analyses,
+        &deep_features,
+        sound,
+        &style_preset("club_blend"),
+    )
+    .0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn deterministic_plan(
     playlist_id: &EntityId,

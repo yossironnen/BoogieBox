@@ -920,6 +920,14 @@ export interface SoundJourneyResult {
   tracks: SoundJourneyTrack[];
 }
 
+/** `GET /playlists/{id}/smooth-order`: every track of the playlist once, in an order where each leads into the next. */
+export interface SmoothOrderResult {
+  trackIds: ClientEntityId[];
+  /** Tracks with a sound profile; the others come last. */
+  profiled: number;
+  total: number;
+}
+
 /** `GET /tracks/{id}/sound-radio`: `tracks` starts with the seed. */
 export interface SoundRadioResult {
   seed: Track;

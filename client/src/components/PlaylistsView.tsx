@@ -26,6 +26,8 @@ import { isQueueFrom } from '../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../hooks/useSmartCardSummaries';
 import { ArtistLinks, WRAP_LINKS } from '../credits/ArtistLinks';
 import { flacLossyHint } from '../boogieMixFormat';
+import { SoundWaveIcon } from '../soundsLike/SoundsLikePanel';
+import { SMOOTH_ORDER_ACTION, SMOOTH_ORDER_LABEL, useSmoothOrder, type SmoothOrder } from '../soundsLike/useSmoothOrder';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -184,14 +186,15 @@ function PlaylistPopup({ title, onClose, children }: {
   );
 }
 
-/** Icon-only Play/Shuffle/Queue/Add Tracks row — matches the album/artist
+/** Icon-only Play/Shuffle/Smooth Order/Queue/Add Tracks row — matches the album/artist
  * header treatment (transparent .icon-action-btn + hover/focus tooltip). */
 function PlaylistToolbar({
-  disabled, onPlay, onShuffle, onQueue, addTracksOpen, onToggleAddTracks, mixReady, onEditRules,
+  disabled, onPlay, onShuffle, smoothOrder, onQueue, addTracksOpen, onToggleAddTracks, mixReady, onEditRules,
 }: {
   disabled: boolean;
   onPlay: () => void;
   onShuffle: () => void;
+  smoothOrder: SmoothOrder;
   onQueue: () => void;
   addTracksOpen: boolean;
   onToggleAddTracks: () => void;
@@ -220,6 +223,14 @@ function PlaylistToolbar({
         disabled={disabled} onClick={onShuffle}>
         <ShuffleIcon />
       </button>
+      {smoothOrder.available && (
+        <button type="button" className="icon-action-btn" data-tip={smoothOrder.limit ?? SMOOTH_ORDER_LABEL}
+          aria-label={SMOOTH_ORDER_ACTION} aria-description={smoothOrder.limit ?? undefined}
+          aria-disabled={smoothOrder.limit ? true : undefined} aria-busy={smoothOrder.busy || undefined}
+          disabled={disabled} onClick={smoothOrder.start}>
+          {smoothOrder.busy ? <SpinnerIcon /> : <SoundWaveIcon size={17} />}
+        </button>
+      )}
       <button type="button" className="icon-action-btn" data-tip="Queue All" aria-label="Queue all tracks"
         disabled={disabled} onClick={onQueue}>
         <QueueIcon size={17} />
@@ -874,6 +885,7 @@ function PlaylistDetail({
   const loadSeqRef = useRef(0);
   const [loading, setLoading]     = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [smoothOrderError, setSmoothOrderError] = useState('');
   const [showAdd, setShowAdd]     = useState(false);
   const [dragFrom, setDragFrom]   = useState<number | null>(null);
   const [dragOver, setDragOver]   = useState<number | null>(null);
@@ -1087,6 +1099,12 @@ function PlaylistDetail({
     }
     playTrack(shuffled[0], shuffled, { type: 'playlist', id: playlist.id, rememberProgress });
   };
+  const smoothOrder = useSmoothOrder({
+    playlistId: playlist.id,
+    tracks,
+    onPlay: (ordered) => playTrack(ordered[0], ordered, { type: 'playlist', id: playlist.id, rememberProgress }),
+    onError: setSmoothOrderError,
+  });
   const queueAll  = () => tracks.forEach(t => addToQueue(t));
   const totalDur  = tracks.reduce((a, t) => a + (t.duration ?? 0), 0);
   const collageAlbumIds = buildPlaylistCollageAlbumIds(tracks);
@@ -1252,6 +1270,7 @@ function PlaylistDetail({
           mixReady={mixReady ? { name: mixOutputs[0]?.name, onOpen: () => onOpenMixes(playlist.name) } : null}
           onPlay={playAll}
           onShuffle={shufflePlay}
+          smoothOrder={smoothOrder}
           onQueue={queueAll}
           addTracksOpen={showAdd}
           onToggleAddTracks={() => setShowAdd(value => !value)}
@@ -1543,6 +1562,12 @@ function PlaylistDetail({
               queueIsThisPlaylist={isQueueFrom(queueSource, playlist.id)}
               onUpdateQueue={() => onReplaceUpcoming?.(playlist.id, tracks)}
             />
+          )}
+          {smoothOrderError && !loading && (
+            <div role="alert" style={PD.refreshAlert}>
+              <AlertIcon />
+              <span style={{ flex: 1 }}>{smoothOrderError}</span>
+            </div>
           )}
           {smart && refreshError && !loading && (
             <div role="alert" style={PD.refreshAlert}>

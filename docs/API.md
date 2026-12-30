@@ -258,6 +258,7 @@ passes the same threshold as the web player.
 | `GET` | `/api/playlists/{id}/snapshot` | Playlist and tracks from one read, smart playlists refreshed first: `{ playlist, tracks, membershipRevision, refreshError }`. `refreshError` (`timed_out` / `unsupported` / `failed`) means the last result is shown. |
 | `POST` | `/api/playlists/{id}/refresh` | Re-evaluate a smart playlist now; returns the snapshot. |
 | `GET` | `/api/playlists/{id}/summary` | One playlist's card row; a smart playlist is refreshed first when its inputs changed. The client asks for the smart cards on screen, one at a time. |
+| `GET` | `/api/playlists/{id}/smooth-order` | Smooth Order: the playlist's tracks in an order where each leads into the next by sound and tempo: `{ trackIds, profiled, total }`. The first track with a sound profile stays first; tracks without one come last in playlist order. Changes nothing; a smart playlist uses its stored tracks without a refresh. The same playlist always gives the same order. `404` for other users' playlists; `400` `too_many_tracks` over 500; `409` `no_profile` when fewer than 3 tracks have a sound profile. |
 | `POST` | `/api/playlists/{id}/static-copy` | Save a smart playlist's current tracks as a new ordinary playlist `{ name, description? }`; returns `{ playlist, added }`. |
 
 ## Ratings And Metadata

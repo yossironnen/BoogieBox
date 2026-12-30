@@ -1329,8 +1329,21 @@ async fn load_mix_affinity(db: &DbPool, track_ids: &[String]) -> Result<SoundAff
             .collect::<rusqlite::Result<Vec<_>>>()
     })
     .await?;
+    Ok(match affinity_inputs(db, owners).await? {
+        Some((vectors, scale)) => SoundAffinity::new(&vectors, &scale),
+        None => SoundAffinity::default(),
+    })
+}
+
+/// What a `SoundAffinity` is built from: the profile behind each of `owners` (tracks whose own profile counts), and
+/// the library's scale. `None` when fewer than two have one.
+#[allow(clippy::type_complexity)]
+pub(crate) async fn affinity_inputs(
+    db: &DbPool,
+    owners: Vec<Option<String>>,
+) -> Result<Option<(Vec<Option<Vec<f32>>>, std::sync::Arc<SimilarityScale>)>, String> {
     if owners.iter().all(Option::is_none) {
-        return Ok(SoundAffinity::default());
+        return Ok(None);
     }
     let source = db_key(db);
     let (vectors, sample, len) = with_index(db, move |index| {
@@ -1350,12 +1363,10 @@ async fn load_mix_affinity(db: &DbPool, track_ids: &[String]) -> Result<SoundAff
     })
     .await?;
     if vectors.iter().filter(|v| v.is_some()).count() < 2 {
-        return Ok(SoundAffinity::default());
+        return Ok(None);
     }
-    let Some(scale) = settle_scale(source, len, sample).await? else {
-        return Ok(SoundAffinity::default());
-    };
-    Ok(SoundAffinity::new(&vectors, &scale))
+    let scale = settle_scale(source, len, sample).await?;
+    Ok(scale.map(|scale| (vectors, scale)))
 }
 
 /// The cached scale, or one measured from `sample` (and cached) when the cache was stale. `None` under two
@@ -1428,25 +1439,38 @@ pub struct SoundsLike {
 }
 
 /// A song's title without version suffixes, folded: "Phose (Original Mix)", "Phose [Remastered]" and
-/// "Phose - Radio Edit" are all "phose".
+/// "Phose - Radio Edit" are all "phose". Brackets the title starts with belong to it: "(I've Had) The Time"; a title that is
+/// only brackets has no key.
 pub fn title_key(title: &str) -> String {
-    let cut = title
+    let title = title.trim_start();
+    let from = if title.starts_with(['(', '[']) {
+        match title.find([')', ']']) {
+            Some(close) if !title[close + 1..].trim().is_empty() => close + 1,
+            _ => return String::new(),
+        }
+    } else {
+        0
+    };
+    let rest = &title[from..];
+    let cut = rest
         .find(['(', '['])
         .into_iter()
-        .chain(title.find(" - "))
+        .chain(rest.find(" - "))
         .min()
-        .unwrap_or(title.len());
+        .map_or(title.len(), |at| from + at);
     boogiebox_db::editions::folded(&title[..cut])
 }
 
 /// The artist a per-artist cap counts: the credited name, folded ("André Moret" = "Andre Moret"), else the id.
 pub(crate) fn artist_key(c: &boogiebox_db::sound_profiles::SoundCandidate) -> String {
-    c.track
-        .artist
-        .as_deref()
-        .map(boogiebox_db::editions::folded)
+    artist_name_key(c.track.artist.as_deref(), c.artist_id.as_deref())
+}
+
+/// [`artist_key`] from the credited name and the artist's id.
+pub(crate) fn artist_name_key(name: Option<&str>, id: Option<&str>) -> String {
+    name.map(boogiebox_db::editions::folded)
         .filter(|a| !a.is_empty())
-        .or_else(|| c.artist_id.clone())
+        .or_else(|| id.map(str::to_owned))
         .unwrap_or_default()
 }
 
@@ -1464,23 +1488,31 @@ pub struct SongSet {
 impl SongSet {
     /// Adds the candidate's song; `false` when the set already holds it.
     pub fn insert(&mut self, c: &boogiebox_db::sound_profiles::SoundCandidate) -> bool {
-        let Some(title) = c
-            .track
-            .title
-            .as_deref()
-            .map(title_key)
-            .filter(|t| !t.is_empty())
-        else {
+        self.insert_song(c.track.title.as_deref(), artist_key(c), c.track.duration)
+    }
+
+    /// [`SongSet::insert`] from a song's title, artist key and length in seconds.
+    pub(crate) fn insert_song(
+        &mut self,
+        title: Option<&str>,
+        artist: String,
+        duration: Option<f64>,
+    ) -> bool {
+        let Some(title) = title.map(title_key).filter(|t| !t.is_empty()) else {
             return true;
         };
-        let length = c.track.duration.unwrap_or(0.0);
+        // "Bill Medley, Jennifer Warnes" and "Jennifer Warnes & Bill Medley" are one credit.
+        let mut names: Vec<&str> = artist.split(' ').collect();
+        names.sort_unstable();
+        let artist = names.join(" ");
+        let length = duration.unwrap_or(0.0);
         let same_length = length > 0.0
             && self.lengths.get(&title).is_some_and(|known| {
                 known
                     .iter()
                     .any(|l| (l - length).abs() <= SAME_SONG_SECONDS)
             });
-        if same_length || !self.by_artist.insert((artist_key(c), title.clone())) {
+        if same_length || !self.by_artist.insert((artist, title.clone())) {
             return false;
         }
         if length > 0.0 {
@@ -2489,6 +2521,28 @@ mod tests {
         assert_eq!(title_key("Hip-Hop Is Dead"), "hip hop is dead");
         assert_eq!(title_key("Café del Mar"), "cafe del mar");
         assert_eq!(title_key("(Intro)"), "");
+        assert_eq!(title_key("(Unclosed"), "");
+        let song = "i ve had the time of my life";
+        assert_eq!(title_key("(I've Had) The Time Of My Life"), song);
+        assert_eq!(
+            title_key("(I've Had) The Time Of My Life (12' Version)"),
+            song
+        );
+    }
+
+    #[test]
+    fn one_song_under_a_reordered_credit() {
+        let mut songs = SongSet::default();
+        let mut add = |title, artist: &str, length| {
+            songs.insert_song(
+                Some(title),
+                artist_name_key(Some(artist), None),
+                Some(length),
+            )
+        };
+        assert!(add("The Time", "Bill Medley, Jennifer Warnes", 290.0));
+        assert!(!add("The Time", "Jennifer Warnes & Bill Medley", 283.9));
+        assert!(add("The Time", "Jennifer Warnes", 250.0));
     }
 
     fn candidate(
