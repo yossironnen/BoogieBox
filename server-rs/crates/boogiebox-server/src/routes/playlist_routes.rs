@@ -1,7 +1,7 @@
 //! Defines Rust API routes for Playlist Routes server behavior.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, patch, post, put},
@@ -84,6 +84,7 @@ pub fn playlist_router(state: SharedState) -> Router {
         )
         .route("/api/playlists/{id}/snapshot", get(snapshot_handler))
         .route("/api/playlists/{id}/summary", get(summary_handler))
+        .route("/api/playlists/{id}/suggestions", get(suggestions_handler))
         .route(
             "/api/playlists/{id}/smooth-order",
             get(smooth_order_handler),
@@ -1177,6 +1178,59 @@ async fn refresh_handler(
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     snapshot_response(state, user, id, true).await
+}
+
+#[derive(Deserialize)]
+struct SuggestionsQuery {
+    limit: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct SuggestedTrack {
+    #[serde(flatten)]
+    track: boogiebox_db::music::TrackRow,
+    /// Cosine similarity to the addition it was picked for (−1..1, rounded to 3 places).
+    similarity: f32,
+}
+
+const SUGGESTIONS_DEFAULT: usize = 24;
+const SUGGESTIONS_MAX: usize = 50;
+
+/// Tracks that sound like the ones added to the playlist last. 404 for other users' playlists; 409 `smart_playlist`
+/// for smart ones; an empty list when there is nothing to go by.
+async fn suggestions_handler(
+    State(state): State<SharedState>,
+    user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(query): Query<SuggestionsQuery>,
+) -> Response {
+    use crate::playlist_suggestions::{suggestions, Suggestions};
+    let Some(db) = get_db(&state) else {
+        return setup_required();
+    };
+    let limit = query
+        .limit
+        .and_then(|raw| raw.parse::<usize>().ok())
+        .unwrap_or(SUGGESTIONS_DEFAULT)
+        .clamp(1, SUGGESTIONS_MAX);
+    match suggestions(&db, coerce_entity_id(&id), &user.id, limit).await {
+        Ok(Suggestions::Tracks(found)) => {
+            let tracks: Vec<SuggestedTrack> = found
+                .into_iter()
+                .map(|(candidate, score)| SuggestedTrack {
+                    track: candidate.track,
+                    similarity: (score * 1000.0).round() / 1000.0,
+                })
+                .collect();
+            Json(serde_json::json!({ "tracks": tracks })).into_response()
+        }
+        Ok(Suggestions::Unknown) => error(StatusCode::NOT_FOUND, "Playlist not found"),
+        Ok(Suggestions::Smart) => smart_playlist_refusal(),
+        Err(e) => {
+            tracing::warn!("[sound-profiles] playlist suggestions failed: {e}");
+            internal_error()
+        }
+    }
 }
 
 /// The playlist's tracks in an order where each leads into the next; the stored order stays as it is. 404 for other
@@ -2765,6 +2819,158 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({ "error": "too_many_tracks" })
             )
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    async fn suggested(
+        app: &axum::Router,
+        cookie: &str,
+        id: &str,
+        query: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let uri = format!("/api/playlists/{id}/suggestions{query}");
+        let (status, body) = send(app.clone(), get_req(&uri, cookie)).await;
+        (status, json_body(&body))
+    }
+
+    fn titles(body: &serde_json::Value) -> Vec<String> {
+        body["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Two sounds, 30 songs each by 30 artists on albums of their own, the first half one way and the rest another.
+    /// Returns the track ids.
+    fn seed_two_sounds(pool: &DbPool) -> Vec<String> {
+        let (_, _, first) = seed_music(pool);
+        let conn = pool.lock().unwrap();
+        let mut ids = Vec::new();
+        let mut profiles = Vec::new();
+        for i in 0..60u16 {
+            let id = Uuid::now_v7().to_string();
+            let artist = Uuid::now_v7().to_string();
+            let album = Uuid::now_v7().to_string();
+            conn.execute(
+                "INSERT INTO artists(id, name) VALUES (?, ?)",
+                params![artist, format!("Artist {i}")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO albums(id, title, artist_id) VALUES (?, ?, ?)",
+                params![album, format!("Album {i}"), artist],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tracks(id, library_id, artist_id, album_id, title, file_path, duration) \
+                 SELECT ?, library_id, ?, ?, ?, ?, ? FROM tracks WHERE id = ?",
+                params![id, artist, album, format!("Song {i}"), format!("/music/{id}.mp3"), 100 + 10 * i64::from(i), first],
+            )
+            .unwrap();
+            // Tilts near 0 in the first half, near 8 in the second; one step apart inside a half.
+            let tilt = if i < 30 { i } else { 0x4800 + i };
+            profiles.push((id.clone(), crate::sound_profiles::test_profile(tilt)));
+            ids.push(id);
+        }
+        boogiebox_db::sound_profiles::record_profiles(
+            &conn,
+            crate::sound_profiles::MODEL_ID,
+            crate::sound_profiles::MODEL_VERSION,
+            &profiles,
+        )
+        .unwrap();
+        ids
+    }
+
+    #[tokio::test]
+    async fn suggestions_come_from_the_last_additions() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("suggestions");
+        let cookie = seed_user_session(&pool, "u1");
+        let other = seed_user_session(&pool, "u2");
+        let ids = seed_two_sounds(&pool);
+        let id = seed_playlist_of(&app, &cookie, "Mine", &ids[..2]).await;
+
+        let (status, body) = suggested(&app, &cookie, &id, "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let found = titles(&body);
+        let number = |title: &String| title[5..].parse::<usize>().unwrap();
+        assert!(found.len() >= 6 && found.len() <= 24, "{found:?}");
+        assert!(
+            found.iter().all(|t| (2..30).contains(&number(t))),
+            "the playlist's own sound, without its own tracks: {found:?}"
+        );
+        assert!(body["tracks"][0]["similarity"].as_f64().unwrap() > 0.9);
+        assert_eq!(
+            body["tracks"][0]["artist"].as_str().unwrap()[..7],
+            *"Artist "
+        );
+        let (_, few) = suggested(&app, &cookie, &id, "?limit=3").await;
+        assert_eq!(titles(&few), found[..3]);
+
+        // A track of the other sound becomes a seed of its own as soon as it is added.
+        let (status, _) = send(
+            app.clone(),
+            post_json(
+                &format!("/api/playlists/{id}/tracks"),
+                &cookie,
+                serde_json::json!({ "track_id": ids[40] }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let (_, body) = suggested(&app, &cookie, &id, "?limit=6").await;
+        let mixed = titles(&body);
+        assert_eq!(mixed.len(), 6);
+        assert!(number(&mixed[0]) >= 30, "the newest goes first: {mixed:?}");
+        assert!(number(&mixed[1]) < 30, "then the others: {mixed:?}");
+        assert!(!mixed.contains(&"Song 40".to_owned()));
+
+        assert_eq!(
+            suggested(&app, &other, &id, "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            suggested(&app, &cookie, "nope", "").await.0,
+            StatusCode::NOT_FOUND
+        );
+        crate::sound_profiles::reset_index();
+    }
+
+    #[tokio::test]
+    async fn suggestions_are_empty_without_profiles_and_refused_for_smart_playlists() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("suggestions-none");
+        let cookie = seed_user_session(&pool, "u1");
+        let ids = seed_genres(&pool);
+        let nothing = (StatusCode::OK, serde_json::json!({ "tracks": [] }));
+        let empty = seed_playlist_of(&app, &cookie, "Empty", &[]).await;
+        assert_eq!(suggested(&app, &cookie, &empty, "").await, nothing);
+        let plain = seed_playlist_of(&app, &cookie, "Plain", &ids).await;
+        assert_eq!(suggested(&app, &cookie, &plain, "").await, nothing);
+
+        let (_, body) = send(
+            app.clone(),
+            post_json(
+                "/api/playlists",
+                &cookie,
+                serde_json::json!({ "name": "Rock", "kind": "smart", "definition": genre_rules("Rock") }),
+            ),
+        )
+        .await;
+        let smart = json_body(&body)["id"].as_str().unwrap().to_owned();
+        let (status, body) = suggested(&app, &cookie, &smart, "").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "smart_playlist");
+        let other = seed_user_session(&pool, "u2");
+        assert_eq!(
+            suggested(&app, &other, &smart, "").await.0,
+            StatusCode::NOT_FOUND
         );
         crate::sound_profiles::reset_index();
     }

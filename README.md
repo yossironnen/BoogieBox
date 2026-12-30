@@ -146,6 +146,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 
 - Smart playlists pick tracks by rules you set (genre, rating, plays, date added and more) and stay up to date on their own; start one from a genre or an idea on the home screen
 - Sounds Like This, Sound Radio and Sound Journeys find music by how it sounds, from the sound profiles of Deep Analysis 2.0: a Sound Journey builds a path of tracks from one song to another, a small step at a time. Album pages list Sonically Similar albums
+- Smooth Order plays a playlist so that each track leads into the next, without changing the order you saved. Suggestions under a playlist offer tracks that sound like the ones you added last. Both use the same sound profiles
 - Genre Galaxy visualizes relationships between your favorite genres and artists
 - Artist bios, top songs and similar artists from MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB
 - Personalized home screen: pick up the album you were last playing, your listening streaks and daily listening time, top artist, recent albums, and recommendations
@@ -196,6 +197,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 | Karaoke Lyrics | ✅ |
 | Waveform Navigation | ✅ |
 | Smart Playlists | ✅ |
+| Smooth Order & Playlist Suggestions | ✅ |
 | Playlist Import (M3U/M3U8) | ✅ |
 | Volume Levelling (ReplayGain) | ✅ |
 | Backup & Restore | ✅ |

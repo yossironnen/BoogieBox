@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "boogiebox-audio"
-version = "0.9.265"
+version = "0.9.267"
 dependencies = [
  "reqwest",
  "rtrb",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "boogiebox-desktop"
-version = "0.9.265"
+version = "0.9.267"
 dependencies = [
  "boogiebox-audio",
  "directories",

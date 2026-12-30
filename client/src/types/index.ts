@@ -920,6 +920,11 @@ export interface SoundJourneyResult {
   tracks: SoundJourneyTrack[];
 }
 
+/** `GET /playlists/{id}/suggestions`: tracks that sound like the playlist's last additions, best first. */
+export interface PlaylistSuggestionsResult {
+  tracks: SoundsLikeTrack[];
+}
+
 /** `GET /playlists/{id}/smooth-order`: every track of the playlist once, in an order where each leads into the next. */
 export interface SmoothOrderResult {
   trackIds: ClientEntityId[];

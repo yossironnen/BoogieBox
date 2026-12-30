@@ -6,10 +6,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use boogiebox_db::playlists::PlaylistSoundRow;
-use boogiebox_db::sound_profiles::SoundCandidate;
+use boogiebox_db::music::EntityId;
+use boogiebox_db::playlists::{is_smart_playlist, playlist_sound_rows, PlaylistSoundRow};
+use boogiebox_db::sound_profiles::{sound_candidates, SoundCandidate};
 
-use crate::sound_profiles::{artist_key, artist_name_key, SongSet};
+use crate::sound_profiles::{
+    artist_key, artist_name_key, blocking, library_scale, with_index, SongSet,
+};
+use crate::DbPool;
 
 /// How many of the last additions suggestions start from.
 pub const SEEDS: usize = 5;
@@ -23,6 +27,9 @@ const PER_ARTIST: usize = 2;
 /// A match has to be more like its seed than this share of the library's pairs. A seed without such matches passes
 /// its turn: a few good suggestions beat six with odd ones among them.
 pub const MIN_LIKENESS: f64 = 0.9;
+/// Matches read per seed, and how many more when the picking rules leave the answer short.
+const FIRST_SEARCH: usize = 100;
+const WIDE_SEARCH: usize = 800;
 /// A track the user rated this low (of 5) is not suggested.
 const LOW_RATING: f64 = 2.0;
 
@@ -144,6 +151,92 @@ pub fn take_turns(
         }
     }
     out
+}
+
+/// What asking for a playlist's suggestions gives.
+pub enum Suggestions {
+    /// The user has no such playlist.
+    Unknown,
+    /// Rules pick a smart playlist's tracks; nothing can be added to it.
+    Smart,
+    /// Tracks and how alike each is to its seed (cosine). Empty when none of the last additions has a profile, or
+    /// nothing in the library comes close.
+    Tracks(Vec<(SoundCandidate, f32)>),
+}
+
+/// Up to `limit` tracks that sound like a manual playlist's last additions.
+pub async fn suggestions(
+    db: &DbPool,
+    playlist_id: EntityId,
+    user_id: &str,
+    limit: usize,
+) -> Result<Suggestions, String> {
+    let user = user_id.to_owned();
+    let (rows, smart) = blocking(db, move |conn| {
+        Ok((
+            playlist_sound_rows(conn, &playlist_id, &user)?,
+            is_smart_playlist(conn, &playlist_id)?,
+        ))
+    })
+    .await?;
+    let Some(rows) = rows else {
+        return Ok(Suggestions::Unknown);
+    };
+    if smart {
+        return Ok(Suggestions::Smart);
+    }
+    if rows.is_empty() {
+        return Ok(Suggestions::Tracks(Vec::new()));
+    }
+    let Some(scale) = library_scale(db).await? else {
+        return Ok(Suggestions::Tracks(Vec::new()));
+    };
+    let mut wanted = FIRST_SEARCH;
+    loop {
+        let (exclude, nearest, more) = with_index(db, |index| {
+            let seeds = seeds(&rows, |id| index.vector(id).is_some());
+            let exclude = Exclusions::new(&rows, &seeds);
+            let mut more = false;
+            let nearest: Vec<Vec<(String, f32)>> = seeds
+                .iter()
+                .filter_map(|seed| index.vector(&seed.owner))
+                .map(|vector| {
+                    let mut matches = index.nearest(vector, wanted, |id| !exclude.has(id));
+                    let found = matches.len();
+                    matches.retain(|(_, score)| scale.percentile(*score) >= MIN_LIKENESS);
+                    more |= found == wanted && matches.len() == found;
+                    matches
+                })
+                .collect();
+            (exclude, nearest, more)
+        })
+        .await?;
+        let ids: Vec<String> = nearest
+            .iter()
+            .flatten()
+            .map(|(id, _)| id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let user = user_id.to_owned();
+        let mut candidates: HashMap<String, SoundCandidate> =
+            blocking(db, move |conn| sound_candidates(conn, &user, &ids))
+                .await?
+                .into_iter()
+                .map(|c| (c.track.id.to_string(), c))
+                .collect();
+        let picked = take_turns(&nearest, &candidates, exclude, limit);
+        // One artist or album can fill the first matches: look further once.
+        if picked.len() >= limit || !more || wanted == WIDE_SEARCH {
+            return Ok(Suggestions::Tracks(
+                picked
+                    .into_iter()
+                    .filter_map(|(id, score)| Some((candidates.remove(&id)?, score)))
+                    .collect(),
+            ));
+        }
+        wanted = WIDE_SEARCH;
+    }
 }
 
 #[cfg(test)]

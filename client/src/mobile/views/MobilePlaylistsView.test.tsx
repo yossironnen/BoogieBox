@@ -249,7 +249,7 @@ describe('MobilePlaylistsView', () => {
     const removeDialog = await screen.findByRole('alertdialog', { name: 'Remove this track?' });
     expect(apiMock.playlists.removeTrack).not.toHaveBeenCalled();
     fireEvent.click(within(removeDialog).getByRole('button', { name: 'Remove track' }));
-    await waitFor(() => expect(apiMock.playlists.removeTrack).toHaveBeenCalledWith('7', '501'));
+    await waitFor(() => expect(apiMock.playlists.removeTrack).toHaveBeenCalledWith('7', '11'));
     await waitFor(() => expect(screen.queryByText('Neon One')).not.toBeInTheDocument());
   });
 
@@ -547,6 +547,14 @@ describe('MobilePlaylistsView', () => {
     fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Delete mix' }));
     await waitFor(() => expect(apiMock.boogiemix.deleteOutput).toHaveBeenCalledWith('mix-1'));
     expect(screen.queryByText('Renamed Mix')).not.toBeInTheDocument();
+  });
+
+  it('shows a track without a playlist row id like the others', async () => {
+    const added = { ...tracks[0], playlist_track_id: null };
+    apiMock.playlists.tracks.mockResolvedValue([added, tracks[1]]);
+    render(<TestHarness initialSelection={{ playlist, tracks: [added, tracks[1]] }} />);
+    const row = (await screen.findByRole('button', { name: 'Play Neon One' })).parentElement!;
+    expect(row).toHaveStyle({ opacity: '1' });
   });
 
   it('shows an empty state and a retry action for the Mixes segment', async () => {

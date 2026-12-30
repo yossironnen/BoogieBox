@@ -26,6 +26,7 @@ import { isQueueFrom } from '../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../hooks/useSmartCardSummaries';
 import { ArtistLinks, WRAP_LINKS } from '../credits/ArtistLinks';
 import { flacLossyHint } from '../boogieMixFormat';
+import PlaylistSuggestions from '../soundsLike/PlaylistSuggestions';
 import { SoundWaveIcon } from '../soundsLike/SoundsLikePanel';
 import { SMOOTH_ORDER_ACTION, SMOOTH_ORDER_LABEL, useSmoothOrder, type SmoothOrder } from '../soundsLike/useSmoothOrder';
 
@@ -929,11 +930,12 @@ function PlaylistDetail({
     setRefreshError(!!snapshot.refreshError);
   }, []);
 
-  const loadTracks = useCallback(async () => {
+  // `quiet` reads a manual playlist again without "Loading…", which would push the rows down.
+  const loadTracks = useCallback(async (quiet = false) => {
     const seq = ++loadSeqRef.current;
     // A smart playlist that is already showing tracks updates in place.
     const inPlace = smart && loadedRef.current;
-    if (inPlace) setRefreshing(true); else setLoading(true);
+    if (inPlace) setRefreshing(true); else if (!quiet) setLoading(true);
     setLoadError('');
     try {
       if (smart) {
@@ -1623,6 +1625,15 @@ function PlaylistDetail({
               addedByPills={smart && steer.addedIds.has(String(track.id))}
             />
           ))}
+          {!smart && (
+            <PlaylistSuggestions
+              key={playlist.id}
+              playlistId={playlist.id}
+              tracks={tracks}
+              onPlay={(track) => playTrack(track, [track])}
+              onAdded={() => { void loadTracks(true); onUpdate(); }}
+            />
+          )}
         </div>
 
         {/* Add tracks slide-in panel */}

@@ -81,6 +81,8 @@ demucs_host.rs — resident Demucs process(es) for deep analysis (model loaded o
 sound_profiles.rs — Deep Analysis 2.0 sound profiles: background lane, in-memory index, Sounds Like This / Sound Radio, BoogieMix sound term  
 album_similarity.rs — Sonically Similar albums: average profile per album, cached (`/api/albums/{id}/sounds-like`)  
 sound_journey.rs — Sound Journeys: path of tracks between two songs (`/api/tracks/{id}/journey`, Subsonic `findSonicPath`)  
+smooth_order.rs — Smooth Order: playlist order where each track leads into the next, playback only (`/api/playlists/{id}/smooth-order`)  
+playlist_suggestions.rs — tracks that sound like the last ones added to a playlist (`/api/playlists/{id}/suggestions`)  
 musicbrainz_gate.rs — one paced queue for every MusicBrainz request (user lookups before background passes)  
 track_tag_lookup.rs — MusicBrainz track tags: several songs of one artist per search, tags of all matching recordings  
 dlna.rs — SSDP + Axum DLNA server, ContentDirectory Browse, audio streaming  
@@ -118,7 +120,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `components/ActivityView.tsx` — admin Activity page (desktop)  
 `activity/` — Activity feed (SSE + polling fallback), web player heartbeat, types, wording  
 `playQueue/` — saved play queue: restore paused after sign-in, saves, position beacons, pick-up from another device  
-`soundsLike/` — Sounds Like This, Sound Radio, Sound Journey panel (desktop + mobile)  
+`soundsLike/` — Sounds Like This, Sound Radio, Sound Journey panel, Smooth Order, playlist Suggestions (desktop + mobile)  
 `components/SettingsNav.tsx` — Settings section list in the left bar (Personal/Server/System, Advanced drill-down with status hints) + settings search  
 `smartPlaylistRules.ts` — smart playlist rule model, validation, wording (desktop + mobile)  
 `components/SmartPlaylistEditor.tsx` — smart playlist rules editor with live preview  

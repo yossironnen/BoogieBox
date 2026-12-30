@@ -177,7 +177,25 @@ async fn try_process_next(state: &PostScanState) -> Result<(), String> {
 }
 
 async fn process_mix_job(state: &PostScanState, job_id: EntityId) {
-    match do_process_mix_job(state, &job_id).await {
+    let build = {
+        let (state, job_id) = (state.clone(), job_id.clone());
+        async move { do_process_mix_job(&state, &job_id).await }
+    };
+    finish_mix_job(state, job_id, build).await;
+}
+
+/// Runs a mix build in a task of its own, so that a panic in it fails this one job instead of ending the worker loop
+/// (and every later mix with it).
+async fn finish_mix_job(
+    state: &PostScanState,
+    job_id: EntityId,
+    build: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
+) {
+    let result = tokio::spawn(build).await.unwrap_or_else(|e| {
+        tracing::error!("[mix_worker] job {job_id} crashed: {e}");
+        Err("The mix stopped because of an internal error".into())
+    });
+    match result {
         Ok(()) => {}
         Err(e) => {
             tracing::error!("[mix_worker] job {} failed: {e}", job_id);
@@ -1054,6 +1072,28 @@ fn adopt_beat_grid_bpm(
     }
 }
 
+/// `value` held between `lo` and `hi`; `hi` wins when the two cross. `f64::clamp` panics then, which a track shorter
+/// than a style's limits (or a crossfade below them) is enough for.
+fn clamp_to(value: f64, lo: f64, hi: f64) -> f64 {
+    value.max(lo).min(hi)
+}
+
+/// The shortest blend the planner asks for, where the tracks have room for it.
+const MIN_BLEND_SEC: f64 = 6.0;
+
+/// Largest share of a track one blend takes, so the ones at its two ends don't meet.
+const MAX_BLEND_SHARE: f64 = 0.35;
+
+/// Longest blend for a pair with a track too short for [`MIN_BLEND_SEC`]; no limit for any other pair.
+fn short_track_blend_cap(from_a: &TrackMixAnalysis, to_a: &TrackMixAnalysis) -> f64 {
+    let cap = from_a.duration_sec.min(to_a.duration_sec) * MAX_BLEND_SHARE;
+    if cap < MIN_BLEND_SEC {
+        cap
+    } else {
+        f64::INFINITY
+    }
+}
+
 fn build_analysis(
     track: &MixTrackInput,
     info: Option<FfprobeInfo>,
@@ -1081,17 +1121,24 @@ fn build_analysis(
     // For long dance tracks (5-9 min), 12s intro and 18s outro caps are far too
     // conservative — the track has already gone quiet before the crossfade starts.
     // Use proportional defaults so the mix region stays in the energetic body.
-    let intro_end_sec = silence_intro_end
-        .unwrap_or_else(|| (duration * 0.15).min(60.0))
-        .clamp(2.0, duration * 0.2);
+    let intro_end_sec = clamp_to(
+        silence_intro_end.unwrap_or_else(|| (duration * 0.15).min(60.0)),
+        2.0,
+        duration * 0.2,
+    );
 
-    let outro_start_sec = silence_outro_start
-        .unwrap_or(duration - duration * 0.22)
-        .clamp(intro_end_sec + 10.0, duration - 2.0);
+    // Under 10 s the last two seconds are too much of the track to leave out.
+    let outro_start_sec = clamp_to(
+        silence_outro_start.unwrap_or(duration - duration * 0.22),
+        intro_end_sec + 10.0,
+        (duration - 2.0).max(duration * 0.8),
+    );
 
     let low_energy_end = intro_end_sec.min((duration * 0.12).max(4.0));
     let high_energy_start = low_energy_end.max(duration * 0.35);
-    let high_energy_end = (high_energy_start + 2.0).max((duration * 0.7).min(duration - 2.0));
+    let high_energy_end = (high_energy_start + 2.0)
+        .max((duration * 0.7).min(duration - 2.0))
+        .min(duration);
     let confidence = if bpm.is_some() { 0.85 } else { 0.55 };
 
     TrackMixAnalysis {
@@ -1535,8 +1582,8 @@ fn select_transition(
         crossfade = (crossfade * 0.8).max(8.0);
     }
 
-    let max_dur = (from_a.duration_sec * 0.35).min(to_a.duration_sec * 0.35);
-    crossfade = crossfade.clamp(6.0, max_dur.min(60.0));
+    let max_dur = from_a.duration_sec.min(to_a.duration_sec) * MAX_BLEND_SHARE;
+    crossfade = clamp_to(crossfade, MIN_BLEND_SEC, max_dur.min(60.0));
 
     // Mix from the track's musical body when long overlays would otherwise land
     // in a sparse silence-detected tail.
@@ -1771,7 +1818,7 @@ fn outgoing_crossfade_end(
         if overlap <= 0.0 {
             continue;
         }
-        let end = (drum.end + 2.0).clamp(crossfade, window.end);
+        let end = (drum.end + 2.0).clamp(crossfade, fallback);
         let start = (end - crossfade).max(0.0);
         let score = drum_score_for_span(Some(deep), start, end).unwrap_or(0.0)
             + (end / window.end.max(1.0)) * 0.05;
@@ -1793,7 +1840,7 @@ fn outgoing_crossfade_end(
         .fold(f64::NEG_INFINITY, f64::max);
     if last_drum_end.is_finite() && last_drum_end > 0.0 {
         // 2-second tail after the last hit gives a clean exit; don't exceed window.end.
-        (last_drum_end + 2.0).clamp(crossfade, window.end)
+        (last_drum_end + 2.0).clamp(crossfade, fallback)
     } else {
         fallback
     }
@@ -1917,7 +1964,7 @@ fn score_deep_pair(
         .recommended_min_crossfade
         .max(to_window.recommended_min_crossfade)
         .max(4.0);
-    let crossfade = max_cross.clamp(min_cross, 60.0);
+    let crossfade = clamp_to(max_cross, min_cross, 60.0);
 
     let from_start = outgoing_crossfade_end(from_deep, from_window, crossfade);
     let to_start = incoming_drum_start(to_deep, to_window, crossfade);
@@ -2285,7 +2332,7 @@ fn select_transition_deep_with_debug(
                 .recommended_min_crossfade
                 .max(iw.recommended_min_crossfade)
                 .max(4.0);
-            let crossfade = max_cross.clamp(min_cross, 60.0);
+            let crossfade = clamp_to(max_cross, min_cross, 60.0);
             let pair = DeepPair {
                 from_start,
                 to_start,
@@ -2348,9 +2395,10 @@ fn select_transition_deep_with_debug(
     let crossfade = match style {
         "chill_blend" => (pair.crossfade + 4.0).min(style_max),
         "long_build" => (pair.crossfade + 2.0).min(style_max),
-        "safe_mix" => pair.crossfade.clamp(8.0, 30.0_f64.min(style_max)),
-        _ => pair.crossfade.clamp(6.0, style_max),
-    };
+        "safe_mix" => clamp_to(pair.crossfade, 8.0, style_max.min(30.0)),
+        _ => clamp_to(pair.crossfade, MIN_BLEND_SEC, style_max),
+    }
+    .min(short_track_blend_cap(from_a, to_a));
 
     let from_start = if (crossfade - pair.crossfade).abs() > 0.01 {
         outgoing_crossfade_end(from_deep, &pair.from_window, crossfade)
@@ -3063,7 +3111,8 @@ fn parse_ai_plan_response(
         let crossfade = ((end_a - start_a)
             .abs()
             .min((to_a.duration_sec * 0.45).min(from_a.duration_sec * 0.45)))
-        .clamp(8.0, 90.0);
+        .clamp(8.0, 90.0)
+        .min(short_track_blend_cap(from_a, to_a));
         let bpm_adjust_b = t["bpmAdjustB"]
             .as_f64()
             .or_else(|| t["bpm_adjust_b"].as_f64())
@@ -3422,9 +3471,13 @@ fn compute_source_spans(
                 .map(|t| t.from_outro_start_sec.min(a.duration_sec))
                 .unwrap_or(a.duration_sec);
             let loop_build = outgoing.map(|t| t.loop_build_sec).unwrap_or(0.0);
+            // At least 8 s of every track, or all of a shorter one: never past its own end, which would leave a
+            // hole in the mix.
+            let min_dur = a.duration_sec.min(8.0);
+            let start = clamp_to(start, 0.0, a.duration_sec - min_dur);
             SourceSpan {
                 start,
-                dur: (end - start + loop_build).max(8.0),
+                dur: (end - start + loop_build).max(min_dur),
             }
         })
         .collect()
@@ -4868,6 +4921,182 @@ mod tests {
         track.bpm_detected = Some(118.0);
         let a = build_analysis(&track, None, None, None, None);
         assert_eq!(a.bpm_estimate, Some(118.0));
+    }
+
+    /// Lengths around every limit the planner has: 0 (length unknown) up to a normal track.
+    const TRACK_LENGTHS: [f64; 13] = [
+        0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 10.0, 12.0, 14.0, 15.0, 17.0, 20.0, 240.0,
+    ];
+
+    fn track_of(id: &str, length: f64) -> MixTrackInput {
+        MixTrackInput {
+            duration: Some(length),
+            ..input_track(id)
+        }
+    }
+
+    /// Deep features whose windows lie inside a track of `length`, as the worker writes them for one.
+    fn deep_of(id: &str, length: f64) -> DeepTrackFeatures {
+        let mut deep = deep_for(id, 0.1, 0.8, 0.2);
+        for (window, (start, end)) in deep
+            .transition_windows
+            .iter_mut()
+            .zip([(0.0, length.min(16.0)), ((length - 30.0).max(0.0), length)])
+        {
+            (window.start, window.end) = (start, end);
+            window.recommended_min_crossfade = 4.0;
+        }
+        deep.drum_windows = vec![stem_window(0.0, length * 0.6, 0.8)];
+        deep.phrase_boundaries.retain(|&b| b < length);
+        deep
+    }
+
+    #[test]
+    fn a_track_of_any_length_gets_an_analysis_inside_itself() {
+        for length in TRACK_LENGTHS {
+            for silence in [None, Some(0.0), Some(length)] {
+                let a = build_analysis(&track_of("a", length), None, None, silence, silence);
+                let end = a.duration_sec;
+                assert!(
+                    0.0 < a.intro_end_sec
+                        && a.intro_end_sec < a.outro_start_sec
+                        && a.outro_start_sec < end
+                        && a.high_energy_end_sec.unwrap() <= end,
+                    "{length}s, silence {silence:?}: {a:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tracks_of_any_length_can_be_mixed_in_every_style() {
+        for (from_len, to_len) in TRACK_LENGTHS
+            .into_iter()
+            .flat_map(|a| TRACK_LENGTHS.map(|b| (a, b)))
+        {
+            let tracks = [track_of("a", from_len), track_of("b", to_len)];
+            let analyses = tracks
+                .each_ref()
+                .map(|t| build_analysis(t, None, None, None, None));
+            let shortest = analyses[0].duration_sec.min(analyses[1].duration_sec);
+            for style in ["club_blend", "chill_blend", "long_build", "safe_mix"] {
+                for crossfade in [4.0, 5.0, 8.0, 16.0, 60.0] {
+                    for deep in [false, true] {
+                        let features = if deep {
+                            HashMap::from([
+                                ("a".to_string(), deep_of("a", from_len)),
+                                ("b".to_string(), deep_of("b", to_len)),
+                            ])
+                        } else {
+                            HashMap::new()
+                        };
+                        let plan = deterministic_plan(
+                            &EntityId::Str("p1".into()),
+                            &tracks,
+                            &analyses,
+                            &features,
+                            &SoundAffinity::default(),
+                            crossfade,
+                            style,
+                            true,
+                            false,
+                            &mut Vec::new(),
+                        );
+                        let blend = plan.transitions[0].crossfade_sec;
+                        assert!(
+                            blend > 0.0 && (shortest >= 17.0 || blend <= shortest * 0.5),
+                            "{from_len}s into {to_len}s, {style}, {crossfade}s, deep {deep}: {blend}s blend"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A three-track mix with a short track in the middle renders, plays that track, and has no hole in it.
+    #[tokio::test]
+    async fn a_mix_with_a_very_short_track_renders() {
+        if !crate::ffmpeg::ffmpeg_available() {
+            eprintln!("skipping: ffmpeg not available on this machine");
+            return;
+        }
+        let ffmpeg = crate::ffmpeg::resolve_ffmpeg();
+        let fixture = mix_fixture("short-track");
+        // Apart from the fixture's folder, whose open database keeps Windows from removing it.
+        let audio = fixture.dir.with_extension("audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        for middle in [1.5, 5.0, 12.0] {
+            let mut tracks = Vec::new();
+            for (id, length) in [("a", 40.0), ("b", middle), ("c", 40.0)] {
+                let path = audio.join(format!("{id}-{middle}.wav"));
+                let made = Command::new(&ffmpeg)
+                    .args(["-hide_banner", "-y", "-f", "lavfi", "-i"])
+                    .arg(format!("sine=frequency=440:duration={length}"))
+                    .arg(&path)
+                    .stdin(Stdio::null())
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(made.status.success());
+                tracks.push(MixTrackInput {
+                    file_path: path.to_string_lossy().into_owned(),
+                    ..track_of(id, length)
+                });
+            }
+            let analyses: Vec<_> = tracks
+                .iter()
+                .map(|t| build_analysis(t, None, None, None, None))
+                .collect();
+            let plan = deterministic_plan(
+                &EntityId::Str("p1".into()),
+                &tracks,
+                &analyses,
+                &HashMap::new(),
+                &SoundAffinity::default(),
+                16.0,
+                "club_blend",
+                true,
+                false,
+                &mut Vec::new(),
+            );
+            let out = audio.join(format!("mix-{middle}.mp3"));
+            let (_, placed) = render_mix(
+                &fixture.state,
+                &EntityId::Str(format!("short-{middle}")),
+                &ffmpeg,
+                &tracks.iter().collect::<Vec<_>>(),
+                &analyses.iter().collect::<Vec<_>>(),
+                &HashMap::new(),
+                &plan,
+                &out,
+                "Short",
+                "2026-12-30",
+                MixFormat::Mp3,
+            )
+            .await
+            .unwrap();
+            for (track, place) in analyses.iter().zip(&placed) {
+                assert!(
+                    place.source_trim_start_sec >= 0.0
+                        && place.source_trim_end_sec <= track.duration_sec + 0.01,
+                    "{middle}s: a track plays past its own end"
+                );
+            }
+            assert!(placed[1].output_end_sec - placed[1].output_start_sec > middle * 0.6);
+            for pair in placed.windows(2) {
+                assert!(pair[1].output_start_sec < pair[0].output_end_sec);
+            }
+            let info = ffprobe_track(&crate::ffmpeg::resolve_ffprobe(), &out.to_string_lossy())
+                .await
+                .unwrap();
+            assert!(
+                (info.duration_sec - placed[2].output_end_sec).abs() < 1.0,
+                "{middle}s: {} vs {}",
+                info.duration_sec,
+                placed[2].output_end_sec
+            );
+        }
+        let _ = std::fs::remove_dir_all(&audio);
     }
 
     fn input_track(id: &str) -> MixTrackInput {
@@ -7024,6 +7253,36 @@ mod tests {
             !crate::mix_priority_gate::is_active(),
             "guard must release even on a scope exit, matching an early `?` return in do_process_mix_job"
         );
+    }
+
+    /// A panic in one build fails that job; the caller (the worker loop) goes on.
+    #[tokio::test]
+    async fn a_build_that_panics_fails_its_job_only() {
+        let fixture = mix_fixture("build-panics");
+        let job = EntityId::Str("job-1".into());
+        {
+            let conn = fixture.state.db.lock().unwrap();
+            conn.execute_batch(
+                "PRAGMA foreign_keys=OFF;
+                 INSERT INTO mix_jobs(id, playlist_id, user_id, status, default_crossfade_sec, mix_style, mix_quality)
+                 VALUES ('job-1', 'p1', 'u1', 'analyzing', 8, 'club_blend', 'standard');",
+            )
+            .unwrap();
+        }
+        finish_mix_job(&fixture.state, job, async { panic!("boom") }).await;
+        let (status, message): (String, String) = fixture
+            .state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT status, last_message FROM mix_jobs WHERE id='job-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert!(message.contains("internal error"), "{message}");
     }
 
     #[tokio::test]

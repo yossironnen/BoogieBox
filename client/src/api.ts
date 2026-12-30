@@ -847,6 +847,9 @@ export const api = {
     removeTrack: (id: EntityId, trackId: ApiEntityId) => del<{ ok: boolean }>(`/playlists/${id}/tracks/${trackId}`),
     reorder:     (id: EntityId, trackIds: ApiEntityId[]) =>
                    put<{ ok: boolean }>(`/playlists/${id}/tracks/order`, { track_ids: trackIds }),
+    /** Tracks that sound like a manual playlist's last additions; empty when there is nothing to go by. */
+    suggestions: (id: ApiEntityId, limit?: number) =>
+                   get<import('./types').PlaylistSuggestionsResult>(`/playlists/${id}/suggestions`, { limit }),
     /**
      * An order where each track leads into the next; changes nothing. Rejects with `no_profile` (too few tracks have a
      * sound profile) or `too_many_tracks`.

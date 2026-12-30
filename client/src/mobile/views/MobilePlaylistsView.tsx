@@ -28,6 +28,7 @@ import SteerPills, { STEER_ADDED_ROW, SteerAddedDot, SteerChangedChip } from '..
 import { isQueueFrom } from '../../smartSteer';
 import { useSmartCardSummaries, withSummary } from '../../hooks/useSmartCardSummaries';
 import { flacLossyHint } from '../../boogieMixFormat';
+import PlaylistSuggestions from '../../soundsLike/PlaylistSuggestions';
 import { SoundWaveIcon } from '../../soundsLike/SoundsLikePanel';
 import { SMOOTH_ORDER_ACTION, SMOOTH_ORDER_LABEL, useSmoothOrder } from '../../soundsLike/useSmoothOrder';
 
@@ -440,23 +441,19 @@ export default function MobilePlaylistsView({
 
   const removeTrack = useCallback(async (track: PlaylistTrack) => {
     if (!selection.playlist) return;
-    if (track.playlist_track_id == null) {
-      setError('Could not remove this track because its playlist row is missing an id.');
-      return;
-    }
     const nextPlaylist = updatePlaylistSummary(selection.playlist, -1, -(track.duration ?? 0));
-    const nextTracks = selection.tracks.filter((entry) => entry.playlist_track_id !== track.playlist_track_id);
-    setBusyTrackId(track.playlist_track_id);
+    const nextTracks = selection.tracks.filter((entry) => entry.id !== track.id);
+    setBusyTrackId(track.id);
     setSwipeOffsets((prev) => {
       const next = { ...prev };
-      delete next[String(track.playlist_track_id)];
+      delete next[String(track.id)];
       return next;
     });
     onSelectionChange({ playlist: nextPlaylist, tracks: nextTracks });
     setPlaylists((prev) => prev.map((entry) => (entry.id === nextPlaylist.id ? nextPlaylist : entry)));
     setError('');
     try {
-      await api.playlists.removeTrack(selection.playlist.id, track.playlist_track_id);
+      await api.playlists.removeTrack(selection.playlist.id, track.id);
     } catch {
       setError('Could not remove track.');
       await loadSelectedPlaylist(selection.playlist.id).catch(() => {});
@@ -539,7 +536,7 @@ export default function MobilePlaylistsView({
     };
     target.releasePointerCapture?.(event.pointerId);
     if (current.mode === 'swipe') {
-      const track = selection.tracks.find((entry) => entry.playlist_track_id === current.trackId);
+      const track = selection.tracks.find((entry) => entry.id === current.trackId);
       if (!track) {
         clearGesture(current.trackId);
         return;
@@ -870,7 +867,8 @@ export default function MobilePlaylistsView({
 
         <div style={styles.trackList}>
           {filteredTracks.map((track, index) => {
-            const trackGestureId = track.playlist_track_id ?? `${track.id}-${index}`;
+            // A playlist holds a track once; its row id can be missing (tracks added one by one have none).
+            const trackGestureId = track.id;
             const swipeOffset = swipeOffsets[String(trackGestureId)] ?? 0;
             const isReordering = gesture?.mode === 'reorder' && gesture.trackId === trackGestureId;
             const isDropTarget = gesture?.mode === 'reorder' && gesture.targetIndex === index && gesture.rowIndex !== index;
@@ -892,7 +890,7 @@ export default function MobilePlaylistsView({
                     transform: `translateX(${swipeOffset}px)`,
                     boxShadow: isReordering ? 'var(--shadow-raised)' : 'none',
                     borderColor: isDropTarget ? 'var(--accent)' : 'var(--divider-subtle)',
-                    opacity: busyTrackId === track.playlist_track_id ? 0.55 : 1,
+                    opacity: busyTrackId === track.id ? 0.55 : 1,
                     ...(addedByPills ? { background: STEER_ADDED_ROW } : null),
                   }}
                 >
@@ -964,6 +962,18 @@ export default function MobilePlaylistsView({
             <div role="status" style={styles.emptyState}>{selection.tracks.length ? 'No tracks match that search.' : 'This playlist is empty.'}</div>
           ) : null}
         </div>
+        {selectedSmart ? null : (
+          <PlaylistSuggestions
+            key={selection.playlist.id}
+            playlistId={selection.playlist.id}
+            tracks={selection.tracks}
+            mobile
+            hidden={!!trackFilter.trim()}
+            // Not from the playlist, so it plays without the playlist as its source.
+            onPlay={(track) => onPlayMixTrack(track, [track])}
+            onAdded={() => { refreshSelectedPlaylist().catch(() => {}); }}
+          />
+        )}
         {sortOpen ? (
           <MobileBottomSheet title="Sort Playlist" onClose={() => setSortOpen(false)}>
             <div style={styles.sheetStack}>

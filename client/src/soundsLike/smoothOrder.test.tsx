@@ -25,6 +25,7 @@ const { apiMock } = vi.hoisted(() => ({
       steer: vi.fn(),
       reorder: vi.fn(),
       smoothOrder: vi.fn(),
+      suggestions: vi.fn(async () => ({ tracks: [] })),
       exportM3uUrl: vi.fn(() => '#export'),
     },
     search: vi.fn(),

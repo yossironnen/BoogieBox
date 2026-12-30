@@ -62,6 +62,8 @@ Important server modules:
 - `src/deep_analysis.rs`: optional BoogieMix deep-analysis queueing and status. The Python worker runs madmom (key + beat grid in one process, `madmom_runner.py`) beside the stem separation when the CPU has cores to spare.
 - `src/demucs_host.rs`: with a GPU, one resident Demucs process per running analysis (model loaded once; idle 5 min, replaced after 500 requests); the worker's separation requests are checked and relayed to it over stdio.
 - `src/sound_profiles.rs`: Deep Analysis 2.0 sound profiles (PANNs embeddings in `track_sound_profiles`): background lane, in-memory index, Sounds Like This / Sound Radio, library similarity percentiles, and the sound term in the BoogieMix order.
+- `src/smooth_order.rs`: Smooth Order: orders a playlist of 3 to 500 tracks by sound so each leads into the next, first track kept, tracks without a profile last (`/api/playlists/{id}/smooth-order`). Only for playback; the stored order never changes.
+- `src/playlist_suggestions.rs`: tracks that sound like the last five added to a manual playlist, weak matches left out (`/api/playlists/{id}/suggestions`).
 - `src/sound_journey.rs`: Sound Journeys: a path of tracks between two songs along slerp waypoints between their profiles (progress + continuity scoring, at most 2 per artist, never twice in a row) for `/api/tracks/{id}/journey` and Subsonic `findSonicPath`.
 - `src/artist_radio.rs`: Artist Radio queue building.
 - `src/similar_artists.rs`: locally-owned similar-artist resolution.
@@ -101,7 +103,7 @@ Important client modules:
 - `client/src/playlistImport.ts`: M3U/M3U8 import helpers.
 - `client/src/activity/`: Activity feed (SSE with polling fallback) and the web player heartbeat.
 - `client/src/playQueue/`: the saved play queue: restore after sign-in (paused at the saved position), debounced saves, position beacons, picking up a newer queue from another device.
-- `client/src/soundsLike/`: Sounds Like This, Sound Radio and the Sound Journey panel (desktop modal, mobile sheet).
+- `client/src/soundsLike/`: Sounds Like This, Sound Radio and the Sound Journey panel (desktop modal, mobile sheet); Smooth Order (`useSmoothOrder.ts`) and playlist Suggestions (`PlaylistSuggestions.tsx`).
 - `client/src/components/SettingsNav.tsx`: the Settings section list (Personal / Server / System, the Advanced drill-down with status hints) shown in the app's left bar, and the settings search.
 - `client/src/types/`: shared TypeScript payload types.
 - `client/src/version.ts`: app version displayed by the client.
