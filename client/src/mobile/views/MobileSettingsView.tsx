@@ -25,6 +25,7 @@ import {
   PREAMP_STEP_DB,
 } from '../../components/LoudnessSettings';
 import { APP_VERSION } from '../../version';
+import BeatMatchReady from '../../components/BeatMatchReady';
 import MobileBottomSheet from '../components/MobileBottomSheet';
 import MobileAdminSettingsPanel from './MobileAdminSettingsPanel';
 import MobileConnectedApps from '../components/MobileConnectedApps';
@@ -207,7 +208,7 @@ export default function MobileSettingsView({
     try {
       await api.settings.update({ [key]: value });
       setSaveStatus('Saved');
-      if (key === 'crossfadeMode') announceCrossfadeSaved();
+      if (key.startsWith('crossfade')) announceCrossfadeSaved();
     } catch (updateError: any) {
       setSettings((current) => ({ ...current, [key]: previous }));
       setError(updateError?.message || 'Could not save setting.');
@@ -318,6 +319,17 @@ export default function MobileSettingsView({
             checked={settings.crossfadeMode === 'crossfade'}
             onChange={(enabled) => void updateSetting('crossfadeMode', enabled ? 'crossfade' : 'off')}
           />
+          {settings.crossfadeMode === 'crossfade' && (
+            <>
+              <MobileSwitch
+                label="Match the beat"
+                description="When two songs have a similar tempo, the next one comes in on the beat. Other songs crossfade as usual. Needs Deep Analysis."
+                checked={settings.crossfadeBeatMatch === 'true'}
+                onChange={(enabled) => void updateSetting('crossfadeBeatMatch', String(enabled))}
+              />
+              <BeatMatchReady />
+            </>
+          )}
         </section>
 
         <section aria-labelledby="mobile-settings-quality" style={styles.section}>

@@ -2718,6 +2718,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn smooth_order_prefers_songs_that_blend_on_the_beat_while_that_is_on() {
+        let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
+        crate::sound_profiles::reset_index();
+        let (app, pool) = new_test_app_with_pool("smooth-order-beats");
+        let cookie = seed_user_session(&pool, "u1");
+        // All alike: only the beats can tell them apart.
+        let (id, ids) = seed_sound_playlist(&app, &pool, &cookie, &[Some(TILTS[0]); 4]).await;
+        for (track, bpm) in ids.iter().zip([120.0, 100.0, 121.0, 101.0]) {
+            crate::live_blend::library::tests::analyse(&pool.lock().unwrap(), track, bpm, 200.0);
+        }
+        let order = |body: serde_json::Value| -> Vec<usize> {
+            body["trackIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| ids.iter().position(|i| t == i).unwrap())
+                .collect()
+        };
+        let before = order(smooth(&app, &cookie, &id).await.1);
+        for (key, value) in [
+            ("crossfadeMode", "crossfade"),
+            ("crossfadeBeatMatch", "true"),
+        ] {
+            pool.lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
+                    [key, value],
+                )
+                .unwrap();
+        }
+        let after = order(smooth(&app, &cookie, &id).await.1);
+        assert_ne!(before, after);
+        assert_eq!(after[..2], [0, 2], "{after:?}");
+    }
+
+    #[tokio::test]
     async fn smooth_order_uses_the_preferred_copy_and_works_for_smart_playlists() {
         let _guard = crate::sound_profiles::LANE_TEST_LOCK.lock().await;
         crate::sound_profiles::reset_index();

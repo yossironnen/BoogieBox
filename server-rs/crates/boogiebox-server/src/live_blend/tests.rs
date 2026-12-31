@@ -233,7 +233,8 @@ fn live_blend_harness_on_a_real_library() {
             BlendSong::new(
                 row.duration.unwrap_or(0.0),
                 album.clone(),
-                deep.as_ref(),
+                deep.as_ref()
+                    .and_then(|d| Some((d.beat_grid.as_ref()?, d.drum_windows.as_slice()))),
                 8,
                 reach,
             )

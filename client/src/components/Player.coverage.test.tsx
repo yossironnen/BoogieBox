@@ -360,8 +360,10 @@ describe('Player comprehensive behavior', () => {
         filters.push(filter);
         return filter;
       });
-      const gainsOf = (slot: number) => filters.slice(slot * 7, slot * 7 + 7).map(f => f.gain.value);
-      return { filters, gainsOf };
+      // Without the bass filter of beat-matched blends.
+      const equaliser = () => filters.filter((f) => f.type !== 'lowpass');
+      const gainsOf = (slot: number) => equaliser().slice(slot * 7, slot * 7 + 7).map(f => f.gain.value);
+      return { filters, equaliser, gainsOf };
     }
 
     function byTrack(presets: Record<string, string>) {
@@ -376,7 +378,7 @@ describe('Player comprehensive behavior', () => {
     });
 
     it('keeps the outgoing song on its curve while the next one fades in', async () => {
-      const { gainsOf, filters } = recordFilters();
+      const { gainsOf, filters, equaliser } = recordFilters();
       setStreamDirect(false);
       vi.mocked(api.userSettings.get).mockResolvedValue({ autoEqEnabled: 'true' });
       vi.mocked(api.crossfade.config).mockResolvedValue({ mode: 'crossfade', duration: 2, source: 'global' });
@@ -400,7 +402,7 @@ describe('Player comprehensive behavior', () => {
 
       // The fade has started: the outgoing song hasn't moved, and the panel still shows it.
       expect(gainsOf(0)).toEqual(VOCAL_FOCUS);
-      expect(filters.length).toBe(14);
+      expect(equaliser().length).toBe(14);
       expect(gainsOf(1)).toEqual(BASS_TIGHTEN);
       expect(onEqControlsChange).toHaveBeenLastCalledWith(
         expect.objectContaining({ autoEqCurrentPreset: 'Pop' }),

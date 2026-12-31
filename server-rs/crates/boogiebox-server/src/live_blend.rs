@@ -4,10 +4,13 @@
 //! bent to meet at one tempo. Only the analysis is read: nothing is rendered. Every song has one exit and one entry
 //! whatever it is paired with, so a playlist can be judged from two cues per song.
 
-use boogiebox_db::boogiemix::{BeatGrid, DeepTrackFeatures, StemWindow};
+use boogiebox_db::boogiemix::{BeatGrid, StemWindow};
+use serde::Serialize;
 
 use crate::beat_grid::{bar_offset, fit_local_grid};
 use crate::mix_worker::plan_blend_tempos;
+
+pub mod library;
 
 /// Shortest song that is blended on the beat.
 pub const MIN_SONG_SEC: f64 = 90.0;
@@ -65,17 +68,16 @@ pub struct BlendSong {
 }
 
 impl BlendSong {
-    /// `left_out_sec` is how much of the song may be skipped at either end (`MAX_LEFT_OUT_SEC`).
+    /// `beats` are the song's grid and the stretches with drums; `left_out_sec` is how much of the song may be skipped
+    /// at either end (`MAX_LEFT_OUT_SEC`).
     pub fn new(
         duration: f64,
         album: Option<AlbumPlace>,
-        deep: Option<&DeepTrackFeatures>,
+        beats: Option<(&BeatGrid, &[StemWindow])>,
         bars: usize,
         left_out_sec: f64,
     ) -> Self {
-        let cues = deep
-            .filter(|_| duration >= MIN_SONG_SEC)
-            .and_then(|d| Some((d.beat_grid.as_ref()?, d.drum_windows.as_slice())));
+        let cues = beats.filter(|_| duration >= MIN_SONG_SEC);
         let reach = left_out_sec.min(duration * MAX_LEFT_OUT_SHARE);
         let cue = |leaving| {
             cues.and_then(|(grid, drums)| find_cue(grid, drums, duration, bars, reach, leaving))
@@ -102,7 +104,8 @@ pub enum NoMatch {
 }
 
 /// A blend on the beat. Starts are in each song's own time; the length is in real time.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LiveBlend {
     pub out_start_sec: f64,
     pub in_start_sec: f64,

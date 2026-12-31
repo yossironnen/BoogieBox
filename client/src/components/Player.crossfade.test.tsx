@@ -2,9 +2,15 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, setStreamDirect } from '../api';
+import { lineUpSongs } from '../audio/beatMatchTools';
 import type { Track } from '../types';
 import Player, { type PlayerState, type PlayerTransportControls } from './Player';
 
+vi.mock('../audio/beatMatchTools', () => ({
+  lineUpSongs: vi.fn(),
+  letPitchFollowSpeed: vi.fn(),
+  sleep: (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); }),
+}));
 vi.mock('../audio/VinylFxEngine', () => ({ playNeedleDrop: vi.fn(), preloadVinylFx: vi.fn() }));
 
 function track(id: string): Track {
@@ -46,8 +52,9 @@ function installAudioContext() {
     };
   }
   (window as any).AudioContext = FakeContext;
-  // Each slot makes two gains, levelling then fade; slot A comes first.
-  return { contexts, sources, fade: (slot: 'A' | 'B') => gains[slot === 'A' ? 1 : 3].gain };
+  // Each slot makes three gains: levelling, fade, bass. Slot A comes first.
+  const gain = (slot: 'A' | 'B', index: number) => gains[(slot === 'A' ? 0 : 3) + index].gain;
+  return { contexts, sources, fade: (slot: 'A' | 'B') => gain(slot, 1), bass: (slot: 'A' | 'B') => gain(slot, 2) };
 }
 
 function setMedia(media: HTMLMediaElement, values: { currentTime?: number; duration?: number; ended?: boolean }) {
@@ -280,5 +287,109 @@ describe('Player crossfade', () => {
     fireEvent.timeUpdate(a);
     fireEvent.ended(a);
     expect(latest).toMatchObject({ currentIndex: 0, isPlaying: true });
+  });
+
+  describe('on the beat', () => {
+    const PLAN = { outStartSec: 80, inStartSec: 12, lengthSec: 16, outRate: 1.01, inRate: 0.98, beatSec: 0.5 };
+    let answer: (startAt: number | null) => Promise<void>;
+    let options: Parameters<typeof lineUpSongs>[0];
+
+    /** Plays the first of two songs that match to 20 seconds before their blend. */
+    async function nearTheBlend() {
+      vi.useFakeTimers();
+      vi.mocked(lineUpSongs).mockReset().mockImplementation((given) => {
+        options = given;
+        return new Promise((resolve) => { answer = async (startAt) => { await act(async () => { resolve(startAt); }); }; });
+      });
+      vi.spyOn(api.crossfade, 'config').mockResolvedValue({ mode: 'crossfade', duration: 4, source: 'global', beatMatch: true });
+      vi.spyOn(api.crossfade, 'plan').mockResolvedValue({ matched: true, ...PLAN });
+      vi.spyOn(api.crossfade, 'upcoming').mockResolvedValue({ queued: 0 });
+      const { container } = render(<Harness initial={{ queue: ['1', '2', '3'].map(track), currentIndex: 0, isPlaying: true, playToken: 1 }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+      const [a, b] = Array.from(container.querySelectorAll('audio'));
+      for (const element of [a, b]) Object.defineProperty(element, 'paused', { configurable: true, value: false });
+      setMedia(a, { currentTime: 40, duration: 100 });
+      setMedia(b, { currentTime: 0, duration: 100 });
+      fireEvent.timeUpdate(a);
+      expect(lineUpSongs).not.toHaveBeenCalled();
+      setMedia(a, { currentTime: 60 });
+      fireEvent.timeUpdate(a);
+      expect(lineUpSongs).toHaveBeenCalledTimes(1);
+      a.playbackRate = PLAN.outRate;
+      b.playbackRate = PLAN.inRate;
+      return { a, b };
+    }
+
+    const waitLong = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    it('blends where the beats meet, hands the bass over, then eases back to normal speed', async () => {
+      const { fade, bass } = installAudioContext();
+      const { a, b } = await nearTheBlend();
+      expect(options.plan).toMatchObject(PLAN);
+      expect(fade('B').value).toBe(0);
+      await answer(2);
+      expect(fade('B').setValueCurveAtTime).toHaveBeenLastCalledWith(expect.any(Float32Array), 2, 16);
+      expect(bass('A').setValueCurveAtTime).toHaveBeenLastCalledWith(expect.any(Float32Array), 2, 16);
+      await waitLong(17_800);
+      expect(latest.currentIndex).toBe(0);
+      await waitLong(400);
+      expect(latest).toMatchObject({ currentIndex: 1, isPlaying: true });
+      expect([fade('B').value, bass('B').value]).toEqual([1, 0]);
+      expect(b.playbackRate).toBeCloseTo(PLAN.inRate, 2);
+      await waitLong(8500);
+      expect(b.playbackRate).toBe(1);
+      expect(a.getAttribute('src')).toBeNull();
+    });
+
+    it('goes back to normal speed and fades the plain way when the beats cannot be lined up', async () => {
+      const { fade } = installAudioContext();
+      const { a, b } = await nearTheBlend();
+      await answer(null);
+      expect(b.getAttribute('src')).toBeNull();
+      await waitLong(8500);
+      expect(a.playbackRate).toBe(1);
+      fireEvent.timeUpdate(a);
+      expect(lineUpSongs).toHaveBeenCalledTimes(1);
+      setMedia(a, { currentTime: 96 });
+      fireEvent.timeUpdate(a);
+      fireEvent.canPlay(b);
+      expect(fade('B').setValueCurveAtTime).toHaveBeenLastCalledWith(expect.any(Float32Array), 0, 4);
+      await waitLong(4100);
+      expect(latest.currentIndex).toBe(1);
+    });
+
+    it('stays in the song when paused early in the blend, and finishes quickly when paused late', async () => {
+      const { fade } = installAudioContext();
+      const first = await nearTheBlend();
+      await answer(0);
+      await waitLong(4000);
+      act(() => controls!.togglePlay());
+      expect(fade('A').value).toBe(1);
+      expect(first.b.getAttribute('src')).toBeNull();
+      act(() => controls!.togglePlay());
+      setMedia(first.a, { currentTime: 65 });
+      fireEvent.timeUpdate(first.a);
+      expect(lineUpSongs).toHaveBeenCalledTimes(2);
+      await answer(0);
+      await waitLong(12_000);
+      act(() => controls!.togglePlay());
+      await waitLong(30_000);
+      expect(latest).toMatchObject({ currentIndex: 0, isPlaying: false });
+      act(() => controls!.togglePlay());
+      await waitLong(1100);
+      expect(latest).toMatchObject({ currentIndex: 1, isPlaying: true });
+    });
+
+    it('stops when another song comes next', async () => {
+      installAudioContext();
+      const { b } = await nearTheBlend();
+      act(() => setPlayer({ ...latest, queue: ['1', '9', '2', '3'].map(track) }));
+      expect(options.signal.aborted).toBe(true);
+      expect(b.getAttribute('src')).toBeNull();
+      await answer(1);
+      await waitLong(30_000);
+      expect(latest.currentIndex).toBe(0);
+    });
   });
 });

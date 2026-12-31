@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CrossfadeRamp, crossfadeCurve, crossfadeGainAt } from './crossfade';
+import { CrossfadeRamp, crossfadeCurve, crossfadeGainAt, crossfadeLanes } from './crossfade';
 
 function gainNode() {
   return {
@@ -23,7 +23,7 @@ describe('crossfade curve', () => {
   });
 
   it('goes on from the middle', () => {
-    const curve = crossfadeCurve(0.5, 'in');
+    const curve = crossfadeCurve(0.5, (p) => crossfadeGainAt(p, 'in'));
     expect(curve[0]).toBeCloseTo(Math.SQRT1_2, 5);
     expect(curve[curve.length - 1]).toBe(1);
   });
@@ -38,7 +38,7 @@ describe('CrossfadeRamp', () => {
     const gains = { outgoing: gainNode(), incoming: gainNode() };
     const onDone = vi.fn();
     const onLevels = vi.fn();
-    new CrossfadeRamp({ seconds: 4, gains, onLevels, onDone }).play();
+    new CrossfadeRamp({ seconds: 4, lanes: crossfadeLanes(gains.outgoing, gains.incoming), onLevels, onDone }).play();
     expect(gains.outgoing.gain.setValueCurveAtTime).toHaveBeenCalledWith(expect.any(Float32Array), 10, 4);
     expect(gains.incoming.gain.setValueCurveAtTime).toHaveBeenCalledWith(expect.any(Float32Array), 10, 4);
     vi.advanceTimersByTime(3900);
@@ -52,7 +52,7 @@ describe('CrossfadeRamp', () => {
   it('holds its levels while paused, then plays the rest', () => {
     const gains = { outgoing: gainNode(), incoming: gainNode() };
     const onDone = vi.fn();
-    const ramp = new CrossfadeRamp({ seconds: 4, gains, onLevels: vi.fn(), onDone });
+    const ramp = new CrossfadeRamp({ seconds: 4, lanes: crossfadeLanes(gains.outgoing, gains.incoming), onLevels: vi.fn(), onDone });
     ramp.play();
     vi.advanceTimersByTime(2000);
     ramp.pause();
@@ -67,9 +67,34 @@ describe('CrossfadeRamp', () => {
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
+  it('starts at a moment of the audio clock, silent until then', () => {
+    const gains = { outgoing: gainNode(), incoming: gainNode() };
+    const onDone = vi.fn();
+    new CrossfadeRamp({ seconds: 4, lanes: crossfadeLanes(gains.outgoing, gains.incoming), onDone }).play({ at: 12.5 });
+    expect(gains.incoming.gain.setValueAtTime).toHaveBeenCalledWith(0, 10);
+    expect(gains.incoming.gain.setValueCurveAtTime).toHaveBeenCalledWith(expect.any(Float32Array), 12.5, 4);
+    vi.advanceTimersByTime(6400);
+    expect(onDone).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('can finish the rest quickly after a pause', () => {
+    const gains = { outgoing: gainNode(), incoming: gainNode() };
+    const onDone = vi.fn();
+    const ramp = new CrossfadeRamp({ seconds: 20, lanes: crossfadeLanes(gains.outgoing, gains.incoming), onDone });
+    ramp.play();
+    vi.advanceTimersByTime(12_000);
+    expect(ramp.pause()).toBeCloseTo(0.6, 3);
+    ramp.play({ within: 1 });
+    expect(gains.outgoing.gain.setValueCurveAtTime.mock.lastCall![2]).toBeCloseTo(1, 6);
+    vi.advanceTimersByTime(1100);
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
   it('does nothing after it was cancelled', () => {
     const onDone = vi.fn();
-    const ramp = new CrossfadeRamp({ seconds: 1, gains: null, onLevels: vi.fn(), onDone });
+    const ramp = new CrossfadeRamp({ seconds: 1, lanes: null, onLevels: vi.fn(), onDone });
     ramp.play();
     ramp.cancel();
     ramp.play();
@@ -79,7 +104,7 @@ describe('CrossfadeRamp', () => {
 
   it('steps the levels itself without an audio graph', () => {
     const levels: number[] = [];
-    new CrossfadeRamp({ seconds: 1, gains: null, onLevels: (_, incoming) => levels.push(incoming), onDone: vi.fn() }).play();
+    new CrossfadeRamp({ seconds: 1, lanes: null, onLevels: (_, incoming) => levels.push(incoming), onDone: vi.fn() }).play();
     vi.advanceTimersByTime(1100);
     expect(levels.length).toBeGreaterThan(10);
     expect(levels[0]).toBe(0);

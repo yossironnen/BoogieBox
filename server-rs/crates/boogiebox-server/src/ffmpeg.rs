@@ -703,6 +703,38 @@ pub fn spawn_pcm(
         .spawn()
 }
 
+/// Decodes `seconds` of a file from `start` on as mono 16-bit little-endian samples at `rate`.
+pub async fn decode_clip(
+    ffmpeg: &Path,
+    file_path: &Path,
+    start: f64,
+    seconds: f64,
+    rate: u32,
+) -> Result<Vec<u8>, String> {
+    let child = tokio::process::Command::new(ffmpeg) // nosemgrep: boogiebox-rust-dynamic-command
+        .args(["-loglevel", "error", "-hide_banner", "-nostdin", "-ss"])
+        .arg(format!("{start:.6}"))
+        .arg("-i")
+        .arg(file_path)
+        .args(["-t", &format!("{seconds:.3}")])
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", &rate.to_string()])
+        .args(["-f", "s16le", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("failed to spawn ffmpeg: {e}"))?;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.wait_with_output())
+        .await
+        .map_err(|_| "ffmpeg timed out".to_string())?
+        .map_err(|e| format!("ffmpeg failed: {e}"))?;
+    if output.stdout.is_empty() {
+        return Err(NO_AUDIO_DECODED.to_string());
+    }
+    Ok(output.stdout)
+}
+
 /// Measures a file's loudness with FFmpeg's `ebur128` filter (true peak, mono counted as dual mono,
 /// as listeners hear it on two speakers). `timeout` kills a stuck decode.
 pub async fn measure_loudness(

@@ -85,6 +85,7 @@ demucs_host.rs — resident Demucs process(es) for deep analysis (model loaded o
 sound_profiles.rs — Deep Analysis 2.0 sound profiles: background lane, in-memory index, Sounds Like This / Sound Radio, BoogieMix sound term  
 sound_journey.rs — Sound Journeys: path of tracks between two songs (`/api/tracks/{id}/journey`, Subsonic `findSonicPath`)  
 smooth_order.rs — Smooth Order: playlist order where each track leads into the next, playback only (`/api/playlists/{id}/smooth-order`)  
+live_blend.rs — Match the beat: where two songs meet on the beat (`/api/crossfade/plan`), ready percentage, reference clips; the player blends (ADR-0017)  
 playlist_suggestions.rs — tracks that sound like the last ones added to a playlist (`/api/playlists/{id}/suggestions`)  
 musicbrainz_gate.rs — one paced queue for every MusicBrainz request (user lookups before background passes)  
 track_tag_lookup.rs — MusicBrainz track tags: several songs of one artist per search, tags of all matching recordings  
@@ -128,7 +129,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `smartPlaylistRules.ts` — smart playlist rule model, validation, wording (desktop + mobile)  
 `components/SmartPlaylistEditor.tsx` — smart playlist rules editor with live preview  
 `components/PlaylistImport.tsx` — M3U/M3U8 import preview  
-`audio/` — EQ, Vinyl Mode, volume levelling gain, crossfade ramp, sleep timer  
+`audio/` — EQ, Vinyl Mode, volume levelling gain, crossfade ramp, beat-matched transitions (`beatMatch.ts`), sleep timer  
 `components/ContextMenu.tsx` — shared context menu  
 `mobile/` — mobile shell and mobile-specific views  
 `platform/` — browser/desktop platform abstraction  

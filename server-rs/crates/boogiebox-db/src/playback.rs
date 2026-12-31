@@ -1070,6 +1070,8 @@ pub struct CrossfadeConfig {
     pub duration: i64,
     /// Documents the Source public API surface.
     pub source: String,
+    /// "Match the beat": server-wide, also under an override. It only applies while `mode` is `crossfade`.
+    pub beat_match: bool,
 }
 
 /// Public Crossfade Override data shape used by BoogieBox.
@@ -1092,6 +1094,14 @@ pub fn get_crossfade_config(
     entity_type: Option<&str>,
     entity_id: Option<&str>,
 ) -> rusqlite::Result<CrossfadeConfig> {
+    let beat_match = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key='crossfadeBeatMatch'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v == "true");
     if let (Some(etype), Some(eid)) = (entity_type, entity_id) {
         if VALID_CF_ENTITY_TYPES.contains(&etype) && !eid.trim().is_empty() {
             let ov = conn
@@ -1106,6 +1116,7 @@ pub fn get_crossfade_config(
                     mode,
                     duration,
                     source: "override".into(),
+                    beat_match,
                 });
             }
         }
@@ -1133,6 +1144,7 @@ pub fn get_crossfade_config(
         mode,
         duration,
         source: "global".into(),
+        beat_match,
     })
 }
 
@@ -1940,6 +1952,25 @@ mod tests {
         assert_eq!(cfg.mode, "off");
         assert_eq!(cfg.duration, 2);
         assert_eq!(cfg.source, "global");
+    }
+
+    #[test]
+    fn beat_match_is_off_by_default_and_reaches_overrides_too() {
+        let f = fixture("cf-beat");
+        assert!(
+            !get_crossfade_config(&f.conn, None, None)
+                .unwrap()
+                .beat_match
+        );
+        f.conn
+            .execute(
+                "INSERT INTO settings(key, value) VALUES ('crossfadeBeatMatch', 'true')",
+                [],
+            )
+            .unwrap();
+        upsert_crossfade_override(&f.conn, "album", "a1", "crossfade", 6).unwrap();
+        let of = |id| get_crossfade_config(&f.conn, Some("album"), Some(id)).unwrap();
+        assert!(of("a1").beat_match && of("a2").beat_match);
     }
 
     #[test]

@@ -53,6 +53,7 @@ import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ScrobblingPanel, { AccountRow, ScrobbleIcon, useScrobbleAccounts } from './ScrobblingPanel';
 import { plausibleListenBrainzToken } from '../scrobbling';
 import { InlineStatus, ToggleRow } from './settingsControls';
+import BeatMatchReady from './BeatMatchReady';
 import UpdateCheckCard from './UpdateCheckCard';
 import { ServerLevellingCard, VolumeLevellingCard } from './LoudnessSettings';
 import PureModeNote from '../native/PureModeNote';
@@ -1149,6 +1150,7 @@ export default function SettingsPage({
   // Crossfade
   const [cfMode, setCfMode] = useState<string>(settings.crossfadeMode || 'off');
   const [cfDuration, setCfDuration] = useState(Number(settings.crossfadeDuration) || 2);
+  const [cfBeatMatch, setCfBeatMatch] = useState(settings.crossfadeBeatMatch === 'true');
   const [cfSaving, setCfSaving] = useState(false);
   const [cfResult, setCfResult] = useState<string | null>(null);
   const [waveformGenerateOnMissing, setWaveformGenerateOnMissing] = useState(settings.waveformGenerateOnMissing !== 'false');
@@ -1211,6 +1213,7 @@ export default function SettingsPage({
       if (cancelled || !config) return;
       setCfMode(config.mode || 'off');
       setCfDuration(Number(config.duration) || 2);
+      setCfBeatMatch(!!config.beatMatch);
     }).catch(() => {});
     return () => { cancelled = true; };
   }, []);
@@ -2329,6 +2332,30 @@ export default function SettingsPage({
                       style={{ flex: 1, accentColor: 'var(--accent)' }}
                     />
                     <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>10s</span>
+                  </div>
+                  <div style={{ marginTop: 18 }}>
+                    <ToggleRow
+                      title="Match the beat"
+                      description="When two songs have a similar tempo, the next one comes in on the beat. Other songs crossfade as usual. Needs Deep Analysis."
+                      checked={cfBeatMatch}
+                      onChange={async () => {
+                        const enabled = !cfBeatMatch;
+                        setCfBeatMatch(enabled);
+                        setCfSaving(true);
+                        setCfResult(null);
+                        try {
+                          await api.settings.update({ crossfadeBeatMatch: String(enabled) });
+                          announceCrossfadeSaved();
+                          setCfResult('Saved');
+                        } catch {
+                          setCfBeatMatch(!enabled);
+                          setCfResult('Error');
+                        }
+                        setCfSaving(false);
+                        setTimeout(() => setCfResult(null), 2000);
+                      }}
+                    />
+                    <BeatMatchReady />
                   </div>
                 </div>
               )}

@@ -262,6 +262,16 @@ passes the same threshold as the web player.
 | `GET` | `/api/playlists/{id}/smooth-order` | Smooth Order: the playlist's tracks in an order where each leads into the next by sound and tempo: `{ trackIds, profiled, total }`. The first track with a sound profile stays first; tracks without one come last in playlist order. Changes nothing; a smart playlist uses its stored tracks without a refresh. The same playlist always gives the same order. `404` for other users' playlists; `400` `too_many_tracks` over 500; `409` `no_profile` when fewer than 3 tracks have a sound profile. |
 | `POST` | `/api/playlists/{id}/static-copy` | Save a smart playlist's current tracks as a new ordinary playlist `{ name, description? }`; returns `{ playlist, added }`. |
 
+## Crossfade
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/crossfade/config` | Crossfade in effect, optionally for `entity_type` + `entity_id` (album or playlist override): `{ mode, duration, source, beatMatch }`. `beatMatch` is the `crossfadeBeatMatch` setting. |
+| `GET` | `/api/crossfade/plan` | Where two songs blend on the beat. Query: `from`, `to`, `seconds` (the crossfade length, which picks 4 or 8 bars). Returns `{ matched: true, outStartSec, inStartSec, lengthSec, outRate, inRate, beatSec }`, or `{ matched: false, reason }` with `no_grid`, `tempo` or `short`. `404` for an unknown track. |
+| `GET` | `/api/crossfade/ready` | `{ percent }`: share of the library whose beats are known well enough, from a sample, kept for 10 minutes. |
+| `POST` | `/api/crossfade/upcoming` | `{ trackIds }` (the first 5 count): queues Deep Analysis for songs about to play. Returns `{ queued }`; 0 unless beat matching and Deep Analysis are on. |
+| `GET` | `/api/crossfade/reference/{id}` | A stretch of a track as recorded, 16-bit little-endian mono at 12 kHz. Query: `start`, `seconds` (at most 40). The player finds this sound in what it plays to line the beats up. |
+
 ## Ratings And Metadata
 
 | Method | Path | Purpose |

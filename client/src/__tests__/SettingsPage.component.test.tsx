@@ -18,7 +18,7 @@ const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => (
     settings: { get: vi.fn(), update: vi.fn() },
     // Plain functions: they survive the per-test mock resets.
     updates: { status: () => Promise.resolve({ enabled: true, currentVersion: '0.0.0', latest: null, updateAvailable: false, checkedAt: null }), check: () => Promise.reject(new Error('not in this test')) },
-    crossfade: { config: vi.fn() },
+    crossfade: { config: vi.fn(), ready: vi.fn().mockResolvedValue({ percent: 54 }) },
     waveforms: { status: vi.fn(), runMap: vi.fn() },
     bpm: { status: vi.fn(), run: vi.fn() },
     integrations: {
@@ -1269,9 +1269,13 @@ describe('SettingsPage component flows', () => {
     );
     openAdvanced('Transitions');
     expect(await screen.findByText('7s')).toBeInTheDocument();
+    expect(await screen.findByText('Ready for 54 % of your library')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('switch', { name: 'Match the beat' }));
+    await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ crossfadeBeatMatch: 'true' }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole('button', { name: 'Zero-gap' }));
     await waitFor(() => expect(apiMock.settings.update).toHaveBeenCalledWith({ crossfadeMode: 'zerogap' }));
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(2));
     window.removeEventListener('boogiebox:crossfade-saved', saved);
     apiMock.crossfade.config.mockReset();
   });

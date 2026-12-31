@@ -158,4 +158,18 @@ describe('MobileSettingsView', () => {
     );
     expect(screen.getByText('Server operations')).toBeInTheDocument();
   });
+
+  it('offers matching the beat while crossfade is on', async () => {
+    vi.spyOn(api.crossfade, 'ready').mockResolvedValue({ percent: 54 });
+    render(<MobileSettingsView currentUser={{ id: 'user-1', username: 'listener', role: 'admin' } as any} onClose={vi.fn()} />);
+    expect(await screen.findByText('Ready for 54 % of your library')).toBeInTheDocument();
+    const saved = vi.fn();
+    window.addEventListener('boogiebox:crossfade-saved', saved);
+    fireEvent.click(screen.getByRole('switch', { name: 'Match the beat' }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    window.removeEventListener('boogiebox:crossfade-saved', saved);
+    expect(api.settings.update).toHaveBeenCalledWith({ crossfadeBeatMatch: 'true' });
+    fireEvent.click(screen.getByRole('switch', { name: 'Crossfade' }));
+    await waitFor(() => expect(screen.queryByRole('switch', { name: 'Match the beat' })).toBeNull());
+  });
 });

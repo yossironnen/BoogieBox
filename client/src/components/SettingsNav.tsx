@@ -189,7 +189,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
   { label: 'Users', tab: 'users', keywords: 'accounts pin permissions admin', audience: 'admin' },
   { label: 'Server-side transcoding', tab: 'advanced', anchor: 'advanced-playback', keywords: 'stream direct mp3 transcode', audience: 'admin' },
   { label: 'Server levelling', tab: 'advanced', anchor: 'advanced-levelling', keywords: 'loudness play on dlna volume', audience: 'admin' },
-  { label: 'Track transitions', tab: 'advanced', anchor: 'advanced-transitions', keywords: 'crossfade gapless preload', audience: 'admin' },
+  { label: 'Track transitions', tab: 'advanced', anchor: 'advanced-transitions', keywords: 'crossfade gapless preload beat match tempo', audience: 'admin' },
   { label: 'BoogieMix', tab: 'advanced', anchor: 'advanced-boogiemix', keywords: 'deep analysis python mix sound profiles', audience: 'admin' },
   { label: 'Waveforms', tab: 'advanced', anchor: 'advanced-waveforms', audience: 'admin' },
   { label: 'BPM analysis', tab: 'advanced', anchor: 'advanced-bpm', keywords: 'tempo beats', audience: 'admin' },

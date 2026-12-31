@@ -49,7 +49,9 @@ It is the only live option that met the target in both browsers without per-brow
 ## Consequences
 - The next song needs about 4 s of silent playing before the blend, so an entry is never in its first 4 s
 - What error is left comes from the beat grids (up to about 20 ms), not from the player
-- Follow-up: a route for the reference clips beside the plan route
+- The player listens through a `ScriptProcessorNode`: worklets don't exist on plain-HTTP pages, which is how BoogieBox
+  is reached on the LAN. Its buffers can get lost, so a clock is recorded beside the songs
+- Muted or at volume 0 there is nothing to hear, so the plain crossfade is used
 
 ## Related
 - `wip/live-beat-matching-plan.md`

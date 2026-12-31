@@ -2905,6 +2905,99 @@ pub fn load_deep_track_features(
     }))
 }
 
+/// What beat matching reads of a track (`live_blend` in the server), the analysis still as stored so that it can be
+/// parsed without holding the database.
+#[derive(Debug, Clone)]
+pub struct BlendRow {
+    pub id: String,
+    pub duration: f64,
+    pub album_id: Option<String>,
+    pub disc_number: i64,
+    pub track_number: Option<i64>,
+    /// Length of the file the analysis was made on.
+    pub analysed_duration: Option<f64>,
+    hints_json: Option<String>,
+    drum_windows_json: Option<String>,
+}
+
+impl BlendRow {
+    pub fn beat_grid(&self) -> Option<BeatGrid> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Hints {
+            beat_grid: Option<BeatGrid>,
+        }
+        serde_json::from_str::<Hints>(self.hints_json.as_deref()?)
+            .ok()?
+            .beat_grid
+    }
+
+    pub fn drum_windows(&self) -> Vec<StemWindow> {
+        self.drum_windows_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// The rows of `ids` that exist, in no particular order.
+pub fn blend_rows(conn: &Connection, ids: &[String]) -> rusqlite::Result<Vec<BlendRow>> {
+    let marks = vec!["?"; ids.len()].join(",");
+    // Only `?` placeholders are built into the text.
+    conn.prepare(&format!(
+        "SELECT t.id, COALESCE(t.duration, 0), t.album_id, COALESCE(t.disc_number, 1), t.track_number,
+                da.source_duration_sec, da.transition_hints_json, da.drum_windows_json
+         FROM tracks t
+         LEFT JOIN track_deep_analysis da ON da.track_id = t.id
+         WHERE t.id IN ({marks})"
+    ))?
+    .query_map(rusqlite::params_from_iter(ids), |r| {
+        Ok(BlendRow {
+            id: r.get(0)?,
+            duration: r.get(1)?,
+            album_id: r.get(2)?,
+            disc_number: r.get(3)?,
+            track_number: r.get(4)?,
+            analysed_duration: r.get(5)?,
+            hints_json: r.get(6)?,
+            drum_windows_json: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+
+/// Every track with a deep analysis, in id order.
+pub fn analysed_track_ids(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT track_id FROM track_deep_analysis ORDER BY track_id")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+/// Queues the ones of `ids` that lack a current analysis as background work, under the background sweep's rules: a
+/// supported format, long enough, not over `max_duration_secs`, not given up on, not queued already.
+pub fn queue_upcoming_deep_analysis(
+    conn: &Connection,
+    ids: &[String],
+    max_duration_secs: Option<f64>,
+) -> Result<usize, JobError> {
+    let sql = base_deep_track_select(&scoped_deep_analysis_where("t.id = ?3", false, false, true));
+    let mut queued = 0;
+    for id in ids {
+        let tracks = query_deep_track_inputs(
+            conn,
+            &sql,
+            params![DEEP_ANALYSIS_VERSION, max_duration_secs, id],
+        )?;
+        queued += queue_missing_deep_analysis_for_tracks_with_priority(
+            conn,
+            &tracks,
+            false,
+            DEEP_ANALYSIS_PRIORITY_BACKGROUND,
+        )?;
+    }
+    Ok(queued)
+}
+
 /// Documents the Touch Deep Analysis Last Used public API surface.
 pub fn touch_deep_analysis_last_used(
     conn: &Connection,

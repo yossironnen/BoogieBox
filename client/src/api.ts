@@ -3,6 +3,7 @@
  * artwork URL helpers, streaming preferences, and response normalization.
  */
 
+import type { Clip } from './audio/beatMatch';
 import type { TrackLoudness } from './audio/loudness';
 import type { ParametricEqBand } from './audio/eq';
 import type {
@@ -49,6 +50,7 @@ import type {
   SearchResult,
   SortField,
   SortOrder,
+  BlendAnswer,
   CrossfadeConfig,
   CrossfadeOverride,
   TrackWaveformLookupResponse,
@@ -1037,6 +1039,23 @@ export const api = {
                        put<{ ok: boolean }>('/crossfade/overrides', override),
     removeOverride:  (entityType: string, entityId: ApiEntityId) =>
                        del<{ ok: boolean }>(`/crossfade/overrides/${entityType}/${entityId}`),
+    /** How the end of one song blends into the next on the beat. */
+    plan:            (from: ApiEntityId, to: ApiEntityId, seconds: number) =>
+                       get<BlendAnswer>('/crossfade/plan', { from, to, seconds }),
+    /** Share of the library whose beats are known well enough. */
+    ready:           () => get<{ percent: number }>('/crossfade/ready'),
+    /** Songs about to play: the server finds their beats first. */
+    upcoming:        (trackIds: ApiEntityId[]) => post<{ queued: number }>('/crossfade/upcoming', { trackIds }),
+    /** A stretch of a song as 16-bit mono samples. */
+    reference:       async (trackId: ApiEntityId, start: number, seconds: number, signal?: AbortSignal): Promise<Clip> => {
+      const query = new URLSearchParams({ start: start.toFixed(4), seconds: seconds.toFixed(3) });
+      const res = await fetch(`${BASE}/api/crossfade/reference/${encodeURIComponent(String(trackId))}?${query}`, { ...FETCH_OPTS, signal });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const view = new DataView(await res.arrayBuffer());
+      const samples = new Float32Array(view.byteLength >> 1);
+      for (let i = 0; i < samples.length; i += 1) samples[i] = view.getInt16(i * 2, true) / 32768;
+      return { startSec: Number(start.toFixed(4)), sampleRate: 12_000, samples };
+    },
   },
   auth: {
     // Public — no auth required

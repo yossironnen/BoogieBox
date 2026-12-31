@@ -52,7 +52,10 @@ import type { NativeBadge } from '../native/nativeFormat';
 import { useMediaSession } from '../platform/mediaSession';
 import { METADATA_SAVED_EVENT } from '../metadataEvents';
 import { CROSSFADE_SAVED_EVENT } from '../crossfadeEvents';
-import { CrossfadeRamp, setGainNow } from '../audio/crossfade';
+import { LATEST_PREPARE_SEC, PREPARE_SEC, blendLanes, easeRate, type BlendPlan } from '../audio/beatMatch';
+import { letPitchFollowSpeed, lineUpSongs, sleep as exactSleep } from '../audio/beatMatchTools';
+import { CrossfadeRamp, crossfadeLanes, setGainNow } from '../audio/crossfade';
+import { useBlendPlan } from '../audio/useBlendPlan';
 import {
   sleepStopsAfterCurrent,
   sleepTimerBadge,
@@ -293,6 +296,13 @@ export function computeTransitionThreshold(mode: CrossfadeMode, crossfadeDuratio
   return 0; // 'off'
 }
 
+/** What counts as bass when it changes hands in a beat-matched blend. */
+const BLEND_BASS_HZ = 180;
+/** How long a song takes to get back to its own speed after a blend. */
+const RATE_EASE_SEC = 8;
+/** A blend paused past its middle is finished this quickly: the beats no longer line up. */
+const PAUSED_BLEND_SEC = 1;
+
 /** Shortest fade, for a next song that was slow to load. */
 const MIN_CROSSFADE_SEC = 0.5;
 
@@ -326,11 +336,14 @@ interface SlotGraph {
   /** VU meter tap, after levelling. */
   analyser: AnalyserNode;
   fade: GainNode;
+  /** A second, bass-only way to the output, closed except in a beat-matched blend. */
+  lowpass: BiquadFilterNode;
+  bass: GainNode;
 }
 
 /** A handover to the next song, from loading it in the standby slot until it takes over. */
 interface Transition {
-  kind: 'crossfade' | 'zerogap';
+  kind: 'crossfade' | 'zerogap' | 'beat';
   nextIndex: number;
   track: Track;
   url: string;
@@ -2333,6 +2346,8 @@ export default function Player({
   const [crossfadeConfig, setCrossfadeConfig] = useState<CrossfadeConfig>({ mode: 'off', duration: 2, source: 'global' });
   const transitionRef = useRef<Transition | null>(null); // the handover in progress, crossfade or zero-gap
   const crossfadeTriggeredRef = useRef(false); // one try per song
+  const beatMatchFailedRef = useRef(false); // this song gets a plain crossfade
+  const rateEaseRef = useRef<AbortController | null>(null); // the song playing is on its way back to normal speed
   const isPlayingRef = useRef(state.isPlaying);
   isPlayingRef.current = state.isPlaying;
   const stateRef = useRef(state);
@@ -3028,7 +3043,10 @@ export default function Player({
   const setSlotFade = useCallback((slot: Slot, level: number) => {
     slotFadeRef.current[slot] = level;
     const graph = slotGraphRef.current[slot];
-    if (graph) setGainNow(graph.fade, level);
+    if (graph) {
+      setGainNow(graph.fade, level);
+      setGainNow(graph.bass, 0);
+    }
     writeSlotVolume(slot);
   }, [writeSlotVolume]);
 
@@ -3037,7 +3055,7 @@ export default function Player({
     const previous = slotGraphRef.current[slot];
     if (previous?.element === audio) return;
     // Emptying the queue removes the elements; the next song plays through new ones.
-    if (previous) for (const node of [previous.source, previous.loudness, ...previous.filters, previous.fade]) node.disconnect();
+    if (previous) for (const node of [previous.source, previous.loudness, ...previous.filters, previous.fade, previous.lowpass, previous.bass]) node.disconnect();
 
     const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
     if (typeof AudioContextCtor !== 'function') return;
@@ -3055,6 +3073,7 @@ export default function Player({
     });
 
     // source -> loudness gain -> parametric[0..6] -> fade -> destination
+    //                                             \-> lowpass -> bass -> destination (beat-matched blends only)
     const loudnessGain = ctx.createGain();
     loudnessGain.gain.value = dbToLinear(slotGainDbRef.current[slot]);
     source.connect(loudnessGain);
@@ -3064,6 +3083,15 @@ export default function Player({
     fade.gain.value = slotFadeRef.current[slot];
     parametricFilters[parametricFilters.length - 1].connect(fade);
     fade.connect(ctx.destination);
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.value = BLEND_BASS_HZ;
+    lowpass.Q.value = -3.01; // in dB: no bump at the corner
+    const bass = ctx.createGain();
+    bass.gain.value = 0;
+    parametricFilters[parametricFilters.length - 1].connect(lowpass);
+    lowpass.connect(bass);
+    bass.connect(ctx.destination);
 
     // VU meter tap — parallel branch after the levelling gain, silent (not
     // connected onward), so it doesn't affect the audible EQ chain above.
@@ -3072,7 +3100,7 @@ export default function Player({
     analyser.smoothingTimeConstant = 0.4;
     loudnessGain.connect(analyser);
 
-    slotGraphRef.current[slot] = { element: audio, source, loudness: loudnessGain, filters: parametricFilters, analyser, fade };
+    slotGraphRef.current[slot] = { element: audio, source, loudness: loudnessGain, filters: parametricFilters, analyser, fade, lowpass, bass };
     writeSlotVolume(slot);
 
     if (activeSlotRef.current === slot) setAnalyserForVu(analyser);
@@ -3122,7 +3150,7 @@ export default function Player({
       slotGraphRef.current = { A: null, B: null };
       try {
         for (const graph of [graphs.A, graphs.B]) {
-          if (graph) for (const node of [graph.source, graph.loudness, ...graph.filters, graph.fade]) node.disconnect();
+          if (graph) for (const node of [graph.source, graph.loudness, ...graph.filters, graph.fade, graph.lowpass, graph.bass]) node.disconnect();
         }
       } catch {}
       void audioCtxRef.current?.close().catch(() => {});
@@ -3268,6 +3296,19 @@ export default function Player({
   }, [currentTrack]);
 
   // ─── Handover to the next song (crossfade, zero-gap) ───────────────────
+  /** Brings a song back from the tempo of a blend to its own. */
+  const easeRateBack = useCallback((audio: HTMLAudioElement | null) => {
+    rateEaseRef.current?.abort();
+    if (!audio || audio.playbackRate === 1) return;
+    if (audio.paused) {
+      audio.playbackRate = 1;
+      return;
+    }
+    const ease = new AbortController();
+    rateEaseRef.current = ease;
+    void easeRate(audio, 1, RATE_EASE_SEC, exactSleep, ease.signal);
+  }, []);
+
   /** Drops the handover: the song playing is back at full level and the standby slot is empty. */
   const cancelCrossfade = useCallback(() => {
     transitionRef.current?.release();
@@ -3275,17 +3316,19 @@ export default function Player({
     crossfadeTriggeredRef.current = false;
     handoffInProgressRef.current = false;
     setSlotFade(activeSlotRef.current, 1);
+    easeRateBack(getActiveAudio());
     const standby = getStandbyAudio();
     if (standby) {
       standby.pause();
       standby.removeAttribute('src');
       standby.load();
     }
-  }, [getStandbyAudio, setSlotFade]);
+  }, [easeRateBack, getActiveAudio, getStandbyAudio, setSlotFade]);
 
   restartTransitionRef.current = () => {
     if (transitionRef.current) cancelCrossfade();
     crossfadeTriggeredRef.current = false;
+    beatMatchFailedRef.current = false;
   };
 
   const playNextRef = useRef<() => void>(() => {});
@@ -3323,6 +3366,7 @@ export default function Player({
     transition.release();
     transitionRef.current = null;
     crossfadeTriggeredRef.current = false;
+    beatMatchFailedRef.current = false;
     if (active) {
       active.pause();
       active.removeAttribute('src');
@@ -3330,13 +3374,14 @@ export default function Player({
     }
     activeSlotRef.current = otherSlot(activeSlotRef.current);
     setSlotFade(activeSlotRef.current, 1);
+    easeRateBack(standby);
     selectVuElement(standby);
     loadedUrlRef.current = transition.url;
     handoffInProgressRef.current = true;
     const latest = stateRef.current;
     const found = findTransitionIndex(latest.queue, transition.track.id, transition.nextIndex, latest.currentIndex);
     onStateChange({ ...latest, currentIndex: Math.max(0, found), isPlaying: true });
-  }, [getActiveAudio, getStandbyAudio, onStateChange, selectVuElement, setSlotFade]);
+  }, [easeRateBack, getActiveAudio, getStandbyAudio, onStateChange, selectVuElement, setSlotFade]);
   const completeTransitionRef = useRef(completeTransition);
   completeTransitionRef.current = completeTransition;
 
@@ -3364,7 +3409,7 @@ export default function Player({
       const to = slotGraphRef.current[incoming];
       transition.ramp = new CrossfadeRamp({
         seconds,
-        gains: from && to ? { outgoing: from.fade, incoming: to.fade } : null,
+        lanes: from && to ? crossfadeLanes(from.fade, to.fade) : null,
         onLevels: (outLevel, inLevel) => {
           setSlotFade(outgoing, outLevel);
           setSlotFade(incoming, inLevel);
@@ -3383,6 +3428,51 @@ export default function Player({
     standby.addEventListener('canplay', transition.start, { once: true });
   }, [getActiveAudio, getStandbyAudio, crossfadeConfig.duration, prepareTransition, setSlotFade, failTransition]);
 
+  /**
+   * Blends into the next song on the beat. When the beats can't be lined up in time nothing has been heard of the
+   * next song yet, and this one gets the plain crossfade at its end.
+   */
+  const beginBeatBlend = useCallback((nextIndex: number, plan: BlendPlan) => {
+    const context = audioCtxRef.current;
+    const from = slotGraphRef.current[activeSlotRef.current];
+    const to = slotGraphRef.current[otherSlot(activeSlotRef.current)];
+    const playing = queue[stateRef.current.currentIndex];
+    if (!context || !from || !to || !playing || from.element !== getActiveAudio() || to.element !== getStandbyAudio()) {
+      beatMatchFailedRef.current = true;
+      return;
+    }
+    rateEaseRef.current?.abort();
+    const transition = prepareTransition('beat', nextIndex, 0);
+    if (!transition) return;
+    const stop = new AbortController();
+    transition.release = () => {
+      stop.abort();
+      transition.ramp?.cancel();
+    };
+    void lineUpSongs({
+      context,
+      plan,
+      outgoing: from,
+      incoming: to,
+      loadClip: (song, start, seconds, signal) => api.crossfade.reference((song === 'outgoing' ? playing : transition.track).id, start, seconds, signal),
+      signal: stop.signal,
+    }).then((startAt) => {
+      if (transitionRef.current !== transition) return;
+      console.info('[Player] beat match', { linedUp: startAt != null, inSec: startAt == null ? null : startAt - context.currentTime });
+      if (startAt == null) {
+        cancelCrossfade();
+        beatMatchFailedRef.current = true;
+        return;
+      }
+      transition.ramp = new CrossfadeRamp({
+        seconds: plan.lengthSec,
+        lanes: blendLanes(from, to, plan),
+        onDone: () => completeTransitionRef.current(transition),
+      });
+      transition.ramp.play({ at: startAt });
+    });
+  }, [cancelCrossfade, getActiveAudio, getStandbyAudio, prepareTransition, queue]);
+
   /** Loads the next song so it can start the moment this one ends (see `handleEnded`). */
   const beginZeroGap = useCallback((nextIndex: number) => {
     prepareTransition('zerogap', nextIndex, 1);
@@ -3393,15 +3483,33 @@ export default function Player({
     completeTransition(transition);
   }, [completeTransition, getStandbyAudio]);
 
-  // The song fading in was taken out of the queue: stay with the one playing.
+  // The song fading in was taken out of the queue, or another one comes next and this one can't be heard yet.
+  const nextIndex = currentIndex + 1 < queue.length ? currentIndex + 1 : repeatMode === 'all' ? 0 : -1;
+  const nextTrackId = queue[nextIndex] ? String(queue[nextIndex].id) : '';
   useEffect(() => {
     const transition = transitionRef.current;
-    if (transition && !queue.some((track) => String(track.id) === String(transition.track.id))) cancelCrossfade();
-  }, [cancelCrossfade, queue]);
+    if (!transition) return;
+    const id = String(transition.track.id);
+    if (transition.ramp ? !queue.some((track) => String(track.id) === id) : nextTrackId !== id) cancelCrossfade();
+  }, [cancelCrossfade, nextTrackId, queue]);
+
+  const plannedBlendRef = useBlendPlan({
+    enabled: !offBrowser && crossfadeConfig.mode === 'crossfade' && !!crossfadeConfig.beatMatch && repeatMode !== 'one',
+    queue,
+    currentIndex,
+    nextIndex,
+    seconds: crossfadeConfig.duration,
+  });
+
+  // A beat-matched blend ends before the song does, so "repeat one" chosen meanwhile has to stop it.
+  useEffect(() => {
+    if (repeatMode === 'one' && transitionRef.current?.kind === 'beat') cancelCrossfade();
+  }, [cancelCrossfade, repeatMode]);
 
   // Cancel crossfade when playToken changes (user skipped)
   useEffect(() => {
     cancelCrossfade();
+    beatMatchFailedRef.current = false;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playToken]);
 
@@ -3427,6 +3535,7 @@ export default function Player({
       return;
     }
     handoffInProgressRef.current = false;
+    rateEaseRef.current?.abort();
     console.info('[Player] load-track', {
       playToken,
       isPlaying,
@@ -3484,7 +3593,7 @@ export default function Player({
       // Paused during a fade: both songs go on from there.
       if (transition?.ramp) {
         getStandbyAudio()?.play().catch(() => {});
-        transition.ramp.play();
+        transition.ramp.play(transition.kind === 'beat' ? { within: PAUSED_BLEND_SEC } : {});
         if (audio.ended) return;
       } else if (transition?.ready) {
         transition.start();
@@ -3522,8 +3631,11 @@ export default function Player({
       audio.pause();
       saveProgressRef.current(currentIndexRef.current);
       const transition = transitionRef.current;
-      if (transition?.ramp) {
-        transition.ramp.pause();
+      const progress = transition?.ramp?.pause() ?? 0;
+      if (transition?.kind === 'beat' && progress < 0.5) {
+        // The beats won't line up after a pause: stay with this song, which still has its plain crossfade.
+        cancelCrossfade();
+      } else if (transition?.ramp) {
         getStandbyAudio()?.pause();
       }
     }
@@ -3534,6 +3646,7 @@ export default function Player({
   useEffect(() => {
     if (!offBrowser) return;
     cancelCrossfade();
+    rateEaseRef.current?.abort();
     for (const audio of [audioRef.current, audioBRef.current]) {
       if (!audio) continue;
       audio.pause();
@@ -3702,6 +3815,10 @@ export default function Player({
     writeSlotVolume('A');
     writeSlotVolume('B');
   }, [volume, muted, writeSlotVolume, localSleep.fade, hasAudio]);
+  useEffect(() => {
+    letPitchFollowSpeed(audioRef.current);
+    letPitchFollowSpeed(audioBRef.current);
+  }, [hasAudio]);
 
   useEffect(() => {
     if (!isVinylMode || !shouldRunVinylFx) return;
@@ -3853,6 +3970,10 @@ export default function Player({
   const sleepNextEntry = currentIndex + 1 < queue.length ? queue[currentIndex + 1] : repeatMode === 'all' ? queue[0] : null;
   const sleepStopsRef = useRef(false);
   sleepStopsRef.current = !isRemote && sleepStopsAfterCurrent(localSleep.timer, queue[currentIndex], sleepNextEntry);
+  const sleepStops = sleepStopsRef.current;
+  useEffect(() => {
+    if (sleepStops && transitionRef.current?.kind === 'beat') cancelCrossfade();
+  }, [cancelCrossfade, sleepStops]);
   const stopForSleep = () => {
     localSleep.cancel();
     onStateChange({ ...state, isPlaying: false });
@@ -3971,8 +4092,15 @@ export default function Player({
   const maybeBeginTransition = (audio: HTMLAudioElement) => {
     if (repeatMode === 'one' || crossfadeConfig.mode === 'off' || !(audio.duration > 0)) return;
     if (crossfadeTriggeredRef.current || transitionRef.current || sleepStopsRef.current) return;
-    const nextIndex = currentIndex + 1 < queue.length ? currentIndex + 1 : repeatMode === 'all' ? 0 : -1;
     if (nextIndex < 0) return;
+    const blend = plannedBlendRef.current;
+    if (blend && !beatMatchFailedRef.current && blend.from === String(currentTrack?.id) && blend.to === nextTrackId) {
+      const until = blend.plan.outStartSec - audio.currentTime;
+      if (until <= PREPARE_SEC && until >= LATEST_PREPARE_SEC) {
+        beginBeatBlend(nextIndex, blend.plan);
+        return;
+      }
+    }
     const threshold = computeTransitionThreshold(crossfadeConfig.mode, clampCrossfadeDuration(crossfadeConfig.duration, audio.duration));
     const remaining = audio.duration - audio.currentTime;
     if (remaining > threshold || remaining <= 0) return;
@@ -4009,6 +4137,8 @@ export default function Player({
   };
 
   const handleActiveError = (audio: HTMLAudioElement) => {
+    // It starts over from the beginning, at its own speed.
+    if (transitionRef.current?.kind === 'beat' && !transitionRef.current.ramp) cancelCrossfade();
     const code = audio.error?.code ?? 0;
     const fallbackUrl = !forceTranscodeForTrackRef.current
       ? getTranscodeFallbackUrl(loadedUrlRef.current || audio.currentSrc || audio.src)

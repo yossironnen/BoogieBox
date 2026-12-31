@@ -82,6 +82,7 @@ function createProps(overrides: Partial<MobileSharedProps> = {}): MobileSharedPr
       dlnaPort: '8200',
       crossfadeMode: 'off',
       crossfadeDuration: '2',
+      crossfadeBeatMatch: 'false',
       vinylMode: 'standard',
       transcodeQuality: 'low',
       replayGainEnabled: 'false',

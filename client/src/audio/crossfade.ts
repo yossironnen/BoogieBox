@@ -6,7 +6,7 @@
 export type FadeDirection = 'in' | 'out';
 
 /** Points in a scheduled curve: enough that the straight lines between them can't be heard. */
-const CURVE_POINTS = 65;
+const CURVE_POINTS = 513;
 /** How often the levels are set when there is no audio graph to schedule them on. */
 const FALLBACK_STEP_MS = 50;
 
@@ -17,12 +17,24 @@ export function crossfadeGainAt(progress: number, direction: FadeDirection): num
   return p === 1 ? 1 : Math.sin((p * Math.PI) / 2);
 }
 
-/** The rest of the curve from `progress` on. */
-export function crossfadeCurve(progress: number, direction: FadeDirection): Float32Array<ArrayBuffer> {
+/** One gain node and its level over the fade. */
+export interface FadeLane {
+  node: GainNode;
+  levelAt: (progress: number) => number;
+}
+
+/** The plain crossfade: the whole song fades. */
+export function crossfadeLanes(outgoing: GainNode, incoming: GainNode): FadeLane[] {
+  return [
+    { node: outgoing, levelAt: (progress) => crossfadeGainAt(progress, 'out') },
+    { node: incoming, levelAt: (progress) => crossfadeGainAt(progress, 'in') },
+  ];
+}
+
+/** The rest of a lane from `progress` on. */
+export function crossfadeCurve(progress: number, levelAt: FadeLane['levelAt']): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(CURVE_POINTS);
-  for (let i = 0; i < CURVE_POINTS; i += 1) {
-    curve[i] = crossfadeGainAt(progress + ((1 - progress) * i) / (CURVE_POINTS - 1), direction);
-  }
+  for (let i = 0; i < CURVE_POINTS; i += 1) curve[i] = levelAt(progress + ((1 - progress) * i) / (CURVE_POINTS - 1));
   return curve;
 }
 
@@ -34,44 +46,53 @@ export function setGainNow(node: GainNode, value: number): void {
 
 export interface CrossfadeRampOptions {
   seconds: number;
-  /** Gains of the two songs; null without an audio graph, then `onLevels` is called every few milliseconds. */
-  gains: { outgoing: GainNode; incoming: GainNode } | null;
-  onLevels: (outgoing: number, incoming: number) => void;
+  /** Null without an audio graph, then `onLevels` is called every few milliseconds. */
+  lanes: FadeLane[] | null;
+  onLevels?: (outgoing: number, incoming: number) => void;
   onDone: () => void;
 }
 
-/** One crossfade: fades the outgoing song out and the incoming one in, and can be paused halfway. */
+/** One fade from a song to the next, which can be paused halfway. */
 export class CrossfadeRamp {
   private readonly options: CrossfadeRampOptions;
+  private seconds: number;
   private progress = 0;
   private startedAt: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: CrossfadeRampOptions) {
     this.options = options;
+    this.seconds = options.seconds;
   }
 
-  /** Starts the fade, or goes on where `pause` stopped it. */
-  play(): void {
+  /**
+   * Starts the fade, or goes on where `pause` stopped it.
+   * `at`: the audio clock time to start at, instead of now. `within`: finish in at most this many seconds.
+   */
+  play({ at, within }: { at?: number; within?: number } = {}): void {
     if (this.startedAt != null || this.progress >= 1) return;
-    const { gains, seconds } = this.options;
-    this.startedAt = performance.now() - this.progress * seconds * 1000;
-    if (gains) {
-      const left = seconds * (1 - this.progress);
-      for (const [node, direction] of [[gains.outgoing, 'out'], [gains.incoming, 'in']] as const) {
-        node.gain.cancelScheduledValues(0);
-        node.gain.setValueCurveAtTime(crossfadeCurve(this.progress, direction), node.context.currentTime, left);
-      }
+    const { lanes } = this.options;
+    const left = Math.min(this.seconds * (1 - this.progress), within ?? Infinity);
+    this.seconds = left / (1 - this.progress);
+    const clock = lanes?.[0]?.node.context.currentTime ?? 0;
+    const wait = at == null ? 0 : Math.max(0, at - clock);
+    this.startedAt = performance.now() + (wait - this.progress * this.seconds) * 1000;
+    for (const { node, levelAt } of lanes ?? []) {
+      node.gain.cancelScheduledValues(0);
+      if (wait > 0) node.gain.setValueAtTime(levelAt(this.progress), clock);
+      node.gain.setValueCurveAtTime(crossfadeCurve(this.progress, levelAt), clock + wait, left);
     }
     this.tick();
   }
 
-  /** Holds both levels where they are. */
-  pause(): void {
-    if (this.startedAt == null) return;
-    this.progress = this.now();
-    this.stopClock();
-    this.applyLevels();
+  /** Holds the levels where they are; returns how far the fade is (0 to 1). */
+  pause(): number {
+    if (this.startedAt != null) {
+      this.progress = this.now();
+      this.stopClock();
+      this.applyLevels();
+    }
+    return this.progress;
   }
 
   /** Ends the fade without calling `onDone`; the caller sets the levels. */
@@ -82,7 +103,7 @@ export class CrossfadeRamp {
 
   private now(): number {
     if (this.startedAt == null) return this.progress;
-    return Math.min(1, (performance.now() - this.startedAt) / (this.options.seconds * 1000));
+    return Math.max(0, Math.min(1, (performance.now() - this.startedAt) / (this.seconds * 1000)));
   }
 
   private stopClock(): void {
@@ -92,15 +113,9 @@ export class CrossfadeRamp {
   }
 
   private applyLevels(): void {
-    const outgoing = crossfadeGainAt(this.progress, 'out');
-    const incoming = crossfadeGainAt(this.progress, 'in');
-    const { gains, onLevels } = this.options;
-    if (gains) {
-      setGainNow(gains.outgoing, outgoing);
-      setGainNow(gains.incoming, incoming);
-    } else {
-      onLevels(outgoing, incoming);
-    }
+    const { lanes, onLevels } = this.options;
+    if (lanes) for (const { node, levelAt } of lanes) setGainNow(node, levelAt(this.progress));
+    else onLevels?.(crossfadeGainAt(this.progress, 'out'), crossfadeGainAt(this.progress, 'in'));
   }
 
   // A timer only decides when the fade is over (and steps the levels without a graph), so a slow one does no harm.
@@ -108,13 +123,13 @@ export class CrossfadeRamp {
     this.timer = null;
     if (this.startedAt == null) return;
     this.progress = this.now();
-    if (!this.options.gains) this.applyLevels();
+    if (!this.options.lanes) this.applyLevels();
     if (this.progress >= 1) {
       this.stopClock();
       this.options.onDone();
       return;
     }
-    const leftMs = this.options.seconds * 1000 * (1 - this.progress);
-    this.timer = setTimeout(this.tick, this.options.gains ? Math.max(1, leftMs) : Math.min(FALLBACK_STEP_MS, leftMs));
+    const leftMs = this.startedAt + this.seconds * 1000 - performance.now();
+    this.timer = setTimeout(this.tick, this.options.lanes ? Math.max(1, leftMs) : Math.min(FALLBACK_STEP_MS, leftMs));
   };
 }

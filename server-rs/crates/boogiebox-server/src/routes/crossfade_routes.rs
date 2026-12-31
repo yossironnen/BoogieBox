@@ -2,13 +2,14 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::IntoResponse,
-    routing::{delete, get},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::Deserialize;
 
+use crate::live_blend::library;
 use crate::{auth::AuthenticatedUser, DbPool, ErrorResponse, OkResponse, SharedState};
 
 // -- Router --------------------------------------------------------------------
@@ -25,8 +26,17 @@ pub fn crossfade_router(state: SharedState) -> Router {
             "/api/crossfade/overrides/{entity_type}/{entity_id}",
             delete(delete_crossfade_override_handler),
         )
+        .route("/api/crossfade/plan", get(plan_handler))
+        .route("/api/crossfade/ready", get(ready_handler))
+        .route("/api/crossfade/upcoming", post(upcoming_handler))
+        .route("/api/crossfade/reference/{id}", get(reference_handler))
         .with_state(state)
 }
+
+/// Sample rate of the reference clips.
+const REFERENCE_RATE: u32 = 12_000;
+/// Longest reference clip.
+const REFERENCE_MAX_SEC: f64 = 40.0;
 
 // -- Query / body params -------------------------------------------------------
 
@@ -49,7 +59,133 @@ struct UpsertCrossfadeBody {
     duration: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PlanParams {
+    from: String,
+    to: String,
+    /// The crossfade duration, which picks the length of the blend.
+    seconds: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReferenceParams {
+    start: f64,
+    seconds: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpcomingBody {
+    track_ids: Vec<String>,
+}
+
 // -- Handlers ------------------------------------------------------------------
+
+/// Where one track may leave and the next come in on the beat, or why they get a plain crossfade.
+async fn plan_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+    Query(params): Query<PlanParams>,
+) -> impl IntoResponse {
+    let Some(db) = get_db(&state) else {
+        return setup_required_response();
+    };
+    match library::plan_for(&db, params.from, params.to, params.seconds).await {
+        Ok(Some(plan)) => Json(plan).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "Track not found"),
+        Err(e) => {
+            tracing::warn!("[live-blend] plan failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+/// How much of the library can blend on the beat.
+async fn ready_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+) -> impl IntoResponse {
+    let Some(db) = get_db(&state) else {
+        return setup_required_response();
+    };
+    match library::ready_percent(&db).await {
+        Ok(percent) => Json(serde_json::json!({ "percent": percent })).into_response(),
+        Err(e) => {
+            tracing::warn!("[live-blend] readiness failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+/// The songs a player will play next: the ones without a deep analysis get one, while beat matching is on.
+async fn upcoming_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+    Json(mut body): Json<UpcomingBody>,
+) -> impl IntoResponse {
+    let Some(db) = get_db(&state) else {
+        return setup_required_response();
+    };
+    body.track_ids.truncate(library::MAX_UPCOMING);
+    match library::analyse_upcoming(&db, body.track_ids).await {
+        Ok(queued) => Json(serde_json::json!({ "queued": queued })).into_response(),
+        Err(e) => {
+            tracing::warn!("[live-blend] upcoming songs failed: {e}");
+            internal_error()
+        }
+    }
+}
+
+/// A few seconds of a track as mono 16-bit samples at 12 kHz, for the player to find in what it plays (ADR-0017).
+async fn reference_handler(
+    State(state): State<SharedState>,
+    _user: AuthenticatedUser,
+    Path(id): Path<String>,
+    Query(params): Query<ReferenceParams>,
+) -> impl IntoResponse {
+    let valid = params.start >= 0.0
+        && params.start.is_finite()
+        && params.seconds > 0.0
+        && params.seconds <= REFERENCE_MAX_SEC;
+    if !valid {
+        return error(StatusCode::BAD_REQUEST, "Invalid start or seconds");
+    }
+    let Some(db) = get_db(&state) else {
+        return setup_required_response();
+    };
+    let track = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        boogiebox_db::playback::get_track_for_stream(&conn, &id)
+    })
+    .await;
+    let track = match track {
+        Ok(Ok(Some(track))) => track,
+        Ok(Ok(None)) => return error(StatusCode::NOT_FOUND, "Track not found"),
+        _ => return internal_error(),
+    };
+    match crate::ffmpeg::decode_clip(
+        &crate::ffmpeg::resolve_ffmpeg(),
+        std::path::Path::new(&track.file_path),
+        params.start,
+        params.seconds,
+        REFERENCE_RATE,
+    )
+    .await
+    {
+        Ok(samples) => (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
+            ],
+            samples,
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::warn!(track_id = %track.id, "[live-blend] reference clip failed: {e}");
+            error(StatusCode::NOT_FOUND, "Couldn't read the track")
+        }
+    }
+}
 
 async fn crossfade_config_handler(
     State(state): State<SharedState>,
@@ -186,6 +322,14 @@ fn setup_required_response() -> axum::response::Response {
         }),
     )
         .into_response()
+}
+
+fn error(status: StatusCode, message: &str) -> axum::response::Response {
+    let body = ErrorResponse {
+        error: message.into(),
+        setup_required: None,
+    };
+    (status, Json(body)).into_response()
 }
 
 fn internal_error() -> axum::response::Response {

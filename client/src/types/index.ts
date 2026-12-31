@@ -2,6 +2,7 @@
  * Defines Index behavior for BoogieBox.
  */
 
+import type { BlendPlan } from '../audio/beatMatch';
 import type { EntityId } from '../entityId';
 
 /** Client Entity Id is part of this module's public API. */
@@ -534,6 +535,7 @@ export interface AppSettings {
   // Crossfade
   crossfadeMode: string;
   crossfadeDuration: string;
+  crossfadeBeatMatch: string;
   // Shared playback settings (admin-controlled, applies to all users)
   vinylMode: string;
   transcodeQuality: string;
@@ -621,6 +623,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   dlnaPort:         '8200',
   crossfadeMode:     'off',
   crossfadeDuration: '2',
+  crossfadeBeatMatch: 'false',
   vinylMode: 'standard',
   transcodeQuality: 'high',
   replayGainEnabled: 'false',
@@ -988,7 +991,14 @@ export interface CrossfadeConfig {
   mode: CrossfadeMode;
   duration: number;
   source: 'global' | 'override';
+  /** Line up the beats of songs that crossfade, where possible. */
+  beatMatch?: boolean;
 }
+
+/** Where two songs meet on the beat, or why they can't. */
+export type BlendAnswer =
+  | ({ matched: true; reason?: undefined } & BlendPlan)
+  | { matched: false; reason: string };
 
 /** Crossfade Override is part of this module's public API. */
 export interface CrossfadeOverride {

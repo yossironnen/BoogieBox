@@ -47,6 +47,7 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     // Audio / playback
     "crossfadeMode",
     "crossfadeDuration",
+    "crossfadeBeatMatch",
     "transcodeQuality",
     "replayGainEnabled",
     "vinylMode",
@@ -225,6 +226,7 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
         | "deepmixDebugLoggingEnabled"
         | "replayGainEnabled"
         | "loudnessAnalysisEnabled"
+        | "crossfadeBeatMatch"
         | "boogiemixDeepAnalysisEnabled"
         | "boogiemixDeepAnalysisPreferGpu"
         | "boogiemixDeepAnalysisCleanupTemp"
@@ -760,6 +762,8 @@ mod tests {
             assert!(normalize_one("crossfadeMode", mode).is_ok());
         }
         assert!(normalize_one("crossfadeMode", "bogus").is_err());
+        assert!(normalize_one("crossfadeBeatMatch", "true").is_ok());
+        assert!(normalize_one("crossfadeBeatMatch", "maybe").is_err());
     }
 
     #[test]
