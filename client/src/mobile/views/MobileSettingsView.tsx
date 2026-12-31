@@ -4,6 +4,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { api, getStreamDirect, setStreamDirect } from '../../api';
+import { announceCrossfadeSaved } from '../../crossfadeEvents';
 import {
   HYBRID_THEME_MODES,
   THEME_MODE_LABELS,
@@ -206,6 +207,7 @@ export default function MobileSettingsView({
     try {
       await api.settings.update({ [key]: value });
       setSaveStatus('Saved');
+      if (key === 'crossfadeMode') announceCrossfadeSaved();
     } catch (updateError: any) {
       setSettings((current) => ({ ...current, [key]: previous }));
       setError(updateError?.message || 'Could not save setting.');
@@ -313,8 +315,8 @@ export default function MobileSettingsView({
           <MobileSwitch
             label="Crossfade"
             description="Blend track transitions automatically."
-            checked={settings.crossfadeMode === 'auto'}
-            onChange={(enabled) => void updateSetting('crossfadeMode', enabled ? 'auto' : 'off')}
+            checked={settings.crossfadeMode === 'crossfade'}
+            onChange={(enabled) => void updateSetting('crossfadeMode', enabled ? 'crossfade' : 'off')}
           />
         </section>
 

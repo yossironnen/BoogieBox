@@ -30,7 +30,7 @@ import {
   resolveHifiMeterPalette,
   computeTransitionThreshold,
   clampCrossfadeDuration,
-  crossfadeVolumeAt,
+  findTransitionIndex,
   shouldPreserveTransitionPlayback,
 } from '../components/Player';
 import { DEFAULT_SETTINGS } from '../types';
@@ -565,67 +565,22 @@ describe('clampCrossfadeDuration', () => {
   });
 });
 
-// ── crossfadeVolumeAt ───────────────────────────────────────────────────────
+// ── findTransitionIndex ─────────────────────────────────────────────────────
 
-describe('crossfadeVolumeAt', () => {
-  describe('direction: in (fade in)', () => {
-    it('returns 0 at progress 0', () => {
-      expect(crossfadeVolumeAt(0, 1, 'in')).toBe(0);
-    });
+describe('findTransitionIndex', () => {
+  const queue = (...ids: string[]) => ids.map((id) => ({ id }));
 
-    it('returns half of targetVolume at progress 0.5', () => {
-      expect(crossfadeVolumeAt(0.5, 1, 'in')).toBe(0.5);
-      expect(crossfadeVolumeAt(0.5, 0.8, 'in')).toBeCloseTo(0.4);
-    });
-
-    it('returns targetVolume at progress 1', () => {
-      expect(crossfadeVolumeAt(1, 1, 'in')).toBe(1);
-      expect(crossfadeVolumeAt(1, 0.6, 'in')).toBeCloseTo(0.6);
-    });
-
-    it('scales linearly with targetVolume', () => {
-      expect(crossfadeVolumeAt(0.25, 2, 'in')).toBeCloseTo(0.5);
-    });
+  it('keeps the planned place when the song is still there', () => {
+    expect(findTransitionIndex(queue('a', 'b', 'c'), 'b', 1, 0)).toBe(1);
   });
 
-  describe('direction: out (fade out)', () => {
-    it('returns targetVolume at progress 0', () => {
-      expect(crossfadeVolumeAt(0, 1, 'out')).toBe(1);
-      expect(crossfadeVolumeAt(0, 0.7, 'out')).toBeCloseTo(0.7);
-    });
-
-    it('returns half of targetVolume at progress 0.5', () => {
-      expect(crossfadeVolumeAt(0.5, 1, 'out')).toBe(0.5);
-      expect(crossfadeVolumeAt(0.5, 0.8, 'out')).toBeCloseTo(0.4);
-    });
-
-    it('returns 0 at progress 1', () => {
-      expect(crossfadeVolumeAt(1, 1, 'out')).toBe(0);
-      expect(crossfadeVolumeAt(1, 0.9, 'out')).toBe(0);
-    });
+  it('follows a song the queue moved, the next copy first', () => {
+    expect(findTransitionIndex(queue('b', 'a', 'c', 'b'), 'b', 2, 1)).toBe(3);
+    expect(findTransitionIndex(queue('b', 'c', 'a'), 'b', 1, 2)).toBe(0);
   });
 
-  describe('progress clamping', () => {
-    it('clamps progress below 0 to 0', () => {
-      expect(crossfadeVolumeAt(-0.5, 1, 'in')).toBe(0);
-      expect(crossfadeVolumeAt(-1, 1, 'out')).toBe(1);
-    });
-
-    it('clamps progress above 1 to 1', () => {
-      expect(crossfadeVolumeAt(1.5, 1, 'in')).toBe(1);
-      expect(crossfadeVolumeAt(2, 1, 'out')).toBe(0);
-    });
-  });
-
-  describe('zero targetVolume', () => {
-    it('returns 0 for any progress when targetVolume is 0', () => {
-      expect(crossfadeVolumeAt(0, 0, 'in')).toBe(0);
-      expect(crossfadeVolumeAt(0.5, 0, 'in')).toBe(0);
-      expect(crossfadeVolumeAt(1, 0, 'in')).toBe(0);
-      expect(crossfadeVolumeAt(0, 0, 'out')).toBe(0);
-      expect(crossfadeVolumeAt(0.5, 0, 'out')).toBe(0);
-      expect(crossfadeVolumeAt(1, 0, 'out')).toBe(0);
-    });
+  it('reports a song that was removed', () => {
+    expect(findTransitionIndex(queue('a', 'c'), 'b', 1, 0)).toBe(-1);
   });
 });
 

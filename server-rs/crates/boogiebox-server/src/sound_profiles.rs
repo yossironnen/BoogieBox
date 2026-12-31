@@ -2279,7 +2279,6 @@ mod tests {
     #[tokio::test]
     async fn the_lane_stores_profiles_counts_failures_and_lets_go_of_the_cpu() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         *lock(&INDEX) = None;
         let dir = lane_dir("store");
@@ -2336,7 +2335,6 @@ mod tests {
     #[tokio::test]
     async fn the_lane_follows_pause_and_waits_for_deep_analysis_jobs() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         set_cpu_claim(false);
         let dir = lane_dir("hold");
@@ -2404,7 +2402,6 @@ mod tests {
     #[tokio::test]
     async fn a_mix_profiles_its_own_tracks_while_it_holds_the_background_lane() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         *lock(&INDEX) = None;
         let dir = lane_dir("mix");

@@ -517,7 +517,6 @@ mod tests {
     #[tokio::test]
     async fn a_due_run_goes_through_the_whole_library_not_one_batch() {
         let _guard = RUN_LOCK.lock().await;
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         let db = temp_db("sweep-all");
         let total = BPM_BATCH_SIZE * 2 + 5;
@@ -539,7 +538,6 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_goes_on_past_tracks_it_gave_up_on() {
         let _guard = RUN_LOCK.lock().await;
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         let db = temp_db("sweep-failures");
         let given_up = 7;
@@ -561,7 +559,6 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_cut_short_stays_due() {
         let _guard = RUN_LOCK.lock().await;
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         let db = temp_db("sweep-cut-short");
         seed_track_missing_bpm(&db);
         let next_run = |db: &DbPool| {
@@ -610,7 +607,6 @@ mod tests {
     #[tokio::test]
     async fn run_bpm_analysis_if_due_skips_while_priority_gate_is_active() {
         let _guard = RUN_LOCK.lock().await;
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         let db = temp_db("if-due-gated");
         seed_track_missing_bpm(&db);
         db.lock()

@@ -1660,8 +1660,6 @@ mod tests {
 
     #[tokio::test]
     async fn should_discover_background_batch_respects_pause_and_mode_and_priority_gate() {
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
-
         assert!(should_discover_background_batch(&deep_settings_fixture()));
 
         let paused = DeepSettings {

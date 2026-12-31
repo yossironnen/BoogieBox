@@ -9,7 +9,7 @@ describe('MobileSettingsView', () => {
     vi.restoreAllMocks();
     setStreamDirect(false);
     vi.spyOn(api.settings, 'get').mockResolvedValue({
-      crossfadeMode: 'auto',
+      crossfadeMode: 'crossfade',
       transcodeQuality: 'high',
     });
     vi.spyOn(api.settings, 'update').mockResolvedValue({ ok: true });
@@ -100,7 +100,7 @@ describe('MobileSettingsView', () => {
     expect(screen.getByRole('combobox', { name: 'Transcode quality' })).toHaveValue('high');
     fireEvent.click(screen.getByRole('switch', { name: 'Crossfade' }));
     await waitFor(() => {
-      expect(api.settings.update).toHaveBeenCalledWith({ crossfadeMode: 'auto' });
+      expect(api.settings.update).toHaveBeenCalledWith({ crossfadeMode: 'crossfade' });
     });
   });
 

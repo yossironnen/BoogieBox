@@ -896,7 +896,6 @@ mod tests {
     #[tokio::test]
     async fn lazy_and_off_modes_skip_the_background_backfill() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
@@ -1140,7 +1139,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_mix_build_gates_the_pass() {
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         let db = temp_db();
         let guard = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
         assert_eq!(
@@ -1159,7 +1157,6 @@ mod tests {
     #[tokio::test]
     async fn musicbrainz_pass_resolves_ids_fills_untagged_artists_and_caches_the_check() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
@@ -1261,7 +1258,6 @@ mod tests {
     #[tokio::test]
     async fn listenbrainz_listen_counts_replace_last_fm_counts_by_recording_then_title() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_LISTENBRAINZ_API_BASE", server.uri());
@@ -1329,7 +1325,6 @@ mod tests {
     #[tokio::test]
     async fn one_musicbrainz_search_tags_all_songs_of_an_artist() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
@@ -1437,7 +1432,6 @@ mod tests {
     #[tokio::test]
     async fn a_busy_musicbrainz_still_tags_the_tracks_it_answers_for() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
@@ -1511,7 +1505,6 @@ mod tests {
     #[tokio::test]
     async fn musicbrainz_throttle_backs_off_and_disabling_keyless_makes_no_calls() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());
@@ -1562,7 +1555,6 @@ mod tests {
     #[tokio::test]
     async fn a_throttled_artist_step_no_longer_starves_track_tags() {
         let _env = ENV_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         fast_delays();
         let server = MockServer::start().await;
         std::env::set_var("BOOGIEBOX_MUSICBRAINZ_API_BASE", server.uri());

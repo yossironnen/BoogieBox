@@ -202,7 +202,6 @@ mod tests {
     #[tokio::test]
     async fn skips_missing_files_without_counting_them_and_stops_when_switched_off() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         let db = db_with_tracks(&["/definitely/missing/a.flac"]);
         run_until_done(&db, &CancellationToken::new()).await;
@@ -232,7 +231,6 @@ mod tests {
     #[tokio::test]
     async fn stands_down_while_a_mix_renders() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         let db = db_with_tracks(&["/definitely/missing/b.flac"]);
         let priority = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
@@ -244,7 +242,6 @@ mod tests {
     #[tokio::test]
     async fn measures_a_real_file_when_ffmpeg_is_available() {
         let _guard = LANE_TEST_LOCK.lock().await;
-        let _gate = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         FAILURES.clear();
         let ffmpeg_path = ffmpeg::resolve_ffmpeg();
         let dir = std::env::temp_dir().join(format!("boogiebox-loudness-{}", uuid::Uuid::now_v7()));

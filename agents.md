@@ -128,7 +128,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `smartPlaylistRules.ts` — smart playlist rule model, validation, wording (desktop + mobile)  
 `components/SmartPlaylistEditor.tsx` — smart playlist rules editor with live preview  
 `components/PlaylistImport.tsx` — M3U/M3U8 import preview  
-`audio/` — EQ, Vinyl Mode, volume levelling gain, sleep timer  
+`audio/` — EQ, Vinyl Mode, volume levelling gain, crossfade ramp, sleep timer  
 `components/ContextMenu.tsx` — shared context menu  
 `mobile/` — mobile shell and mobile-specific views  
 `platform/` — browser/desktop platform abstraction  

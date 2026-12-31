@@ -316,7 +316,7 @@ fn move_one(costs: &StepCosts, path: &mut Vec<usize>, i: usize, len: usize) -> b
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn track(artist: &str, bpm: Option<f64>) -> StepTrack {
@@ -359,7 +359,7 @@ mod tests {
     }
 
     /// Repeatable numbers in [0, 1).
-    fn noise(seed: u64) -> impl FnMut() -> f64 {
+    pub(crate) fn noise(seed: u64) -> impl FnMut() -> f64 {
         let mut state = seed;
         move || {
             state = state
@@ -454,21 +454,21 @@ mod tests {
         SimilarityScale, SoundAffinity, SoundIndex, MODEL_ID, MODEL_VERSION,
     };
 
-    struct Case {
-        kind: &'static str,
-        name: String,
-        rows: Vec<PlaylistSoundRow>,
+    pub(crate) struct Case {
+        pub(crate) kind: &'static str,
+        pub(crate) name: String,
+        pub(crate) rows: Vec<PlaylistSoundRow>,
     }
 
-    fn dot(a: &[f32], b: &[f32]) -> f32 {
+    pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
         a.iter().zip(b).map(|(x, y)| x * y).sum()
     }
 
-    fn mean(v: &[f64]) -> f64 {
+    pub(crate) fn mean(v: &[f64]) -> f64 {
         v.iter().sum::<f64>() / v.len().max(1) as f64
     }
 
-    fn load_index(conn: &Connection) -> SoundIndex {
+    pub(crate) fn load_index(conn: &Connection) -> SoundIndex {
         let mut index = SoundIndex::default();
         let mut after = String::new();
         loop {
@@ -490,7 +490,7 @@ mod tests {
     }
 
     /// The library's own playlists with ten tracks or more.
-    fn real_playlists(conn: &Connection) -> Vec<Case> {
+    pub(crate) fn real_playlists(conn: &Connection) -> Vec<Case> {
         let found: Vec<(String, String, String)> = conn
             .prepare(
                 "SELECT id, user_id, name FROM playlists WHERE user_id IS NOT NULL ORDER BY name",
@@ -515,8 +515,12 @@ mod tests {
             .collect()
     }
 
-    /// Made-up playlists from the library's profiled tracks: inside one genre, and across everything.
-    fn made_up_playlists(conn: &Connection, index: &SoundIndex, seed: u64) -> Vec<Case> {
+    /// Made-up playlists: inside one genre, and across everything. `usable` picks the tracks they may hold.
+    pub(crate) fn made_up_playlists(
+        conn: &Connection,
+        usable: &dyn Fn(&str) -> bool,
+        seed: u64,
+    ) -> Vec<Case> {
         let pool: Vec<(PlaylistSoundRow, String)> = conn
             .prepare(
                 "SELECT t.id, t.title, COALESCE(NULLIF(t.artist_credit, ''), ar.name), t.artist_id, t.album_id,
@@ -548,7 +552,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap()
             .into_iter()
-            .filter(|(row, _)| index.vector(&row.owner).is_some())
+            .filter(|(row, _)| usable(&row.owner))
             .collect();
         let mut by_genre: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, (_, genre)) in pool.iter().enumerate() {
@@ -672,7 +676,7 @@ mod tests {
         println!("{} profiles", index.len());
 
         let real = real_playlists(&conn);
-        let mut cases = made_up_playlists(&conn, &index, seed);
+        let mut cases = made_up_playlists(&conn, &|id| index.vector(id).is_some(), seed);
         cases.extend(real_playlists(&conn));
 
         let weights = |tempo: f64, same_artist: f64| StepWeights {

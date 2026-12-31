@@ -474,7 +474,6 @@ mod tests {
     #[tokio::test]
     async fn run_waveform_map_if_due_skips_while_priority_gate_is_active() {
         let _guard = RUN_LOCK.lock().await;
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         let db = temp_db("if-due-gated");
         seed_track_missing_waveform(&db);
         db.lock()

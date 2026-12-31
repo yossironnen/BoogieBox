@@ -83,13 +83,14 @@ function installAudioContext() {
     destination: {},
     resume: vi.fn().mockResolvedValue(undefined),
     close: vi.fn().mockResolvedValue(undefined),
-    createMediaElementSource: vi.fn(() => ({ connect: vi.fn() })),
+    createMediaElementSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
     createBiquadFilter: vi.fn(() => ({
       type: 'peaking',
       frequency: { value: 0 },
       Q: { value: 0 },
       gain: { value: 0 },
       connect: vi.fn(),
+      disconnect: vi.fn(),
     })),
     createAnalyser: vi.fn(() => {
       const analyser: any = {
@@ -108,7 +109,18 @@ function installAudioContext() {
     createChannelMerger: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })),
     currentTime: 0,
     createGain: vi.fn(() => {
-      const node: any = { gain: { value: 1, setTargetAtTime: vi.fn() }, connect: vi.fn(), disconnect: vi.fn() };
+      const node: any = {
+        context,
+        gain: {
+          value: 1,
+          setTargetAtTime: vi.fn(),
+          setValueAtTime: vi.fn(),
+          setValueCurveAtTime: vi.fn(),
+          cancelScheduledValues: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
       gains.push(node);
       return node;
     }),
@@ -928,10 +940,10 @@ describe('Player comprehensive behavior', () => {
     await waitFor(() => expect(api.crossfade.config).toHaveBeenLastCalledWith());
     setMediaState(crossA, { currentTime: 99, duration: 100 });
     fireEvent.timeUpdate(crossA);
-    const now = vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(2500);
+    vi.useFakeTimers();
     fireEvent.canPlay(crossB);
-    const ramp = rafCallbacks[rafCallbacks.length - 1];
-    ramp(2500);
+    act(() => { vi.advanceTimersByTime(2500); });
+    vi.useRealTimers();
     expect(crossfadeChange).toHaveBeenCalledWith(expect.objectContaining({ currentIndex: 1, isPlaying: true }));
     setMediaState(crossB, { currentTime: 12, duration: 100 });
     fireEvent.waiting(crossB);
@@ -943,7 +955,6 @@ describe('Player comprehensive behavior', () => {
     fireEvent.click(screen.getByLabelText('Repeat track'));
     setMediaState(crossB, { currentTime: 99, duration: 100 });
     fireEvent.timeUpdate(crossB);
-    now.mockRestore();
   });
 
   it('covers sparse metadata, synced lyrics, repeat wrapping, queue index removal, and fatal media codes', async () => {

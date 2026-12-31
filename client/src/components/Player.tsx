@@ -52,6 +52,7 @@ import type { NativeBadge } from '../native/nativeFormat';
 import { useMediaSession } from '../platform/mediaSession';
 import { METADATA_SAVED_EVENT } from '../metadataEvents';
 import { CROSSFADE_SAVED_EVENT } from '../crossfadeEvents';
+import { CrossfadeRamp, setGainNow } from '../audio/crossfade';
 import {
   sleepStopsAfterCurrent,
   sleepTimerBadge,
@@ -292,6 +293,9 @@ export function computeTransitionThreshold(mode: CrossfadeMode, crossfadeDuratio
   return 0; // 'off'
 }
 
+/** Shortest fade, for a next song that was slow to load. */
+const MIN_CROSSFADE_SEC = 0.5;
+
 /** Clamp crossfade duration so it never exceeds half the track length. */
 export function clampCrossfadeDuration(requestedDuration: number, trackDuration: number): number {
   if (trackDuration <= 0) return 0;
@@ -299,11 +303,44 @@ export function clampCrossfadeDuration(requestedDuration: number, trackDuration:
   return Math.min(requestedDuration, Math.max(maxAllowed, 1));
 }
 
-/** Compute volume at a given progress (0→1) during crossfade ramp. */
-export function crossfadeVolumeAt(progress: number, targetVolume: number, direction: 'in' | 'out'): number {
-  const p = Math.max(0, Math.min(1, progress));
-  if (direction === 'out') return targetVolume * (1 - p);
-  return targetVolume * p;
+/**
+ * Where the song that just faded in is in the queue, which may have been edited meanwhile: its planned place, else
+ * the next place it is found after the current song, else anywhere. -1 when it was removed.
+ */
+export function findTransitionIndex(queue: readonly { id: ClientEntityId }[], trackId: ClientEntityId, plannedIndex: number, currentIndex: number): number {
+  const isIt = (track: { id: ClientEntityId } | undefined) => !!track && String(track.id) === String(trackId);
+  if (isIt(queue[plannedIndex])) return plannedIndex;
+  const later = queue.findIndex((track, i) => i > currentIndex && isIt(track));
+  return later >= 0 ? later : queue.findIndex(isIt);
+}
+
+type Slot = 'A' | 'B';
+const otherSlot = (slot: Slot): Slot => (slot === 'A' ? 'B' : 'A');
+
+/** One slot's part of the audio graph: source -> levelling -> EQ -> fade -> destination. */
+interface SlotGraph {
+  element: HTMLAudioElement;
+  source: MediaElementAudioSourceNode;
+  loudness: GainNode;
+  filters: BiquadFilterNode[];
+  /** VU meter tap, after levelling. */
+  analyser: AnalyserNode;
+  fade: GainNode;
+}
+
+/** A handover to the next song, from loading it in the standby slot until it takes over. */
+interface Transition {
+  kind: 'crossfade' | 'zerogap';
+  nextIndex: number;
+  track: Track;
+  url: string;
+  /** The next song can play, but playback was paused before the fade began. */
+  ready: boolean;
+  ramp: CrossfadeRamp | null;
+  /** Starts the fade once the next song can play. */
+  start: () => void;
+  /** Stops the fade and the listeners. */
+  release: () => void;
 }
 
 function toComparablePlaybackUrl(url: string): string {
@@ -2250,23 +2287,16 @@ export default function Player({
   const lastNeedleDropTokenRef = useRef(-1);
   const wasPlayingRef = useRef(false);
   const eqPopupRef = useRef<HTMLDivElement | null>(null);
-  const eqParametricFiltersARef = useRef<BiquadFilterNode[] | null>(null);
-  const eqParametricFiltersBRef = useRef<BiquadFilterNode[] | null>(null);
-  const eqCtxARef = useRef<AudioContext | null>(null);
-  const eqCtxBRef = useRef<AudioContext | null>(null);
-  const eqSourceARef = useRef<MediaElementAudioSourceNode | null>(null);
-  const eqSourceBRef = useRef<MediaElementAudioSourceNode | null>(null);
-  // VU meter analysers tap the same MediaElementAudioSourceNode the EQ chain
-  // creates for each slot. A media element can only ever be associated with
-  // ONE MediaElementAudioSourceNode for its lifetime, so the VU meter must
-  // NOT create its own — doing so throws (and previously left the VU meter
-  // permanently stuck on its synthetic fallback animation).
-  const eqAnalyserARef = useRef<AnalyserNode | null>(null);
-  const eqAnalyserBRef = useRef<AnalyserNode | null>(null);
-  // Loudness levelling: one GainNode per slot, between the source and the EQ, set for the track
-  // loaded into that slot (wip/loudness-levelling-plan.md §7).
-  const loudnessGainARef = useRef<GainNode | null>(null);
-  const loudnessGainBRef = useRef<GainNode | null>(null);
+  // Both slots share one AudioContext, so a crossfade follows one clock. A media element can only ever have ONE
+  // MediaElementAudioSourceNode, so everything that needs its sound (EQ, levelling, VU meter) uses this graph:
+  // creating a second one throws (and once left the VU meter stuck on its synthetic fallback animation).
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const slotGraphRef = useRef<Record<Slot, SlotGraph | null>>({ A: null, B: null });
+  // Fade level of each slot, 1 for the song playing. Without a graph it is part of the element's volume.
+  const slotFadeRef = useRef<Record<Slot, number>>({ A: 1, B: 1 });
+  // The volume and mute the user hears, sleep fade included.
+  const outputLevelRef = useRef({ volume: 1, muted: false });
+  // Loudness levelling: one gain per slot, set for the track loaded into that slot (wip/loudness-levelling-plan.md §7).
   const loudnessCacheRef = useRef(new Map<string, { data: TrackLoudness | null; at: number }>());
   const slotLoudnessRef = useRef<Record<'A' | 'B', { track: Track | null; albumContext: boolean }>>({
     A: { track: null, albumContext: false },
@@ -2287,9 +2317,9 @@ export default function Player({
   // — it will follow once the first user-gesture EQ setup runs.
   const selectVuElement = useCallback((el: HTMLAudioElement | null) => {
     setAudioElForVu(el);
-    if (el && el === audioRef.current) setAnalyserForVu(eqAnalyserARef.current);
-    else if (el && el === audioBRef.current) setAnalyserForVu(eqAnalyserBRef.current);
-    else setAnalyserForVu(null);
+    const { A, B } = slotGraphRef.current;
+    const graph = el && [A, B].find((candidate) => candidate?.element === el);
+    setAnalyserForVu(graph ? graph.analyser : null);
   }, []);
 
   // ─── Progress-tracking refs ─────────────────────────────────────────────
@@ -2301,9 +2331,12 @@ export default function Player({
 
   // ─── Crossfade state ───────────────────────────────────────────────────
   const [crossfadeConfig, setCrossfadeConfig] = useState<CrossfadeConfig>({ mode: 'off', duration: 2, source: 'global' });
-  const crossfadeActiveRef = useRef(false);   // true while a crossfade ramp is in progress
-  const crossfadeRafRef = useRef<number | null>(null);
-  const crossfadeTriggeredRef = useRef(false); // guard to prevent re-triggering
+  const transitionRef = useRef<Transition | null>(null); // the handover in progress, crossfade or zero-gap
+  const crossfadeTriggeredRef = useRef(false); // one try per song
+  const isPlayingRef = useRef(state.isPlaying);
+  isPlayingRef.current = state.isPlaying;
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   const getActiveAudio = useCallback(() =>
     activeSlotRef.current === 'A' ? audioRef.current : audioBRef.current,
@@ -2352,10 +2385,9 @@ export default function Player({
 
   const applySlotEq = useCallback((slot: 'A' | 'B') => {
     slotSoundChangedRef.current();
-    const filters = slot === 'A' ? eqParametricFiltersARef.current : eqParametricFiltersBRef.current;
-    if (!filters) return;
-    const ctx = slot === 'A' ? eqCtxARef.current : eqCtxBRef.current;
-    applyParametricEqToFilters(filters, slotEqRef.current[slot]?.bands ?? userBandsRef.current, ctx?.currentTime);
+    const graph = slotGraphRef.current[slot];
+    if (!graph) return;
+    applyParametricEqToFilters(graph.filters, slotEqRef.current[slot]?.bands ?? userBandsRef.current, audioCtxRef.current?.currentTime);
   }, []);
 
   const showActiveSlotEq = useCallback(() => {
@@ -2464,8 +2496,8 @@ export default function Player({
     const db = pickGainDb(mode, preampDb, data, albumContext);
     slotGainDbRef.current[slot] = db;
     slotSoundChangedRef.current();
-    const node = slot === 'A' ? loudnessGainARef.current : loudnessGainBRef.current;
-    const ctx = slot === 'A' ? eqCtxARef.current : eqCtxBRef.current;
+    const node = slotGraphRef.current[slot]?.loudness;
+    const ctx = audioCtxRef.current;
     // A 50 ms time constant moves to the new gain without a click.
     if (node && ctx) node.gain.setTargetAtTime(dbToLinear(db), ctx.currentTime, 0.05);
     setSlotGainDb(prev => (prev[slot] === db ? prev : { ...prev, [slot]: db }));
@@ -2633,6 +2665,8 @@ export default function Player({
     return () => { cancelled = true; };
   }, [lookupSavedView, savedEqRevision, savedEqTrackId, savedEqWatched]);
 
+  // Seeking during a fade stays in the song that was playing (set below, where the fade is).
+  const restartTransitionRef = useRef<() => void>(() => {});
   const seekToTime = useCallback((timeSeconds: number, commit: boolean) => {
     if (isVinylMode && vinylHardcore) {
       if (commit) setSeeking(false);
@@ -2653,6 +2687,7 @@ export default function Player({
     } else {
       const active = getActiveAudio();
       if (active && Number.isFinite(target)) {
+        restartTransitionRef.current();
         active.currentTime = target;
       }
     }
@@ -2980,14 +3015,34 @@ export default function Player({
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [eqOpen]);
 
-  const ensureEqForElement = useCallback((audio: HTMLAudioElement | null, slot: 'A' | 'B') => {
+  /** Sets a slot's volume: the fade is part of it only when there is no gain node to do it. */
+  const writeSlotVolume = useCallback((slot: Slot) => {
+    const audio = slot === 'A' ? audioRef.current : audioBRef.current;
     if (!audio) return;
-    const hasFilters = slot === 'A' ? eqParametricFiltersARef.current : eqParametricFiltersBRef.current;
-    if (hasFilters) return;
+    const { volume: level, muted: silent } = outputLevelRef.current;
+    audio.volume = slotGraphRef.current[slot]?.element === audio ? level : level * slotFadeRef.current[slot];
+    audio.muted = silent;
+  }, []);
+
+  /** Jumps a slot's fade to a level, ending any ramp on it. */
+  const setSlotFade = useCallback((slot: Slot, level: number) => {
+    slotFadeRef.current[slot] = level;
+    const graph = slotGraphRef.current[slot];
+    if (graph) setGainNow(graph.fade, level);
+    writeSlotVolume(slot);
+  }, [writeSlotVolume]);
+
+  const ensureEqForElement = useCallback((audio: HTMLAudioElement | null, slot: Slot) => {
+    if (!audio) return;
+    const previous = slotGraphRef.current[slot];
+    if (previous?.element === audio) return;
+    // Emptying the queue removes the elements; the next song plays through new ones.
+    if (previous) for (const node of [previous.source, previous.loudness, ...previous.filters, previous.fade]) node.disconnect();
 
     const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
     if (typeof AudioContextCtor !== 'function') return;
-    const ctx = new AudioContextCtor();
+    const ctx = audioCtxRef.current ?? new AudioContextCtor() as AudioContext;
+    audioCtxRef.current = ctx;
     const source = ctx.createMediaElementSource(audio);
 
     const parametricFilters = DEFAULT_PARAMETRIC_BANDS.map(() => {
@@ -2999,13 +3054,16 @@ export default function Player({
       return filter;
     });
 
-    // source -> loudness gain -> parametric[0..6] -> destination
+    // source -> loudness gain -> parametric[0..6] -> fade -> destination
     const loudnessGain = ctx.createGain();
     loudnessGain.gain.value = dbToLinear(slotGainDbRef.current[slot]);
     source.connect(loudnessGain);
     loudnessGain.connect(parametricFilters[0]);
     for (let i = 0; i < parametricFilters.length - 1; i += 1) parametricFilters[i].connect(parametricFilters[i + 1]);
-    parametricFilters[parametricFilters.length - 1].connect(ctx.destination);
+    const fade = ctx.createGain();
+    fade.gain.value = slotFadeRef.current[slot];
+    parametricFilters[parametricFilters.length - 1].connect(fade);
+    fade.connect(ctx.destination);
 
     // VU meter tap — parallel branch after the levelling gain, silent (not
     // connected onward), so it doesn't affect the audible EQ chain above.
@@ -3014,24 +3072,13 @@ export default function Player({
     analyser.smoothingTimeConstant = 0.4;
     loudnessGain.connect(analyser);
 
-    if (slot === 'A') {
-      eqCtxARef.current = ctx;
-      eqSourceARef.current = source;
-      eqParametricFiltersARef.current = parametricFilters;
-      eqAnalyserARef.current = analyser;
-      loudnessGainARef.current = loudnessGain;
-    } else {
-      eqCtxBRef.current = ctx;
-      eqSourceBRef.current = source;
-      eqParametricFiltersBRef.current = parametricFilters;
-      eqAnalyserBRef.current = analyser;
-      loudnessGainBRef.current = loudnessGain;
-    }
+    slotGraphRef.current[slot] = { element: audio, source, loudness: loudnessGain, filters: parametricFilters, analyser, fade };
+    writeSlotVolume(slot);
 
     if (activeSlotRef.current === slot) setAnalyserForVu(analyser);
 
     applyParametricEqToFilters(parametricFilters, slotEqRef.current[slot]?.bands ?? userBandsRef.current);
-  }, []);
+  }, [writeSlotVolume]);
 
   // The user's own EQ changed: slots using it follow.
   useEffect(() => {
@@ -3040,15 +3087,21 @@ export default function Player({
   }, [applySlotEq, parametricBands]);
 
   const ensureEqContextsRunning = useCallback(() => {
-    void eqCtxARef.current?.resume().catch(() => {});
-    void eqCtxBRef.current?.resume().catch(() => {});
+    void audioCtxRef.current?.resume().catch(() => {});
   }, []);
 
+  const unlockedStandbyRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
-    const onUserGesture = () => {
+    const onUserGesture = (event: Event) => {
       ensureEqForElement(audioRef.current, 'A');
       ensureEqForElement(audioBRef.current, 'B');
       ensureEqContextsRunning();
+      // iOS only lets an element start by itself later if a tap touched it: load the empty standby slot once.
+      const standby = getStandbyAudio();
+      if (event.type === 'click' && standby && standby !== unlockedStandbyRef.current && !transitionRef.current && !standby.getAttribute('src')) {
+        unlockedStandbyRef.current = standby;
+        standby.load();
+      }
     };
     const opts: AddEventListenerOptions = { passive: true };
     window.addEventListener('touchstart', onUserGesture, opts);
@@ -3059,25 +3112,26 @@ export default function Player({
       window.removeEventListener('pointerdown', onUserGesture);
       window.removeEventListener('click', onUserGesture);
     };
-  }, [ensureEqContextsRunning, ensureEqForElement]);
+  }, [ensureEqContextsRunning, ensureEqForElement, getStandbyAudio]);
 
   useEffect(() => {
     return () => {
+      transitionRef.current?.release();
+      transitionRef.current = null;
+      const graphs = slotGraphRef.current;
+      slotGraphRef.current = { A: null, B: null };
       try {
-        eqSourceARef.current?.disconnect();
-        eqSourceBRef.current?.disconnect();
-        loudnessGainARef.current?.disconnect();
-        loudnessGainBRef.current?.disconnect();
-        eqParametricFiltersARef.current?.forEach((node) => node.disconnect());
-        eqParametricFiltersBRef.current?.forEach((node) => node.disconnect());
+        for (const graph of [graphs.A, graphs.B]) {
+          if (graph) for (const node of [graph.source, graph.loudness, ...graph.filters, graph.fade]) node.disconnect();
+        }
       } catch {}
-      void eqCtxARef.current?.close().catch(() => {});
-      void eqCtxBRef.current?.close().catch(() => {});
+      void audioCtxRef.current?.close().catch(() => {});
+      audioCtxRef.current = null;
     };
   }, []);
 
   const runVinylRamp = useCallback((audio: HTMLAudioElement | null) => {
-    if (!audio || !isVinylMode || crossfadeActiveRef.current) return;
+    if (!audio || !isVinylMode || transitionRef.current) return;
     const target = muted ? 0 : volume;
     if (target <= 0) return;
     const floor = Math.min(0.12, target);
@@ -3087,9 +3141,10 @@ export default function Player({
     const tick = () => {
       const p = Math.min(1, (performance.now() - started) / rampMs);
       audio.volume = floor + (target - floor) * p;
-      if (p < 1 && isVinylMode) requestAnimationFrame(tick);
+      if (p < 1 && isVinylMode) window.setTimeout(tick, 16);
     };
-    requestAnimationFrame(tick);
+    // A timer, not an animation frame: a song starting in a hidden tab would stay at the low volume.
+    window.setTimeout(tick, 16);
   }, [isVinylMode, muted, volume]);
 
   const triggerVinylNeedleDrop = useCallback((audio: HTMLAudioElement | null, intensityOverride?: number) => {
@@ -3212,123 +3267,137 @@ export default function Player({
     return () => { cancelled = true; };
   }, [currentTrack]);
 
-  // ─── Cancel crossfade on track change or skip ──────────────────────────
+  // ─── Handover to the next song (crossfade, zero-gap) ───────────────────
+  /** Drops the handover: the song playing is back at full level and the standby slot is empty. */
   const cancelCrossfade = useCallback(() => {
-    if (crossfadeRafRef.current != null) {
-      cancelAnimationFrame(crossfadeRafRef.current);
-      crossfadeRafRef.current = null;
-    }
-    crossfadeActiveRef.current = false;
+    transitionRef.current?.release();
+    transitionRef.current = null;
     crossfadeTriggeredRef.current = false;
     handoffInProgressRef.current = false;
+    setSlotFade(activeSlotRef.current, 1);
     const standby = getStandbyAudio();
     if (standby) {
       standby.pause();
       standby.removeAttribute('src');
       standby.load();
     }
-  }, [getStandbyAudio]);
+  }, [getStandbyAudio, setSlotFade]);
 
-  // ─── Crossfade ramp function ────────────────────────────────────────────
+  restartTransitionRef.current = () => {
+    if (transitionRef.current) cancelCrossfade();
+    crossfadeTriggeredRef.current = false;
+  };
+
+  const playNextRef = useRef<() => void>(() => {});
+  /** The next song can't be handed over to: let this one finish, then start the next the ordinary way. */
+  const failTransition = useCallback((transition: Transition) => {
+    if (transitionRef.current !== transition) return;
+    cancelCrossfade();
+    crossfadeTriggeredRef.current = true;
+    if (getActiveAudio()?.ended) playNextRef.current();
+  }, [cancelCrossfade, getActiveAudio]);
+
+  /** Loads the next song into the standby slot at the given fade level. */
+  const prepareTransition = useCallback((kind: Transition['kind'], nextIndex: number, level: number): Transition | null => {
+    const standby = getStandbyAudio();
+    const track = queue[nextIndex];
+    if (!standby || !track) return null;
+    const slot = otherSlot(activeSlotRef.current);
+    const transition: Transition = {
+      kind, nextIndex, track, url: getPreferredTrackStreamUrl(track), ready: false, ramp: null,
+      start: () => {}, release: () => {},
+    };
+    transitionRef.current = transition;
+    assignSlotTrack(slot, queue, nextIndex);
+    setSlotFade(slot, level);
+    standby.src = transition.url;
+    standby.load();
+    return transition;
+  }, [assignSlotTrack, getStandbyAudio, queue, setSlotFade]);
+
+  /** The next song takes over: swap the slots and move the queue on without a new playToken (it already plays). */
+  const completeTransition = useCallback((transition: Transition) => {
+    const active = getActiveAudio();
+    const standby = getStandbyAudio();
+    if (!standby) return;
+    transition.release();
+    transitionRef.current = null;
+    crossfadeTriggeredRef.current = false;
+    if (active) {
+      active.pause();
+      active.removeAttribute('src');
+      active.load();
+    }
+    activeSlotRef.current = otherSlot(activeSlotRef.current);
+    setSlotFade(activeSlotRef.current, 1);
+    selectVuElement(standby);
+    loadedUrlRef.current = transition.url;
+    handoffInProgressRef.current = true;
+    const latest = stateRef.current;
+    const found = findTransitionIndex(latest.queue, transition.track.id, transition.nextIndex, latest.currentIndex);
+    onStateChange({ ...latest, currentIndex: Math.max(0, found), isPlaying: true });
+  }, [getActiveAudio, getStandbyAudio, onStateChange, selectVuElement, setSlotFade]);
+  const completeTransitionRef = useRef(completeTransition);
+  completeTransitionRef.current = completeTransition;
+
   const beginCrossfade = useCallback((nextIndex: number) => {
     const active = getActiveAudio();
     const standby = getStandbyAudio();
-    if (!active || !standby || nextIndex >= queue.length) return;
+    if (!active || !standby) return;
+    const wanted = clampCrossfadeDuration(crossfadeConfig.duration, active.duration);
+    if (wanted <= 0) return;
+    const outgoing = activeSlotRef.current;
+    const incoming = otherSlot(outgoing);
+    const transition = prepareTransition('crossfade', nextIndex, 0);
+    if (!transition) return;
 
-    const nextTrack = queue[nextIndex];
-    if (!nextTrack) return;
-
-    const cfDuration = clampCrossfadeDuration(crossfadeConfig.duration, active.duration);
-    if (cfDuration <= 0) return;
-
-    crossfadeActiveRef.current = true;
-
-    // Load next track into standby
-    assignSlotTrack(activeSlotRef.current === 'A' ? 'B' : 'A', queue, nextIndex);
-    const url = getPreferredTrackStreamUrl(nextTrack);
-    standby.src = url;
-    standby.load();
-    standby.volume = 0;
-
-    const startPlaying = () => {
-      standby.play().catch(() => {});
-      const startTime = performance.now();
-      const durationMs = cfDuration * 1000;
-      const targetVol = muted ? 0 : volume;
-
-      const step = () => {
-        const elapsed = performance.now() - startTime;
-        const progress = Math.min(elapsed / durationMs, 1);
-
-        active.volume = crossfadeVolumeAt(progress, targetVol, 'out');
-        standby.volume = crossfadeVolumeAt(progress, targetVol, 'in');
-
-        if (progress < 1) {
-          crossfadeRafRef.current = requestAnimationFrame(step);
-        } else {
-          // Ramp complete: swap
-          active.pause();
-          active.removeAttribute('src');
-          active.load();
-          activeSlotRef.current = activeSlotRef.current === 'A' ? 'B' : 'A';
-          crossfadeActiveRef.current = false;
-          crossfadeTriggeredRef.current = false;
-          crossfadeRafRef.current = null;
-
-          // Update VU meter to new active element
-          selectVuElement(standby);
-
-          // Advance the queue index without incrementing playToken (track is already playing)
-          loadedUrlRef.current = url;
-          handoffInProgressRef.current = true;
-          onStateChange({ ...state, currentIndex: nextIndex, isPlaying: true });
-        }
-      };
-      crossfadeRafRef.current = requestAnimationFrame(step);
+    transition.start = () => {
+      if (transitionRef.current !== transition || transition.ramp) return;
+      if (!isPlayingRef.current) {
+        transition.ready = true;
+        return;
+      }
+      // The next song took a moment to load: fade in the time that is left, so the old one doesn't stop halfway.
+      const left = active.duration - active.currentTime;
+      const seconds = Number.isFinite(left) ? Math.max(MIN_CROSSFADE_SEC, Math.min(wanted, left)) : wanted;
+      const from = slotGraphRef.current[outgoing];
+      const to = slotGraphRef.current[incoming];
+      transition.ramp = new CrossfadeRamp({
+        seconds,
+        gains: from && to ? { outgoing: from.fade, incoming: to.fade } : null,
+        onLevels: (outLevel, inLevel) => {
+          setSlotFade(outgoing, outLevel);
+          setSlotFade(incoming, inLevel);
+        },
+        onDone: () => completeTransitionRef.current(transition),
+      });
+      standby.play().catch((err) => {
+        if (err?.name !== 'AbortError') failTransition(transition);
+      });
+      transition.ramp.play();
     };
+    transition.release = () => {
+      standby.removeEventListener('canplay', transition.start);
+      transition.ramp?.cancel();
+    };
+    standby.addEventListener('canplay', transition.start, { once: true });
+  }, [getActiveAudio, getStandbyAudio, crossfadeConfig.duration, prepareTransition, setSlotFade, failTransition]);
 
-    standby.addEventListener('canplay', startPlaying, { once: true });
-  }, [getActiveAudio, getStandbyAudio, queue, crossfadeConfig.duration, volume, muted, state, onStateChange, selectVuElement, assignSlotTrack]);
-
-  // ─── Zero-gap preload + immediate swap ──────────────────────────────────
+  /** Loads the next song so it can start the moment this one ends (see `handleEnded`). */
   const beginZeroGap = useCallback((nextIndex: number) => {
-    const standby = getStandbyAudio();
-    if (!standby || nextIndex >= queue.length) return;
+    prepareTransition('zerogap', nextIndex, 1);
+  }, [prepareTransition]);
 
-    const nextTrack = queue[nextIndex];
-    if (!nextTrack) return;
+  const finalizeZeroGap = useCallback((transition: Transition) => {
+    getStandbyAudio()?.play().catch(() => {});
+    completeTransition(transition);
+  }, [completeTransition, getStandbyAudio]);
 
-    crossfadeActiveRef.current = true;
-
-    assignSlotTrack(activeSlotRef.current === 'A' ? 'B' : 'A', queue, nextIndex);
-    const url = getPreferredTrackStreamUrl(nextTrack);
-    standby.src = url;
-    standby.load();
-    standby.volume = muted ? 0 : volume;
-
-    // We'll start the standby when the active track ends (see onEnded handler)
-  }, [getStandbyAudio, queue, volume, muted, assignSlotTrack]);
-
-  const finalizeZeroGap = useCallback((nextIndex: number) => {
-    const active = getActiveAudio();
-    const standby = getStandbyAudio();
-    const nextTrack = queue[nextIndex];
-    if (!standby || !nextTrack) return;
-    const url = getPreferredTrackStreamUrl(nextTrack);
-
-    active?.pause();
-    if (active) { active.removeAttribute('src'); active.load(); }
-
-    standby.play().catch(() => {});
-    activeSlotRef.current = activeSlotRef.current === 'A' ? 'B' : 'A';
-    crossfadeActiveRef.current = false;
-    crossfadeTriggeredRef.current = false;
-
-    selectVuElement(standby);
-    loadedUrlRef.current = url;
-    handoffInProgressRef.current = true;
-    onStateChange({ ...state, currentIndex: nextIndex, isPlaying: true });
-  }, [getActiveAudio, getStandbyAudio, queue, state, onStateChange, selectVuElement]);
+  // The song fading in was taken out of the queue: stay with the one playing.
+  useEffect(() => {
+    const transition = transitionRef.current;
+    if (transition && !queue.some((track) => String(track.id) === String(transition.track.id))) cancelCrossfade();
+  }, [cancelCrossfade, queue]);
 
   // Cancel crossfade when playToken changes (user skipped)
   useEffect(() => {
@@ -3411,10 +3480,14 @@ export default function Player({
       ensureEqForElement(audioRef.current, 'A');
       ensureEqForElement(audioBRef.current, 'B');
       ensureEqContextsRunning();
-      // If crossfade is paused, resume both
-      if (crossfadeActiveRef.current) {
-        const standby = getStandbyAudio();
-        if (standby && standby.src) standby.play().catch(() => {});
+      const transition = transitionRef.current;
+      // Paused during a fade: both songs go on from there.
+      if (transition?.ramp) {
+        getStandbyAudio()?.play().catch(() => {});
+        transition.ramp.play();
+        if (audio.ended) return;
+      } else if (transition?.ready) {
+        transition.start();
       }
       const preferredUrl = getPreferredTrackStreamUrl(currentTrack);
       const expectedUrl = forceTranscodeForTrackRef.current
@@ -3448,10 +3521,10 @@ export default function Player({
       });
       audio.pause();
       saveProgressRef.current(currentIndexRef.current);
-      // Pause standby too during crossfade
-      if (crossfadeActiveRef.current) {
-        const standby = getStandbyAudio();
-        if (standby) standby.pause();
+      const transition = transitionRef.current;
+      if (transition?.ramp) {
+        transition.ramp.pause();
+        getStandbyAudio()?.pause();
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3625,9 +3698,10 @@ export default function Player({
   // The audio elements mount with the first queued track, after the saved volume loaded.
   const hasAudio = queue.length > 0;
   useEffect(() => {
-    const active = getActiveAudio();
-    if (active && !crossfadeActiveRef.current) { active.volume = volume * localSleep.fade; active.muted = muted; }
-  }, [volume, muted, getActiveAudio, localSleep.fade, hasAudio]);
+    outputLevelRef.current = { volume: volume * localSleep.fade, muted };
+    writeSlotVolume('A');
+    writeSlotVolume('B');
+  }, [volume, muted, writeSlotVolume, localSleep.fade, hasAudio]);
 
   useEffect(() => {
     if (!isVinylMode || !shouldRunVinylFx) return;
@@ -3658,6 +3732,7 @@ export default function Player({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentIndex, queue.length, state]);
+  playNextRef.current = playNext;
 
   const toggleShuffle = () => {
     if (isVinylMode) return;
@@ -3684,7 +3759,7 @@ export default function Player({
       return;
     }
     const active = getActiveAudio();
-    if ((active?.currentTime ?? 0) > 3) { if (active) active.currentTime = 0; }
+    if ((active?.currentTime ?? 0) > 3) { restartTransitionRef.current(); if (active) active.currentTime = 0; }
     else if (currentIndex > 0) playIndex(currentIndex - 1);
   };
   const removeFromQueue = (i: number) => {
@@ -3892,6 +3967,139 @@ export default function Player({
     mediaActions,
   );
 
+  /** Starts loading the next song when this one is close enough to its end. */
+  const maybeBeginTransition = (audio: HTMLAudioElement) => {
+    if (repeatMode === 'one' || crossfadeConfig.mode === 'off' || !(audio.duration > 0)) return;
+    if (crossfadeTriggeredRef.current || transitionRef.current || sleepStopsRef.current) return;
+    const nextIndex = currentIndex + 1 < queue.length ? currentIndex + 1 : repeatMode === 'all' ? 0 : -1;
+    if (nextIndex < 0) return;
+    const threshold = computeTransitionThreshold(crossfadeConfig.mode, clampCrossfadeDuration(crossfadeConfig.duration, audio.duration));
+    const remaining = audio.duration - audio.currentTime;
+    if (remaining > threshold || remaining <= 0) return;
+    crossfadeTriggeredRef.current = true;
+    if (crossfadeConfig.mode === 'crossfade') beginCrossfade(nextIndex);
+    else beginZeroGap(nextIndex);
+  };
+
+  const handleEnded = (audio: HTMLAudioElement) => {
+    const transition = transitionRef.current;
+    if (sleepStopsRef.current) {
+      if (transition) cancelCrossfade();
+      setCurrentTime((prev) => Math.max(prev, duration));
+      stopForSleep();
+      return;
+    }
+    // The fade is running and takes over by itself.
+    if (transition?.ramp) return;
+    setCurrentTime((prev) => Math.max(prev, duration));
+    console.info('[Player] ended', {
+      ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
+    });
+    if (repeatMode === 'one') {
+      if (transition) cancelCrossfade();
+      audio.currentTime = 0;
+      audio.play().catch(() => {});
+    } else if (transition?.kind === 'zerogap') {
+      finalizeZeroGap(transition);
+    } else {
+      // Also when the next song never got ready to fade in.
+      if (transition) cancelCrossfade();
+      playNext();
+    }
+  };
+
+  const handleActiveError = (audio: HTMLAudioElement) => {
+    const code = audio.error?.code ?? 0;
+    const fallbackUrl = !forceTranscodeForTrackRef.current
+      ? getTranscodeFallbackUrl(loadedUrlRef.current || audio.currentSrc || audio.src)
+      : null;
+    if (fallbackUrl) {
+      console.warn('[Player] stream error, retrying with transcoding', {
+        ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current || audio.currentSrc || audio.src),
+        code,
+        fallbackUrl,
+      });
+      forceTranscodeForTrackRef.current = true;
+      loadedUrlRef.current = fallbackUrl;
+      audio.src = fallbackUrl;
+      audio.load();
+      setLoading(true);
+      setAudioError('Direct stream failed, retrying with transcoding...');
+      if (isPlaying) {
+        audio.play().catch((err) => {
+          console.warn('[Player] play() rejected during fallback retry', {
+            ...buildPlaybackDebugInfo(currentTrack, fallbackUrl),
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+      return;
+    }
+    const ext = getTrackExtension(currentTrack).replace(/^\./, '').toUpperCase();
+    const msgs: Record<number, string> = { 1:'Playback aborted', 2:'Network error — check server', 3:`Cannot decode this ${ext} file`, 4:`${ext} is not supported by your browser` };
+    console.error('[Player] fatal audio error', {
+      ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current || audio.currentSrc || audio.src),
+      code,
+      message: msgs[code] ?? 'Playback error',
+      forceTranscodeForTrack: forceTranscodeForTrackRef.current,
+    });
+    setAudioError(msgs[audio.error?.code ?? 0] ?? 'Playback error'); setLoading(false);
+    // Streams require a session; an expired one surfaces as a media error, not a 401.
+    const failedUrl = loadedUrlRef.current;
+    api.auth.sessionValid().then((valid) => {
+      if (!valid && loadedUrlRef.current === failedUrl) setAudioError('Session expired. Sign in again.');
+    }).catch(() => {});
+    // Stop playback on error so isPlaying transitions false→true on the
+    // next Play All / play action, ensuring the isPlaying effect fires and
+    // can pick up any stream URL changes (e.g. noTranscode toggle).
+    onStateChange({ ...state, isPlaying: false });
+  };
+
+  /** Media events of a slot. Only the slot that plays drives the player; the standby's errors end its handover. */
+  const slotHandlers = (slot: Slot): React.AudioHTMLAttributes<HTMLAudioElement> => {
+    const whenActive = (handle: (audio: HTMLAudioElement) => void) => (e: React.SyntheticEvent<HTMLAudioElement>) => {
+      if (activeSlotRef.current === slot) handle(e.currentTarget);
+    };
+    return {
+      onTimeUpdate: whenActive((audio) => {
+        localSleep.check();
+        const t = audio.currentTime;
+        if (!seeking) { currentTimeRef.current = t; setCurrentTime(t); }
+        if (!seeking && t > 0 && t - lastProgressSaveTimeRef.current >= 5) {
+          lastProgressSaveTimeRef.current = t;
+          saveProgressRef.current(currentIndexRef.current);
+        }
+        if (!seeking) maybeBeginTransition(audio);
+      }),
+      onDurationChange: whenActive((audio) => { if (!currentTrack?.duration) setDuration(audio.duration); }),
+      onEnded: whenActive(handleEnded),
+      onCanPlay: whenActive((audio) => {
+        console.info('[Player] can-play', {
+          ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
+        });
+        const pending = pendingSeekRef.current;
+        if (pending !== null) {
+          pendingSeekRef.current = null;
+          const target = audio.duration > 0 ? Math.min(pending, audio.duration - 1) : pending;
+          audio.currentTime = target;
+          currentTimeRef.current = target;
+          setCurrentTime(target);
+        }
+        setLoading(false); setAudioError(null);
+      }),
+      onWaiting: whenActive(() => {
+        console.info('[Player] waiting', {
+          ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
+        });
+        setLoading(true);
+      }),
+      onError: (e) => {
+        if (activeSlotRef.current === slot) handleActiveError(e.currentTarget);
+        else if (transitionRef.current && e.currentTarget.getAttribute('src')) failTransition(transitionRef.current);
+      },
+    };
+  };
+
   if (queue.length === 0) return null;
 
   return (
@@ -3922,181 +4130,20 @@ export default function Player({
         />
       )}
 
-      {/* Audio A */}
+      {/* Two slots: one plays, the other loads and fades in the next song. */}
       <audio
         data-loudness-gain={slotGainDb.A}
         ref={(el) => {
           audioRef.current = el;
           if (activeSlotRef.current === 'A') selectVuElement(el);
         }}
-        onTimeUpdate={e => {
-          if (activeSlotRef.current !== 'A') return;
-          localSleep.check();
-          const t = e.currentTarget.currentTime;
-          if (!seeking) { currentTimeRef.current = t; setCurrentTime(t); }
-          if (!seeking && t > 0 && t - lastProgressSaveTimeRef.current >= 5) {
-            lastProgressSaveTimeRef.current = t;
-            saveProgressRef.current(currentIndexRef.current);
-          }
-          // Crossfade/zerogap trigger
-          const audio = e.currentTarget;
-          if (repeatModeRef.current !== 'one' && crossfadeConfig.mode !== 'off' && audio.duration > 0 && !crossfadeTriggeredRef.current && !crossfadeActiveRef.current && !sleepStopsRef.current) {
-            const nextIdx = currentIndex + 1;
-            if (nextIdx < queue.length || repeatModeRef.current === 'all') {
-              const safeNextIdx = nextIdx < queue.length ? nextIdx : 0;
-              const threshold = computeTransitionThreshold(crossfadeConfig.mode, clampCrossfadeDuration(crossfadeConfig.duration, audio.duration));
-              const remaining = audio.duration - audio.currentTime;
-              if (remaining <= threshold && remaining > 0) {
-                crossfadeTriggeredRef.current = true;
-                if (crossfadeConfig.mode === 'crossfade') {
-                  beginCrossfade(safeNextIdx);
-                } else {
-                  beginZeroGap(safeNextIdx);
-                }
-              }
-            }
-          }
-        }}
-        onDurationChange={e => { if (activeSlotRef.current === 'A' && !currentTrack?.duration) setDuration(e.currentTarget.duration); }}
-        onEnded={() => {
-          if (activeSlotRef.current !== 'A') return;
-          setCurrentTime((prev) => Math.max(prev, duration));
-          if (sleepStopsRef.current) { stopForSleep(); return; }
-          console.info('[Player] ended', {
-            ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
-          });
-          if (repeatModeRef.current === 'one') {
-            const audio = audioRef.current;
-            if (audio) { audio.currentTime = 0; audio.play().catch(() => {}); }
-          } else if (crossfadeActiveRef.current && crossfadeConfig.mode === 'zerogap') {
-            finalizeZeroGap(currentIndex + 1);
-          } else if (!crossfadeActiveRef.current) {
-            playNext();
-          }
-        }}
-        onCanPlay={(e) => {
-          if (activeSlotRef.current !== 'A') return;
-          console.info('[Player] can-play', {
-            ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
-          });
-          const pending = pendingSeekRef.current;
-          if (pending !== null) {
-            pendingSeekRef.current = null;
-            const audio = e.currentTarget;
-            const target = audio.duration > 0 ? Math.min(pending, audio.duration - 1) : pending;
-            audio.currentTime = target;
-            currentTimeRef.current = target;
-            setCurrentTime(target);
-          }
-          setLoading(false); setAudioError(null);
-        }}
-        onWaiting={() => {
-          if (activeSlotRef.current !== 'A') return;
-          console.info('[Player] waiting', {
-            ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current),
-          });
-          setLoading(true);
-        }}
-        onError={e => {
-          if (activeSlotRef.current !== 'A') return;
-          const audio = e.currentTarget;
-          const code = audio.error?.code ?? 0;
-          const fallbackUrl = !forceTranscodeForTrackRef.current
-            ? getTranscodeFallbackUrl(loadedUrlRef.current || audio.currentSrc || audio.src)
-            : null;
-          if (fallbackUrl) {
-            console.warn('[Player] stream error, retrying with transcoding', {
-              ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current || audio.currentSrc || audio.src),
-              code,
-              fallbackUrl,
-            });
-            forceTranscodeForTrackRef.current = true;
-            loadedUrlRef.current = fallbackUrl;
-            audio.src = fallbackUrl;
-            audio.load();
-            setLoading(true);
-            setAudioError('Direct stream failed, retrying with transcoding...');
-            if (isPlaying) {
-              audio.play().catch((err) => {
-                console.warn('[Player] play() rejected during fallback retry', {
-                  ...buildPlaybackDebugInfo(currentTrack, fallbackUrl),
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              });
-            }
-            return;
-          }
-          const ext = getTrackExtension(currentTrack).replace(/^\./, '').toUpperCase();
-          const msgs: Record<number, string> = { 1:'Playback aborted', 2:'Network error — check server', 3:`Cannot decode this ${ext} file`, 4:`${ext} is not supported by your browser` };
-          console.error('[Player] fatal audio error', {
-            ...buildPlaybackDebugInfo(currentTrack, loadedUrlRef.current || audio.currentSrc || audio.src),
-            code,
-            message: msgs[code] ?? 'Playback error',
-            forceTranscodeForTrack: forceTranscodeForTrackRef.current,
-          });
-          setAudioError(msgs[audio.error?.code ?? 0] ?? 'Playback error'); setLoading(false);
-          // Streams require a session; an expired one surfaces as a media error, not a 401.
-          const failedUrl = loadedUrlRef.current;
-          api.auth.sessionValid().then((valid) => {
-            if (!valid && loadedUrlRef.current === failedUrl) setAudioError('Session expired. Sign in again.');
-          }).catch(() => {});
-          // Stop playback on error so isPlaying transitions false→true on the
-          // next Play All / play action, ensuring the isPlaying effect fires and
-          // can pick up any stream URL changes (e.g. noTranscode toggle).
-          onStateChange({ ...state, isPlaying: false });
-        }}
+        {...slotHandlers('A')}
         preload="auto"
       />
-
-      {/* Audio B (standby for crossfade/zerogap) */}
       <audio
         data-loudness-gain={slotGainDb.B}
         ref={audioBRef}
-        onTimeUpdate={e => {
-          if (activeSlotRef.current !== 'B') return;
-          localSleep.check();
-          const t = e.currentTarget.currentTime;
-          if (!seeking) { currentTimeRef.current = t; setCurrentTime(t); }
-          if (!seeking && t > 0 && t - lastProgressSaveTimeRef.current >= 5) {
-            lastProgressSaveTimeRef.current = t;
-            saveProgressRef.current(currentIndexRef.current);
-          }
-          // Crossfade/zerogap trigger (same logic as Audio A)
-          const audio = e.currentTarget;
-          if (repeatModeRef.current !== 'one' && crossfadeConfig.mode !== 'off' && audio.duration > 0 && !crossfadeTriggeredRef.current && !crossfadeActiveRef.current && !sleepStopsRef.current) {
-            const nextIdx = currentIndex + 1;
-            if (nextIdx < queue.length || repeatModeRef.current === 'all') {
-              const safeNextIdx = nextIdx < queue.length ? nextIdx : 0;
-              const threshold = computeTransitionThreshold(crossfadeConfig.mode, clampCrossfadeDuration(crossfadeConfig.duration, audio.duration));
-              const remaining = audio.duration - audio.currentTime;
-              if (remaining <= threshold && remaining > 0) {
-                crossfadeTriggeredRef.current = true;
-                if (crossfadeConfig.mode === 'crossfade') {
-                  beginCrossfade(safeNextIdx);
-                } else {
-                  beginZeroGap(safeNextIdx);
-                }
-              }
-            }
-          }
-        }}
-        onDurationChange={e => { if (activeSlotRef.current === 'B' && !currentTrack?.duration) setDuration(e.currentTarget.duration); }}
-        onEnded={() => {
-          if (activeSlotRef.current !== 'B') return;
-          setCurrentTime((prev) => Math.max(prev, duration));
-          if (sleepStopsRef.current) { stopForSleep(); return; }
-          if (repeatModeRef.current === 'one') {
-            const audio = audioBRef.current;
-            if (audio) { audio.currentTime = 0; audio.play().catch(() => {}); }
-          } else if (crossfadeActiveRef.current && crossfadeConfig.mode === 'zerogap') {
-            finalizeZeroGap(currentIndex + 1);
-          } else if (!crossfadeActiveRef.current) {
-            playNext();
-          }
-        }}
-        onCanPlay={() => { if (activeSlotRef.current === 'B') { setLoading(false); setAudioError(null); } }}
-        onWaiting={() => { if (activeSlotRef.current === 'B') setLoading(true); }}
-        onError={() => { /* Standby errors are non-fatal */ }}
+        {...slotHandlers('B')}
         preload="auto"
       />
 
@@ -4394,6 +4441,7 @@ export default function Player({
                           if (offBrowser) { seekToTime(seekValueRef.current, true); return; }
                           setSeeking(false);
                           const a = getActiveAudio();
+                          restartTransitionRef.current();
                           if (a) a.currentTime = seekValueRef.current;
                         }} />
                     )}

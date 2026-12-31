@@ -3486,9 +3486,9 @@ fn compute_source_spans(
 /// Tempo factors for one track: what it plays at through its incoming blend and
 /// what it plays at through its outgoing blend.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct TrackTempo {
-    head: f64,
-    tail: f64,
+pub(crate) struct TrackTempo {
+    pub(crate) head: f64,
+    pub(crate) tail: f64,
 }
 
 /// Chooses the tempo every blend runs at, and from that each track's head and
@@ -3505,7 +3505,7 @@ struct TrackTempo {
 /// A boundary whose two tempos cannot meet inside the limit from both sides is
 /// reported unmatched: the renderer then blends it without claiming a beat lock
 /// rather than stretching a track until it sounds wrong.
-fn plan_blend_tempos(
+pub(crate) fn plan_blend_tempos(
     in_bpms: &[Option<f64>],
     out_bpms: &[Option<f64>],
 ) -> (Vec<TrackTempo>, Vec<bool>) {
@@ -7243,7 +7243,6 @@ mod tests {
 
     #[tokio::test]
     async fn priority_guard_is_held_across_the_full_build_and_released_on_early_return() {
-        let _gate_guard = crate::mix_priority_gate::GATE_TEST_LOCK.lock().await;
         assert!(!crate::mix_priority_gate::is_active());
         {
             let _guard = crate::mix_priority_gate::PriorityAnalysisGuard::acquire();
