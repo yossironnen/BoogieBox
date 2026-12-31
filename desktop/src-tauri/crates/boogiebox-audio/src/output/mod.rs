@@ -48,6 +48,8 @@ pub struct OutputShared {
     volume: AtomicU32,
     /// Generation (high 16 bits) and frames of it that reached the device (low 48 bits).
     played: AtomicU64,
+    /// The latest ring that needs no more filling before it plays.
+    ready: AtomicU64,
     underruns: AtomicU64,
     error: Mutex<Option<OutputError>>,
     stop: AtomicBool,
@@ -67,6 +69,11 @@ impl OutputShared {
     pub fn set_source(&self, generation: u64, consumer: rtrb::Consumer<u8>, kind: RingKind) {
         let mut g = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         *g = Some((generation, consumer, kind));
+    }
+
+    /// Ring `generation` may play however little it holds (a short song that is in it whole).
+    pub fn set_ready(&self, generation: u64) {
+        self.ready.fetch_max(generation, Ordering::Release);
     }
 
     /// The EQ for each song in a float ring (taken on the next buffer).
@@ -140,6 +147,9 @@ pub enum RingKind {
     Float,
 }
 
+/// A ring starts to play once it holds this much (s).
+const START_SEC: f64 = 0.25;
+
 /// Most songs a [`PlanTable`] covers (the one playing and the ones queued behind it in the ring).
 pub const MAX_PLANS: usize = 4;
 
@@ -204,6 +214,8 @@ pub struct RenderCore {
     in_flight: std::collections::VecDeque<(u64, u64, u64)>,
     /// Sound frames of the current ring that the device has played out of retired buffers.
     played_done: u64,
+    /// The current ring has had enough sound to start.
+    started: bool,
     /// The current ring has delivered sound (an empty read before that is buffering, not an underrun).
     primed: bool,
 }
@@ -230,6 +242,7 @@ impl RenderCore {
             device_total: 0,
             in_flight: std::collections::VecDeque::with_capacity(64),
             played_done: 0,
+            started: false,
             primed: false,
         }
     }
@@ -248,6 +261,7 @@ impl RenderCore {
                 // Sound still queued from the old ring no longer counts for anyone.
                 self.in_flight.clear();
                 self.played_done = 0;
+                self.started = false;
                 self.primed = false;
             }
         }
@@ -269,7 +283,14 @@ impl RenderCore {
         };
         let frames_out = out.len() / fb;
         let mut got = 0;
-        if !self.shared.paused.load(Ordering::Relaxed) {
+        // A new ring fills up a little first, or its first sound is cut off by a gap.
+        if let Some(consumer) = self.current.as_ref().filter(|_| !self.started) {
+            let enough = (f64::from(self.format.sample_rate) * START_SEC) as usize * ring_fb;
+            self.started = consumer.is_abandoned()
+                || self.shared.ready.load(Ordering::Acquire) >= self.generation
+                || consumer.slots() >= enough.min(consumer.buffer().capacity() / 2);
+        }
+        if self.started && !self.shared.paused.load(Ordering::Relaxed) {
             if let Some(consumer) = self.current.as_mut() {
                 let want = consumer.slots().min(frames_out * ring_fb) / ring_fb * ring_fb;
                 if let Ok(chunk) = consumer.read_chunk(want) {
@@ -508,6 +529,10 @@ mod tests {
             p.push(b).unwrap();
         }
         shared.set_source(1, c, RingKind::Device);
+        core.render(&mut out, 0);
+        assert_eq!(out, [0; 8], "too little to start with");
+        assert_eq!(shared.played(1), Some(0));
+        shared.set_ready(1);
         core.render(&mut out, 1);
         assert_eq!(out, [1, 0, 2, 0, 3, 0, 0, 0]);
         assert_eq!(

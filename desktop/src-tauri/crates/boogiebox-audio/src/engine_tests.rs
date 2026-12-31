@@ -8,8 +8,8 @@ use crate::output::null::{NullConfig, NullFactory};
 use crate::test_media::{ramp, wav_bytes};
 use crate::test_server::{Behaviour, TestServer};
 use crate::{
-    start, Command, EngineConfig, EngineHandle, ErrorCode, Event, OutputMode, PathKind, PlayItem,
-    Status,
+    start, BlendPlan, Command, EngineConfig, EngineHandle, ErrorCode, Event, OutputMode, PathKind,
+    PlayItem, Status,
 };
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -1425,5 +1425,350 @@ fn sound_commands_come_from_the_page_as_json() {
     assert_eq!(
         path,
         r#"[{"kind":"eqApplied"},{"kind":"levelled"},{"kind":"crossfade"}]"#
+    );
+}
+
+/// Smooth clicks at `period` s on one channel only (0: left), so two songs can be told apart in the output.
+fn clicks(rate: u32, period: f64, sec: f64, channel: usize) -> Vec<i32> {
+    let frames = (sec * f64::from(rate)) as usize;
+    let mut v = vec![0i32; frames * 2];
+    // Half a click's width, in samples.
+    let half = 6.0;
+    for beat in 0..(sec / period) as usize {
+        let at = beat as f64 * period * f64::from(rate);
+        for i in (at - half).ceil().max(0.0) as usize..=((at + half) as usize).min(frames - 1) {
+            let x = (i as f64 - at) / half;
+            let level = 0.5 * (0.5 + 0.5 * (std::f64::consts::PI * x).cos());
+            v[i * 2 + channel] = (level * f64::from(i32::MAX)) as i32;
+        }
+    }
+    v
+}
+
+/// When clicks sound on `channel` (s, from the middle of each click's sound).
+fn heard(rec: &[f32], channel: usize, rate: f64) -> Vec<f64> {
+    let samples: Vec<f64> = rec
+        .iter()
+        .skip(channel)
+        .step_by(2)
+        .map(|s| f64::from(*s))
+        .collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < samples.len() {
+        if samples[i] < 0.05 {
+            i += 1;
+            continue;
+        }
+        let window = i.saturating_sub(8)..(i + 20).min(samples.len());
+        let top = window
+            .clone()
+            .max_by(|a, b| samples[*a].total_cmp(&samples[*b]))
+            .unwrap_or(i);
+        i = window.end;
+        // A click cut off by the start of the recording has no peak to find.
+        if top == 0 || top + 1 == samples.len() {
+            continue;
+        }
+        // The peak between samples, from a parabola through the three highest.
+        let (l, m, r) = (samples[top - 1], samples[top], samples[top + 1]);
+        found.push((top as f64 + 0.5 * (l - r) / (l - 2.0 * m + r)) / rate);
+    }
+    found
+}
+
+const BLEND_RATE: u32 = 8_000;
+const A_BEAT: f64 = 60.0 / 120.0;
+const B_BEAT: f64 = 60.0 / 124.0;
+
+/// A (120 bpm) leaves on its beat 24, B (124 bpm) comes in on its beat 8, for 16 beats at 122.
+fn blend_plan() -> BlendPlan {
+    BlendPlan {
+        out_start_sec: 24.0 * A_BEAT,
+        in_start_sec: 8.0 * B_BEAT,
+        length_sec: 16.0 * 60.0 / 122.0,
+        out_rate: 122.0 / 120.0,
+        in_rate: 122.0 / 124.0,
+        beat_sec: 60.0 / 122.0,
+    }
+}
+
+/// A and B with the blend asked for, crossfade on.
+fn blend_run(server: &TestServer, b_rate: u32) -> Run {
+    let a = clicks(BLEND_RATE, A_BEAT, 26.0, 0);
+    let b = clicks(b_rate, B_BEAT, 26.0, 1);
+    server.put("/a", wav_bytes(BLEND_RATE, 2, 16, &a), Behaviour::Normal);
+    server.put("/b", wav_bytes(b_rate, 2, 16, &b), Behaviour::Normal);
+    let run = Run::new(paced(
+        SampleKind::F32,
+        BLEND_RATE,
+        2,
+        Duration::from_millis(1),
+    ));
+    set_sound(
+        &run,
+        SoundSettings {
+            crossfade_sec: 3.0,
+            ..SoundSettings::default()
+        },
+    );
+    run.send(Command::Load {
+        item: item(server, "/a", "A"),
+        start_sec: 0.0,
+        autoplay: true,
+    });
+    run.send(Command::SetNext {
+        item: Some(item(server, "/b", "B")),
+    });
+    run.send(blend_command(Some(blend_plan())));
+    run
+}
+
+fn blend_command(blend: Option<BlendPlan>) -> Command {
+    Command::SetBlend {
+        after: "A".into(),
+        track_id: "B".into(),
+        blend,
+    }
+}
+
+fn gaps(times: &[f64]) -> Vec<f64> {
+    times.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+#[test]
+fn songs_blend_on_the_beat() {
+    blends_on_the_beat(BLEND_RATE);
+}
+
+#[test]
+fn a_converted_song_blends_on_the_beat() {
+    blends_on_the_beat(11_025);
+}
+
+fn blends_on_the_beat(b_rate: u32) {
+    let server = TestServer::start();
+    let mut run = blend_run(&server, b_rate);
+    run.until_stopped();
+    assert_eq!(run.track_events(), ["start A", "end A", "start B", "end B"]);
+    let rec = floats(&run.recording());
+    let rate = f64::from(BLEND_RATE);
+    let (a, b) = (heard(&rec, 0, rate), heard(&rec, 1, rate));
+    // A's first beat is cut in half by its start: beats 1 to 24 come before the blend, then 15 to 16 in it.
+    // B fades in, so its first beats are too quiet to count.
+    let first_b = b[0];
+    let from = a.iter().position(|t| (t - first_b).abs() < 0.1).unwrap();
+    let both = a.len() - from;
+    assert!(both >= 10, "A and B heard together for {both} beats");
+    for (x, y) in a[from..].iter().zip(&b) {
+        let ms = (x - y).abs() * 1000.0;
+        assert!(ms < 0.15, "{b_rate}: beats {ms} ms apart at {x}");
+    }
+    // Both at the shared tempo while they overlap.
+    for gap in gaps(&b[..both]) {
+        assert!((gap - 60.0 / 122.0).abs() < 2e-4, "{gap}");
+    }
+    // A starts at its own speed; B ends at its own.
+    assert!(gaps(&a[1..6]).iter().all(|g| (g - A_BEAT).abs() < 2e-4));
+    let end = gaps(&b[b.len() - 6..]);
+    assert!(end.iter().all(|g| (g - B_BEAT).abs() < 2e-4), "{end:?}");
+    // No beat went missing or came twice at any seam.
+    for gap in gaps(&b).iter().chain(&gaps(&a[1..])) {
+        assert!((0.47..0.51).contains(gap), "a gap of {gap}");
+    }
+    // Beats 8 to 53 of B, less the first quiet ones.
+    assert!((41..=46).contains(&b.len()), "{}", b.len());
+}
+
+#[test]
+fn the_position_follows_a_bent_song() {
+    let server = TestServer::start();
+    let mut run = blend_run(&server, BLEND_RATE);
+    run.until_stopped();
+    let at: Vec<(String, f64)> = run
+        .seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::State {
+                status: Status::Playing,
+                track_id: Some(id),
+                position_sec,
+                ..
+            } => Some((id.clone(), *position_sec)),
+            _ => None,
+        })
+        .collect();
+    let of = |id: &str| -> Vec<f64> {
+        at.iter()
+            .filter(|(t, _)| t == id)
+            .map(|(_, p)| *p)
+            .collect()
+    };
+    let (a, b) = (of("A"), of("B"));
+    assert!(a.iter().all(|p| *p <= 12.01), "A leaves at 12 s: {a:?}");
+    assert!(b.iter().all(|p| *p >= 3.87), "B comes in at 3.87 s: {b:?}");
+    for p in [&a, &b] {
+        assert!(p.windows(2).all(|w| w[1] >= w[0]), "never backwards: {p:?}");
+    }
+    assert!(b.last().is_some_and(|p| *p > 22.0), "{b:?}");
+}
+
+#[test]
+fn a_blend_taken_back_ends_in_a_plain_crossfade() {
+    let server = TestServer::start();
+    let mut run = blend_run(&server, BLEND_RATE);
+    run.until(
+        "A being bent",
+        |e| matches!(e, Event::State { position_sec, .. } if *position_sec > 4.5),
+    );
+    run.send(blend_command(None));
+    run.until_stopped();
+    assert_eq!(run.track_events(), ["start A", "end A", "start B", "end B"]);
+    let rec = floats(&run.recording());
+    let a = heard(&rec, 0, f64::from(BLEND_RATE));
+    // A plays to its end (52 beats, the last ones faded out), at its own speed again.
+    assert!(a.len() >= 47, "{}", a.len());
+    let end = gaps(&a[a.len() - 6..]);
+    assert!(end.iter().all(|g| (g - A_BEAT).abs() < 2e-4), "{end:?}");
+    // B comes in from its beginning.
+    let b = heard(&rec, 1, f64::from(BLEND_RATE));
+    assert!(b.len() >= 47, "{}", b.len());
+}
+
+#[test]
+fn a_seek_past_the_blend_ends_in_a_plain_crossfade() {
+    crossfades_plainly("late");
+}
+
+#[test]
+fn another_next_song_gets_a_plain_crossfade() {
+    crossfades_plainly("other");
+}
+
+#[test]
+fn pure_mode_plays_both_songs_whole() {
+    crossfades_plainly("pure");
+}
+
+fn crossfades_plainly(case: &str) {
+    let server = TestServer::start();
+    let mut run = blend_run(&server, BLEND_RATE);
+    run.until("A", |e| matches!(e, Event::TrackStarted { .. }));
+    match case {
+        "late" => run.send(Command::Seek { sec: 12.5 }),
+        "other" => run.send(Command::SetNext {
+            item: Some(item(&server, "/b", "C")),
+        }),
+        _ => set_sound(
+            &run,
+            SoundSettings {
+                pure: true,
+                crossfade_sec: 3.0,
+                ..SoundSettings::default()
+            },
+        ),
+    }
+    run.until_stopped();
+    let rec = floats(&run.recording());
+    let a = heard(&rec, 0, f64::from(BLEND_RATE));
+    let b = heard(&rec, 1, f64::from(BLEND_RATE));
+    assert!(
+        b.len() >= 47,
+        "{case}: the next song from its beginning, {}",
+        b.len()
+    );
+    // The last session's part: A up to its end at its own speed.
+    let end = gaps(&a[a.len() - 6..]);
+    assert!(
+        end.iter().all(|g| (g - A_BEAT).abs() < 2e-4),
+        "{case}: {end:?}"
+    );
+}
+
+#[test]
+fn a_blend_across_exclusive_rates_is_a_clean_switch() {
+    let server = TestServer::start();
+    let a = clicks(44_100, A_BEAT, 15.0, 0);
+    let b = pattern24(96_000, 9);
+    server.put("/a", wav_bytes(44_100, 2, 16, &a), Behaviour::Normal);
+    server.put("/b", wav_bytes(96_000, 2, 24, &b), Behaviour::Normal);
+    let mut run = exclusive_run(Some(fiio_caps(&RATES)));
+    set_sound(
+        &run,
+        SoundSettings {
+            crossfade_sec: 1.0,
+            ..SoundSettings::default()
+        },
+    );
+    run.send(Command::Load {
+        item: item(&server, "/a", "A"),
+        start_sec: 0.0,
+        autoplay: true,
+    });
+    run.send(Command::SetNext {
+        item: Some(item(&server, "/b", "B")),
+    });
+    run.send(blend_command(Some(BlendPlan {
+        in_start_sec: 0.2,
+        ..blend_plan()
+    })));
+    run.until_stopped();
+    assert_eq!(run.track_events(), ["start A", "end A", "start B", "end B"]);
+    assert_eq!(
+        sound(&words(&run.recording())),
+        &b[..],
+        "B whole and untouched"
+    );
+}
+
+#[test]
+fn blend_commands_come_from_the_page_as_json() {
+    let cmd: Command = serde_json::from_str(
+        r#"{"type":"setBlend","after":"1#1","trackId":"2#2","blend":{"outStartSec":200.5,"inStartSec":4.5,"lengthSec":8.0,"outRate":1.01,"inRate":0.99,"beatSec":0.5}}"#,
+    )
+    .unwrap();
+    let Command::SetBlend {
+        after,
+        track_id,
+        blend: Some(plan),
+    } = cmd
+    else {
+        panic!("not a blend");
+    };
+    assert_eq!((after.as_str(), track_id.as_str()), ("1#1", "2#2"));
+    assert_eq!((plan.out_start_sec, plan.in_rate), (200.5, 0.99));
+    let none: Command =
+        serde_json::from_str(r#"{"type":"setBlend","after":"1#1","trackId":"2#2","blend":null}"#)
+            .unwrap();
+    assert!(matches!(none, Command::SetBlend { blend: None, .. }));
+}
+
+#[test]
+fn a_start_in_the_middle_waits_for_enough_sound() {
+    let server = TestServer::start();
+    let rate = 48_000;
+    let samples = ramp(2, rate as usize * 8, 1);
+    server.put(
+        "/a",
+        wav_bytes(rate, 2, 16, &samples),
+        Behaviour::SlowLater(Duration::from_millis(150)),
+    );
+    let mut run = Run::new(factory(SampleKind::I16, rate, 2));
+    // 1,000 frames before the end of what opening the file has read already; the rest takes a while to come.
+    let read = (crate::source::FETCH_BLOCKS * crate::source::BLOCK - 44) / 4;
+    let start = read as usize - 1_000;
+    run.send(Command::Load {
+        item: item(&server, "/a", "A"),
+        start_sec: start as f64 / f64::from(rate),
+        autoplay: true,
+    });
+    run.until("A", |e| matches!(e, Event::TrackStarted { .. }));
+    std::thread::sleep(Duration::from_millis(60));
+    let heard = trimmed_i16_frames(&run.recording());
+    assert!(heard.len() > 4_000, "{}", heard.len());
+    assert_eq!(
+        heard[..4_000],
+        expected_i16(&samples)[start..start + 4_000],
+        "no gap after the first bit of sound"
     );
 }

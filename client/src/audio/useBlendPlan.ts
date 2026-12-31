@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { isLibraryTrackId } from '../radioStations';
 import type { Track } from '../types/index';
@@ -17,7 +17,7 @@ export interface PlannedBlend {
   plan: BlendPlan;
 }
 
-/** Keeps the plan for blending the current song into the next one, while beat matching is on. */
+/** The plan for blending the current song into the next one, while beat matching is on. */
 export function useBlendPlan({ enabled, queue, currentIndex, nextIndex, seconds }: {
   enabled: boolean;
   queue: readonly Track[];
@@ -25,22 +25,22 @@ export function useBlendPlan({ enabled, queue, currentIndex, nextIndex, seconds 
   /** -1 when nothing follows. */
   nextIndex: number;
   seconds: number;
-}): React.RefObject<PlannedBlend | null> {
-  const planned = useRef<PlannedBlend | null>(null);
+}): PlannedBlend | null {
+  const [planned, setPlanned] = useState<PlannedBlend | null>(null);
   const idAt = (index: number) => (isLibraryTrackId(queue[index]?.id) ? String(queue[index].id) : '');
   const from = enabled ? idAt(currentIndex) : '';
   const to = enabled ? idAt(nextIndex) : '';
   const upcoming = to ? queue.slice(nextIndex, nextIndex + UPCOMING).map((track) => String(track.id)).filter(isLibraryTrackId).join('\n') : '';
 
   useEffect(() => {
-    planned.current = null;
+    setPlanned(null);
     if (!from || !to || from === to) return undefined;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const ask = async () => {
       const answer = await api.crossfade.plan(from, to, seconds).catch(() => null);
       if (stopped) return;
-      if (answer?.matched) planned.current = { from, to, plan: answer };
+      if (answer?.matched) setPlanned({ from, to, plan: answer });
       else if (answer?.reason === 'no_grid') timer = setTimeout(ask, ASK_AGAIN_MS);
     };
     timer = setTimeout(ask, SETTLE_MS);
@@ -53,5 +53,6 @@ export function useBlendPlan({ enabled, queue, currentIndex, nextIndex, seconds 
     return () => clearTimeout(timer);
   }, [upcoming]);
 
-  return planned;
+  // Between a song change and the effect above, the old pair's plan is still here.
+  return planned?.from === from && planned.to === to ? planned : null;
 }

@@ -53,6 +53,25 @@ pub struct SoundSettings {
     pub crossfade_sec: f64,
 }
 
+/// Where two songs meet on the beat (the server's `GET /api/crossfade/plan`). Starts are in each song's own time,
+/// rates are playback speeds (1: as recorded).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlendPlan {
+    /// Where the blend starts in the song playing (s).
+    pub out_start_sec: f64,
+    /// Where the next song comes in (s).
+    pub in_start_sec: f64,
+    /// How long the blend lasts (s, as heard).
+    pub length_sec: f64,
+    /// Speed of the song playing.
+    pub out_rate: f64,
+    /// Speed of the next song.
+    pub in_rate: f64,
+    /// Length of a beat (s, as heard).
+    pub beat_sec: f64,
+}
+
 /// How the engine shares the device with other apps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +103,16 @@ pub enum Command {
     SetNext {
         /// The item, or none.
         item: Option<PlayItem>,
+    },
+    /// Blend the song playing into the next one on the beat, instead of a plain crossfade; `None` takes it back.
+    /// Ignored in Pure mode and with crossfade off.
+    SetBlend {
+        /// The song playing.
+        after: String,
+        /// The next one, as given to `SetNext`.
+        track_id: String,
+        /// Where they meet.
+        blend: Option<BlendPlan>,
     },
     /// Resume.
     Play,

@@ -3,6 +3,7 @@
  * JSON through the shell's `audio_command`; events come back on the `audio-event` Tauri event.
  */
 
+import type { BlendPlan } from '../audio/beatMatch';
 import type { ParametricEqBand } from '../audio/eq';
 
 export type NativeOutputMode = 'shared' | 'exclusive';
@@ -48,6 +49,8 @@ export interface NativePlayItem {
 export type NativeCommand =
   | { type: 'load'; item: NativePlayItem; startSec: number; autoplay: boolean }
   | { type: 'setNext'; item: NativePlayItem | null }
+  /** Blend `after` (playing) into `trackId` (the next item) on the beat; null takes it back. */
+  | { type: 'setBlend'; after: string; trackId: string; blend: BlendPlan | null }
   | { type: 'play' }
   | { type: 'pause' }
   | { type: 'stop' }

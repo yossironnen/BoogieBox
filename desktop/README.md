@@ -88,7 +88,8 @@ In the desktop app, the "This PC (<machine name>)" output plays through a native
 - Same-format tracks join gaplessly. A rate change in exclusive mode reopens the device (a short pause while
   the DAC re-locks) and skips the crossfade.
 - With Pure mode off, the engine applies the EQ, volume levelling and crossfade itself (equal-power fade, TPDF
-  dither when reducing bit depth or volume).
+  dither when reducing bit depth or volume). With "Match the beat" on, songs of similar tempo blend on the beat:
+  the server says where they meet, the engine bends both to one tempo (at most 3 %) and mixes from that sample.
 - Windows media controls, the taskbar thumbnail buttons and taskbar progress follow the engine.
 - If the device disappears it pauses, and resumes within 30 seconds if the device comes back.
 

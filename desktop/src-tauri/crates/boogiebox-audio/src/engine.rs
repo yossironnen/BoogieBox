@@ -21,6 +21,10 @@
 //! floats. The decoder thread applies each item's levelling gain and mixes crossfades (equal-power); the output
 //! thread applies each item's EQ from the [`PlanTable`] this thread keeps up to date, so EQ changes are heard
 //! at once. Without processing the ring holds device bytes, bit for bit.
+//!
+//! **Blends on the beat** ([`crate::blend`], ADR-0017): with a [`BlendPlan`] for the join, the decoder thread opens
+//! the next item at its entry point ahead of time, bends the current one over 8 s, and mixes from the exact sample
+//! the plan names. Anything in the way (no time left, another device format, a failed open) means a plain crossfade.
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -29,6 +33,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
+use crate::blend::{Handover, Varispeed, BEND_SEC, PREPARE_SEC, SHORTEST_BEND_SEC};
 use crate::convert::{encode_f32, encode_i32_exact, i32_to_f32, map_channels, DeviceFormat};
 use crate::decode::{DecodeError, StreamInfo, TrackDecoder};
 use crate::dsp::{crossfade_gains, db_to_linear, EqBand, EqPlan};
@@ -40,7 +45,8 @@ use crate::output::{
 use crate::resample::StreamResampler;
 use crate::source::{HttpRangeSource, SourceOptions, UrlSlot};
 use crate::types::{
-    Command, ErrorCode, Event, Format, OutputMode, PathKind, PlayItem, SoundSettings, Status,
+    BlendPlan, Command, ErrorCode, Event, Format, OutputMode, PathKind, PlayItem, SoundSettings,
+    Status,
 };
 
 /// Ring buffer length.
@@ -61,6 +67,10 @@ const LEVELS_EVERY: Duration = Duration::from_millis(50);
 const LEVEL_POINTS: usize = 512;
 /// A crossfade needs at least this much of the outgoing item left (s).
 const MIN_FADE_SEC: f64 = 0.5;
+/// The next item of a blend on the beat is opened this much before its entry point.
+const ENTRY_MARGIN_SEC: f64 = 0.02;
+/// How often a bent item's position is noted.
+const MARK_EVERY_SEC: f64 = 0.1;
 /// Rate used to decide whether a curve changes anything before the device rate is known.
 const NOMINAL_RATE: u32 = 48_000;
 
@@ -301,6 +311,63 @@ struct Timeline {
     end: Option<u64>,
     /// The decoder is waiting for the device to play out before reopening it at another format.
     switching: bool,
+    /// Where bent items are, for as long as they don't play at normal speed.
+    marks: Vec<Mark>,
+    /// Counts changes to segments already in the list (their EQ table entries are built again).
+    changed: usize,
+}
+
+/// An item's position at a ring frame.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    segment: usize,
+    frame: u64,
+    sec: f64,
+}
+
+impl Timeline {
+    /// The position (s) in segment `idx` after `played` frames.
+    fn position(&self, idx: usize, played: u64, rate: f64) -> f64 {
+        let Some(seg) = self.segments.get(idx) else {
+            return 0.0;
+        };
+        let since = |frame: u64| played.saturating_sub(frame) as f64 / rate;
+        let mut marks = self.marks.iter().filter(|m| m.segment == idx);
+        let Some(last) = marks.clone().rfind(|m| m.frame <= played) else {
+            return seg.start_sec + since(seg.start);
+        };
+        match marks.find(|m| m.frame > played) {
+            Some(next) => {
+                let part = (played - last.frame) as f64 / (next.frame - last.frame) as f64;
+                last.sec + (next.sec - last.sec) * part
+            }
+            None => last.sec + since(last.frame),
+        }
+    }
+}
+
+/// A blend asked for with [`Command::SetBlend`].
+#[derive(Debug, Clone, PartialEq)]
+struct BlendRequest {
+    after: String,
+    track_id: String,
+    plan: BlendPlan,
+}
+
+/// The next item on its way to a blend on the beat.
+struct Lead {
+    request: BlendRequest,
+    item: PlayItem,
+    state: LeadState,
+}
+
+enum LeadState {
+    /// Being opened at its entry point on a thread of its own, so the item playing isn't held up.
+    Opening(Receiver<Option<(TrackDecoder, f64)>>),
+    /// Open (the decoder's next sample is at the position) and the item playing is being bent.
+    Ready(Box<(TrackDecoder, f64, Pipeline)>),
+    /// Not possible: a plain crossfade does it.
+    Failed,
 }
 
 /// Decoded samples to device bytes: exact copy, or float → channel map → resample → encode.
@@ -314,8 +381,6 @@ struct Pipeline {
     floats: Vec<f32>,
     mapped: Vec<f32>,
     resampled: Vec<f32>,
-    /// Source frames fed since the pipeline was made.
-    fed: u64,
     /// Float ring: the levelling gain now (linear).
     gain: f32,
 }
@@ -338,7 +403,6 @@ impl Pipeline {
             floats: Vec::new(),
             mapped: Vec::new(),
             resampled: Vec::new(),
-            fed: 0,
             gain: 1.0,
         })
     }
@@ -359,7 +423,6 @@ impl Pipeline {
         out: &mut Vec<f32>,
     ) -> Result<(), String> {
         out.clear();
-        self.fed += (block.len() / usize::from(self.channels)) as u64;
         self.floats.clear();
         self.floats.extend(block.iter().map(|s| i32_to_f32(*s)));
         map_channels(
@@ -405,10 +468,6 @@ impl Pipeline {
         info.sample_rate == self.rate && info.channels == self.channels
     }
 
-    fn ratio(&self) -> f64 {
-        f64::from(self.device.sample_rate) / f64::from(self.rate)
-    }
-
     /// The device container keeps every source bit.
     fn keeps_all_bits(&self) -> bool {
         self.bits.is_none_or(|b| b <= self.device.kind.bits())
@@ -433,7 +492,6 @@ impl Pipeline {
 
     fn process(&mut self, block: &[i32], out: &mut Vec<u8>) -> Result<(), String> {
         out.clear();
-        self.fed += (block.len() / usize::from(self.channels)) as u64;
         if self.exact {
             encode_i32_exact(block, self.device.kind, out);
             return Ok(());
@@ -486,6 +544,7 @@ struct ProducerCtx {
     sounds: Arc<Mutex<SoundTable>>,
     cancel: Arc<AtomicBool>,
     next: Arc<Mutex<Option<PlayItem>>>,
+    blend: Arc<Mutex<Option<BlendRequest>>>,
     prepared: Prepared,
     timeline: Arc<Mutex<Timeline>>,
 }
@@ -579,28 +638,63 @@ struct Fade {
     /// Its decoder has nothing more (a very short item).
     ended: bool,
     scratch: Vec<f32>,
+    /// A blend on the beat: the outgoing item stops where it ends.
+    beat: Option<Handover>,
+    /// The item isn't at its own speed yet.
+    speed: Option<Varispeed>,
+    mixed: Vec<f32>,
 }
 
 impl Fade {
+    /// A blend on the beat is over: the outgoing item stops here, wherever it is.
+    fn over(&self) -> bool {
+        self.beat.is_some() && self.pos >= self.len
+    }
+
+    /// Cuts the outgoing item's frames where a blend on the beat ends.
+    fn limit(&self, outgoing: &mut Vec<f32>, channels: usize) {
+        if self.beat.is_some() {
+            outgoing.truncate(self.len.saturating_sub(self.pos) as usize * channels);
+        }
+    }
+
     /// Mixes the incoming item into `out` (the outgoing item's frames, or silence once it ended).
     fn mix(&mut self, out: &mut [f32], channels: usize, gain: f32) -> Result<(), DecodeError> {
         let want = out.len();
         while self.queue.len() < want && !self.ended {
             match self.dec.next_block()? {
-                Some(block) => {
-                    self.pipe
-                        .process_floats(block, gain, &mut self.scratch)
-                        .map_err(DecodeError::Broken)?;
-                    self.queue.extend(self.scratch.iter().copied());
-                }
+                Some(block) => self
+                    .pipe
+                    .process_floats(block, gain, &mut self.scratch)
+                    .map_err(DecodeError::Broken)?,
                 None => {
                     self.pipe
                         .flush_floats(gain, &mut self.scratch)
                         .map_err(DecodeError::Broken)?;
-                    self.queue.extend(self.scratch.iter().copied());
                     self.ended = true;
                 }
             }
+            if let Some(speed) = self.speed.as_mut() {
+                speed.push(&self.scratch);
+                self.scratch.clear();
+                if self.ended {
+                    speed.flush(&mut self.scratch);
+                } else {
+                    speed.pull(f64::INFINITY, &mut self.scratch);
+                }
+            }
+            self.queue.extend(self.scratch.iter().copied());
+        }
+        if let Some(beat) = self.beat.as_mut() {
+            self.mixed.clear();
+            let ready = want.min(self.queue.len());
+            self.mixed.extend(self.queue.drain(..ready));
+            self.mixed.resize(want, 0.0);
+            beat.mix(out, &self.mixed, channels, self.pos, self.len);
+            let frames = (want / channels) as u64;
+            self.pos += frames;
+            self.produced += frames;
+            return Ok(());
         }
         for frame in out.chunks_exact_mut(channels) {
             let p = if self.len == 0 {
@@ -711,7 +805,193 @@ impl ProducerCtx {
             produced: 0,
             ended: false,
             scratch: Vec::new(),
+            beat: None,
+            speed: None,
+            mixed: Vec::new(),
         })
+    }
+
+    /// The blend asked for at the end of `item`, if its next item is still the one meant.
+    fn wanted_blend(&self, item: &PlayItem) -> Option<(BlendRequest, PlayItem)> {
+        let request = lock(&self.blend)
+            .clone()
+            .filter(|b| b.after == item.track_id)?;
+        let next = lock(&self.next)
+            .clone()
+            .filter(|n| n.track_id == request.track_id && !n.live)?;
+        (self.crossfade_sec() > 0.0).then_some((request, next))
+    }
+
+    /// Opens `item` at `sec` on its own thread.
+    fn open_at(&self, item: &PlayItem, sec: f64) -> LeadState {
+        let (tx, rx) = mpsc::channel();
+        let (shared, item, cancel) = (self.shared.clone(), item.clone(), self.cancel.clone());
+        let spawned = std::thread::Builder::new()
+            .name("bb-audio-blend".into())
+            .spawn(move || {
+                let opened = shared
+                    .open_decoder(&item, &cancel, false)
+                    .and_then(|mut dec| dec.seek(sec).map(|at| (dec, at)));
+                if let Err(e) = &opened {
+                    tracing::debug!(target: "audio", track_id = item.track_id, "no blend: {e}");
+                }
+                let _ = tx.send(opened.ok());
+            });
+        if spawned.is_ok() {
+            LeadState::Opening(rx)
+        } else {
+            LeadState::Failed
+        }
+    }
+
+    /// Works towards a blend on the beat: opens the next item in time, then bends the current one (`pos`: its
+    /// device frames so far). A blend that is no longer wanted lets the item go back to its own speed.
+    fn prepare_blend(
+        &self,
+        lead: &mut Option<Lead>,
+        speed: &mut Option<Varispeed>,
+        item: &PlayItem,
+        item_frames: u64,
+        ring: &Ring,
+    ) {
+        let rate = ring.rate();
+        let wanted = self.wanted_blend(item);
+        if lead
+            .as_ref()
+            .is_some_and(|l| wanted.as_ref().map(|(r, _)| r) != Some(&l.request))
+        {
+            *lead = None;
+            if let Some(s) = speed.as_mut() {
+                s.release(0.0, BEND_SEC * rate);
+            }
+        }
+        let pos = speed.as_ref().map_or(item_frames as f64, Varispeed::pos);
+        let left = |plan: &BlendPlan| plan.out_start_sec - pos / rate;
+        let Some(l) = lead.as_mut() else {
+            if let Some((request, next)) = wanted {
+                let left = left(&request.plan);
+                if left > SHORTEST_BEND_SEC && left <= PREPARE_SEC {
+                    let entry = (request.plan.in_start_sec - ENTRY_MARGIN_SEC).max(0.0);
+                    *lead = Some(Lead {
+                        state: self.open_at(&next, entry),
+                        item: next,
+                        request,
+                    });
+                }
+            }
+            return;
+        };
+        let LeadState::Opening(answer) = &l.state else {
+            return;
+        };
+        let opened = match answer.try_recv() {
+            Err(mpsc::TryRecvError::Empty) if left(&l.request.plan) > SHORTEST_BEND_SEC => return,
+            Ok(opened) => opened,
+            Err(_) => None,
+        };
+        let plan = l.request.plan;
+        let ready = opened
+            .filter(|_| left(&plan) > SHORTEST_BEND_SEC)
+            // An exclusive rate change stays a clean switch.
+            .filter(|(dec, _)| {
+                !ring.grant.exclusive || self.want(&dec.info) == Some(ring.grant.format)
+            })
+            .and_then(|(dec, at)| {
+                let pipe = Pipeline::new(&dec.info, ring.grant.format).ok()?;
+                Some(Box::new((dec, at, pipe)))
+            });
+        let Some(ready) = ready else {
+            l.state = LeadState::Failed;
+            return;
+        };
+        l.state = LeadState::Ready(ready);
+        let ends = plan.out_start_sec * rate;
+        speed
+            .get_or_insert_with(|| {
+                Varispeed::new(ring.channels(), item_frames, item_frames as f64, 1.0)
+            })
+            .bend(
+                plan.out_rate,
+                ends - BEND_SEC * rate,
+                (BEND_SEC * rate).min(ends - pos),
+            );
+        self.mark(ring.pushed, pos / rate, true, rate);
+        if let Some(mut tl) = self.timeline() {
+            // Not the file's samples from here on.
+            tl.changed += 1;
+            if let Some(seg) = tl.segments.last_mut() {
+                seg.passthrough = false;
+            }
+        }
+    }
+
+    /// Takes the next item for a blend that starts now (the current one is at `pos`).
+    fn start_blend(&self, lead: &mut Option<Lead>, pos: f64, ring: &Ring) -> Option<(Fade, f64)> {
+        let Lead {
+            request,
+            item,
+            state: LeadState::Ready(ready),
+        } = lead.take()?
+        else {
+            return None;
+        };
+        lock(&self.next).take_if(|n| n.track_id == item.track_id)?;
+        // It was opened again for the blend.
+        let _ = self.take_prepared(&item.track_id);
+        let (dec, at, pipe) = *ready;
+        let (plan, rate) = (request.plan, ring.rate());
+        // The current item is up to a frame past the point; so is the next one, then.
+        let late = (pos - plan.out_start_sec * rate) / plan.out_rate * plan.in_rate;
+        let entry = plan.in_start_sec * rate + late;
+        let first = (at * rate).round();
+        let mut speed = Varispeed::new(
+            ring.channels(),
+            first as u64,
+            entry + (first - at * rate),
+            plan.in_rate,
+        );
+        // At its own speed again soon after the blend.
+        let len = plan.length_sec * rate;
+        speed.release(entry + len * plan.in_rate, BEND_SEC * rate);
+        let fade = Fade {
+            item,
+            dec,
+            pipe,
+            queue: VecDeque::new(),
+            len: len as u64,
+            pos: 0,
+            produced: 0,
+            ended: false,
+            scratch: Vec::new(),
+            beat: Some(Handover::new(&plan, ring.grant.format.sample_rate)),
+            speed: Some(speed),
+            mixed: Vec::new(),
+        };
+        Some((fade, entry / rate))
+    }
+
+    /// Notes that the newest item is at `sec` at ring frame `frame`, if the last note is old enough (or `always`).
+    fn mark(&self, frame: u64, sec: f64, always: bool, rate: f64) {
+        let Some(mut tl) = self.timeline() else {
+            return;
+        };
+        let Some(segment) = tl.segments.len().checked_sub(1) else {
+            return;
+        };
+        let due = tl
+            .marks
+            .iter()
+            .rfind(|m| m.segment == segment)
+            .is_none_or(|m| {
+                frame > m.frame && (always || (frame - m.frame) as f64 >= MARK_EVERY_SEC * rate)
+            });
+        if due {
+            tl.marks.push(Mark {
+                segment,
+                frame,
+                sec,
+            });
+        }
     }
 
     fn timeline(&self) -> Option<MutexGuard<'_, Timeline>> {
@@ -818,20 +1098,32 @@ fn run_producer(mut ctx: ProducerCtx) {
         Err(e) => return ctx.fail(&item.track_id, ErrorCode::FormatUnsupported, e, 0),
     };
     ctx.add_segment(&item, &dec.info, &pipe, &ring, 0, start_sec, None);
-    let mut pipe_base = 0u64;
     let mut bytes = Vec::new();
     let mut floats = Vec::new();
     let channels = ring.channels();
     // Device frames of the current item from its start (the seek point counts), for the crossfade.
     let mut item_frames = (start_sec * ring.rate()) as u64;
     let mut fade: Option<Fade> = None;
+    let mut lead: Option<Lead> = None;
+    // The current item isn't at its own speed (around a blend on the beat).
+    let mut speed: Option<Varispeed> = None;
 
     loop {
         if ctx.cancelled() {
             return;
         }
         if ctx.float && fade.is_none() && !item.live {
-            if let Some(f) = ctx.start_fade(&dec, &ring, item_frames) {
+            ctx.prepare_blend(&mut lead, &mut speed, &item, item_frames, &ring);
+            let blending = lead
+                .as_ref()
+                .is_some_and(|l| !matches!(l.state, LeadState::Failed));
+            let at = speed.as_ref().map_or(item_frames, |s| s.pos() as u64);
+            let plain = if blending {
+                None
+            } else {
+                ctx.start_fade(&dec, &ring, at)
+            };
+            if let Some(f) = plain {
                 ctx.add_segment(
                     &f.item,
                     &f.dec.info,
@@ -844,7 +1136,9 @@ fn run_producer(mut ctx: ProducerCtx) {
                 fade = Some(f);
             }
         }
-        match dec.next_block() {
+        let over = fade.as_ref().is_some_and(Fade::over);
+        let block = if over { Ok(None) } else { dec.next_block() };
+        match block {
             Ok(Some(block)) => {
                 if ctx.float {
                     let gain = ctx.gain(&item);
@@ -852,7 +1146,50 @@ fn run_producer(mut ctx: ProducerCtx) {
                         return ctx.fail(&item.track_id, ErrorCode::Decode, e, ring.pushed);
                     }
                     item_frames += (floats.len() / channels) as u64;
+                    if let Some(s) = speed.as_mut() {
+                        s.push(&floats);
+                        floats.clear();
+                        let blend_at = match lead.as_ref() {
+                            Some(l) if fade.is_none() => matches!(l.state, LeadState::Ready(_))
+                                .then_some(l.request.plan.out_start_sec * ring.rate()),
+                            _ => None,
+                        };
+                        s.pull(blend_at.unwrap_or(f64::INFINITY), &mut floats);
+                        if blend_at.is_some_and(|at| s.pos() >= at) {
+                            floats_to_bytes(&floats, &mut bytes);
+                            if !ring.push(&bytes, &ctx.cancel) {
+                                return;
+                            }
+                            floats.clear();
+                            ctx.mark(ring.pushed, s.pos() / ring.rate(), true, ring.rate());
+                            if let Some((f, entry_sec)) = ctx.start_blend(&mut lead, s.pos(), &ring)
+                            {
+                                ctx.add_segment(
+                                    &f.item,
+                                    &f.dec.info,
+                                    &f.pipe,
+                                    &ring,
+                                    ring.pushed,
+                                    entry_sec,
+                                    Some(f.len),
+                                );
+                                fade = Some(f);
+                            } else {
+                                // The next item was taken back this very moment.
+                                s.release(0.0, BEND_SEC * ring.rate());
+                            }
+                            s.pull(f64::INFINITY, &mut floats);
+                        }
+                    }
+                    if let Some(s) = speed.take_if(|s| s.done()) {
+                        if fade.is_none() {
+                            let frame = ring.pushed + (floats.len() / channels) as u64;
+                            ctx.mark(frame, s.pos() / ring.rate(), true, ring.rate());
+                        }
+                        s.rest(&mut floats);
+                    }
                     if let Some(f) = fade.as_mut() {
+                        f.limit(&mut floats, channels);
                         let gain = ctx.gain(&f.item);
                         if let Err(e) = f.mix(&mut floats, channels, gain) {
                             if e.cancelled() {
@@ -873,15 +1210,34 @@ fn run_producer(mut ctx: ProducerCtx) {
                 if !ring.push(&bytes, &ctx.cancel) {
                     return;
                 }
+                // The position shown is the newest item's: while two play, the one coming in.
+                let (bent, waiting) = match fade.as_ref() {
+                    Some(f) => (f.speed.as_ref(), f.queue.len() / channels),
+                    None => (speed.as_ref(), 0),
+                };
+                if let Some(s) = bent {
+                    let sec = s.pos() / ring.rate();
+                    ctx.mark(ring.pushed + waiting as u64, sec, false, ring.rate());
+                }
             }
             Ok(None) => {
+                // The whole item is in the ring, however short it is.
+                ring.grant.shared.set_ready(ctx.generation);
                 // Get the resampler's last frames out first, so the item is whole even if no next one comes.
                 let flushed = pipe.resampler.is_some();
-                if flushed {
+                lead = None;
+                let bent = speed.take();
+                if !over && (flushed || bent.is_some()) {
                     if ctx.float {
                         let gain = ctx.gain(&item);
                         let _ = pipe.flush_floats(gain, &mut floats);
+                        if let Some(mut s) = bent {
+                            s.push(&floats);
+                            floats.clear();
+                            s.flush(&mut floats);
+                        }
                         if let Some(f) = fade.as_mut() {
+                            f.limit(&mut floats, channels);
                             let gain = ctx.gain(&f.item);
                             let _ = f.mix(&mut floats, channels, gain);
                         }
@@ -931,11 +1287,14 @@ fn run_producer(mut ctx: ProducerCtx) {
                         dec: next_dec,
                         pipe: next_pipe,
                         produced,
+                        speed: next_speed,
                         ..
                     } = f;
-                    // Its segment and pipeline started where the fade began.
-                    pipe_base = ring.pushed.saturating_sub(produced);
-                    item_frames = produced;
+                    speed = next_speed;
+                    item_frames = speed.as_ref().map_or(produced, Varispeed::fed);
+                    if let Some(s) = speed.as_ref() {
+                        ctx.mark(ring.pushed, s.pos() / ring.rate(), true, ring.rate());
+                    }
                     pipe = next_pipe;
                     dec = next_dec;
                     item = next_item;
@@ -1003,7 +1362,6 @@ fn run_producer(mut ctx: ProducerCtx) {
                             )
                         }
                     };
-                    pipe_base = 0;
                 } else if flushed || !pipe.compatible(&next_dec.info) {
                     // A drained resampler or a different rate/channel count: a fresh pipeline.
                     pipe = match Pipeline::new(&next_dec.info, ring.grant.format) {
@@ -1017,11 +1375,9 @@ fn run_producer(mut ctx: ProducerCtx) {
                             )
                         }
                     };
-                    pipe_base = ring.pushed;
                 }
-                // Where the next item starts: after the frames already fed (resampled ones counted at the
-                // output rate, the resampler's delay already trimmed).
-                let start = pipe_base + (pipe.fed as f64 * pipe.ratio()).round() as u64;
+                // Everything of the last item is in the ring by now.
+                let start = ring.pushed;
                 ctx.add_segment(&next_item, &next_dec.info, &pipe, &ring, start, 0.0, None);
                 dec = next_dec;
                 item = next_item;
@@ -1082,6 +1438,8 @@ struct Control {
     generation: u64,
     session: Option<Arc<AtomicBool>>,
     next: Arc<Mutex<Option<PlayItem>>>,
+    /// Kept over sessions: a seek doesn't change where two songs meet.
+    blend: Arc<Mutex<Option<BlendRequest>>>,
     prepared: Prepared,
     timeline: Arc<Mutex<Timeline>>,
     items: HashMap<String, PlayItem>,
@@ -1134,6 +1492,7 @@ impl Control {
             generation: 0,
             session: None,
             next: Arc::default(),
+            blend: Arc::default(),
             prepared: Arc::default(),
             timeline: Arc::default(),
             items: HashMap::new(),
@@ -1277,6 +1636,7 @@ impl Control {
             sounds: self.sounds.clone(),
             cancel: cancel.clone(),
             next: self.next.clone(),
+            blend: self.blend.clone(),
             prepared: self.prepared.clone(),
             timeline: self.timeline.clone(),
         };
@@ -1526,7 +1886,7 @@ impl Control {
         if !tl.segments.iter().any(|s| s.float) {
             return;
         }
-        let key = (tl.generation, tl.segments.len());
+        let key = (tl.generation, tl.segments.len() + tl.changed);
         if !force && self.published == key {
             return;
         }
@@ -1580,6 +1940,17 @@ impl Control {
                 self.begin(item, start_sec.max(0.0));
             }
             Command::SetNext { item } => self.set_next(item),
+            Command::SetBlend {
+                after,
+                track_id,
+                blend,
+            } => {
+                *lock(&self.blend) = blend.filter(BlendPlan::usable).map(|plan| BlendRequest {
+                    after,
+                    track_id,
+                    plan,
+                });
+            }
             Command::Play => {
                 self.paused = false;
                 if let Some(out) = self.output.as_ref() {
@@ -1859,7 +2230,7 @@ impl Control {
         }
         let rate = f64::from(out.format().sample_rate.max(1));
         let played = out.shared().played(self.generation);
-        let (seg, idx, skipped, is_last, end, empty_end, switching) = {
+        let (seg, idx, position, skipped, is_last, end, empty_end, switching) = {
             let tl = lock(&self.timeline);
             if tl.generation != self.generation {
                 return;
@@ -1868,6 +2239,7 @@ impl Control {
                 (
                     None,
                     0,
+                    0.0,
                     Vec::new(),
                     true,
                     tl.end,
@@ -1889,6 +2261,7 @@ impl Control {
                 (
                     tl.segments.get(idx).cloned(),
                     idx,
+                    tl.position(idx, played, rate),
                     tl.segments
                         .get(from.min(idx)..idx)
                         .map(<[Segment]>::to_vec)
@@ -1944,10 +2317,7 @@ impl Control {
             // This item hasn't reached the device yet (e.g. a reopened exclusive stream still empty).
             return;
         }
-        let mut position = seg.start_sec + played.saturating_sub(seg.start) as f64 / rate;
-        if let Some(d) = seg.duration {
-            position = position.min(d);
-        }
+        let position = seg.duration.map_or(position, |d| position.min(d));
         self.position = position;
         self.duration = seg.duration;
         if self.status == Status::Loading {

@@ -127,7 +127,7 @@ Important desktop modules:
 - `desktop/src-tauri/src/windows/`: Windows-specific helpers.
 - `desktop/src-tauri/src/audio.rs`: hosts the Hi-Res engine; the server page gets only the audio commands (a runtime capability for its origin); output settings live in `desktop-config.json`.
 - `desktop/src-tauri/src/media_controls.rs`: Windows media controls (SMTC flyout, media keys, lock screen) and taskbar thumbnail buttons + progress while "This PC" plays.
-- `desktop/src-tauri/crates/boogiebox-audio/`: the native engine (ADR-0009). The page keeps the queue and sends the current and next item; the engine reads each from `/media/n/{token}` with Range requests, decodes with symphonia (FLAC, ALAC, WAV, AIFF, MP3, AAC with gapless trim), resamples when needed, applies EQ, levelling, crossfade and dither unless Pure mode is on, and plays through WASAPI: exclusive mode at each file's own rate (bit-perfect at 100% volume), or shared mode through the Windows mixer. Same-format items join gaplessly; a lost device pauses and resumes within 30 s.
+- `desktop/src-tauri/crates/boogiebox-audio/`: the native engine (ADR-0009). The page keeps the queue and sends the current and next item; the engine reads each from `/media/n/{token}` with Range requests, decodes with symphonia (FLAC, ALAC, WAV, AIFF, MP3, AAC with gapless trim), resamples when needed, applies EQ, levelling, crossfade, beat-matched blends (`src/blend.rs`, ADR-0017) and dither unless Pure mode is on, and plays through WASAPI: exclusive mode at each file's own rate (bit-perfect at 100% volume), or shared mode through the Windows mixer. Same-format items join gaplessly; a lost device pauses and resumes within 30 s.
 
 ## Data Model
 

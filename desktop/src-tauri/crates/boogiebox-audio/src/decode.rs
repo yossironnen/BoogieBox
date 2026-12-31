@@ -115,6 +115,9 @@ pub fn alac_bits(extra: &[u8]) -> Option<u16> {
     config.get(5).map(|b| u16::from(*b)).filter(|b| *b > 0)
 }
 
+/// Vorbis' longest packet, in frames.
+const VORBIS_PREROLL: u64 = 8_192;
+
 /// An open, decodable stream.
 pub struct TrackDecoder {
     format: Box<dyn FormatReader>,
@@ -131,6 +134,8 @@ pub struct TrackDecoder {
     end_at: Option<u64>,
     /// AAC priming frames: the stream's time 0 is this many frames into the decoded sound.
     delay: u64,
+    /// No packet decoded since a seek.
+    seeked: bool,
 }
 
 impl std::fmt::Debug for TrackDecoder {
@@ -170,7 +175,7 @@ impl TrackDecoder {
             .default_track(TrackType::Audio)
             .ok_or_else(|| DecodeError::Unsupported("no audio track".into()))?;
         let track_id = track.id;
-        let frames = track.num_frames;
+        let (counted, duration, time_base) = (track.num_frames, track.duration, track.time_base);
         let params = track
             .codec_params
             .as_ref()
@@ -190,7 +195,17 @@ impl TrackDecoder {
                     .flatten()
             })
             .filter(|_| codec != "MP3" && codec != "AAC" && codec != "Vorbis");
-        let sample_rate = params.sample_rate.unwrap_or(0);
+        // An MP4 sample entry can't hold a rate above 65,535 Hz; the decoder knows the real one.
+        let container_rate = params.sample_rate.unwrap_or(0);
+        let sample_rate = decoder.codec_params().sample_rate.unwrap_or(container_rate);
+        let frames = if sample_rate == container_rate {
+            counted
+        } else {
+            duration.zip(time_base).map(|(d, tb)| {
+                let ticks = u128::from(d.get()) * u128::from(tb.numer.get());
+                (ticks * u128::from(sample_rate) / u128::from(tb.denom.get())) as u64
+            })
+        };
         // symphonia doesn't apply MP4 edit lists: cut AAC's priming and padding here (MP3 is trimmed by symphonia).
         let (delay, valid) = gap
             .filter(|_| codec == "AAC" && sample_rate > 0)
@@ -219,6 +234,7 @@ impl TrackDecoder {
             skip_until: delay,
             end_at: valid.map(|v| delay + v),
             delay,
+            seeked: false,
         })
     }
 
@@ -259,6 +275,11 @@ impl TrackDecoder {
             }
             copy_samples(&buf, &mut self.samples);
             let frames = (self.samples.len() / channels) as u64;
+            if frames == 0 && self.seeked {
+                // Vorbis gives no sound for the first packet after a seek, but its time has passed.
+                self.pos += self.ts_to_frames(packet.dur.get());
+            }
+            self.seeked = false;
             let start = self.pos;
             self.pos += frames;
             let keep_from = self.skip_until.saturating_sub(start).min(frames);
@@ -280,7 +301,14 @@ impl TrackDecoder {
     /// Seeks to `sec` (sample-accurate); returns the position reached.
     pub fn seek(&mut self, sec: f64) -> Result<f64, DecodeError> {
         let rate = f64::from(self.info.sample_rate.max(1));
-        let time = Time::try_from_secs_f64(sec.max(0.0) + self.delay as f64 / rate)
+        let target = sec.max(0.0) + self.delay as f64 / rate;
+        // Vorbis needs the packet before the one asked for: start a little early and drop that part.
+        let early_start = if self.info.codec == "Vorbis" {
+            VORBIS_PREROLL.min((target * rate) as u64)
+        } else {
+            0
+        };
+        let time = Time::try_from_secs_f64(target - early_start as f64 / rate)
             .ok_or_else(|| DecodeError::Broken(format!("bad seek time {sec}")))?;
         let seeked = self
             .format
@@ -293,15 +321,16 @@ impl TrackDecoder {
             )
             .map_err(map_err)?;
         self.decoder.reset();
+        self.seeked = true;
         // Accurate mode lands on or before the target; drop the frames in between.
         let early = seeked
             .required_ts
             .get()
             .saturating_sub(seeked.actual_ts.get());
         let required = self.ts_to_frames(seeked.required_ts.get().max(0) as u64);
-        self.skip_until = required;
+        self.skip_until = required + early_start;
         self.pos = required.saturating_sub(self.ts_to_frames(early.max(0) as u64));
-        Ok(required.saturating_sub(self.delay) as f64 / rate)
+        Ok(self.skip_until.saturating_sub(self.delay) as f64 / rate)
     }
 
     /// Track timestamps are in the track's time base; convert to frames at the sample rate.
@@ -414,6 +443,34 @@ mod tests {
         let at = d.seek(0.25).unwrap();
         assert!((at - 0.25).abs() < 1e-6, "{at}");
         assert_eq!(decode_all(&mut d).len() / 2, 11_025);
+    }
+
+    /// FFmpeg AAC, 0.25 s of a 440 Hz sine at 96 kHz. The sample entry says 48 kHz.
+    const AAC_96K: &[u8] = include_bytes!("../testdata/sine-0.25s-96k-aac.m4a");
+
+    #[test]
+    fn aac_above_64_khz_plays_at_its_real_rate() {
+        let mut d = open_bytes(AAC_96K.to_vec(), "m4a");
+        assert_eq!(d.info.sample_rate, 96_000);
+        assert_eq!(d.info.frames, Some(24_000));
+        assert_eq!(decode_all(&mut d).len() / 2, 24_000);
+        let at = d.seek(0.125).unwrap();
+        assert!((at - 0.125).abs() < 1e-6, "{at}");
+        assert_eq!(decode_all(&mut d).len() / 2, 12_000);
+    }
+
+    /// FFmpeg Vorbis, 1 s of a rising tone at 44.1 kHz.
+    const VORBIS_SWEEP: &[u8] = include_bytes!("../testdata/sweep-1s-vorbis.ogg");
+
+    #[test]
+    fn a_vorbis_seek_lands_on_the_sample() {
+        let all = decode_all(&mut open_bytes(VORBIS_SWEEP.to_vec(), "ogg"));
+        for sec in [0.0, 0.01, 0.1234, 0.5, 0.8] {
+            let mut d = open_bytes(VORBIS_SWEEP.to_vec(), "ogg");
+            let at = (d.seek(sec).unwrap() * 44_100.0).round() as usize;
+            assert!(at.abs_diff((sec * 44_100.0) as usize) <= 1, "{sec} s: {at}");
+            assert_eq!(decode_all(&mut d), all[at * 2..], "from {sec} s");
+        }
     }
 
     #[test]

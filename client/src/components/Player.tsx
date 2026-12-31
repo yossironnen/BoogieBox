@@ -3493,8 +3493,8 @@ export default function Player({
     if (transition.ramp ? !queue.some((track) => String(track.id) === id) : nextTrackId !== id) cancelCrossfade();
   }, [cancelCrossfade, nextTrackId, queue]);
 
-  const plannedBlendRef = useBlendPlan({
-    enabled: !offBrowser && crossfadeConfig.mode === 'crossfade' && !!crossfadeConfig.beatMatch && repeatMode !== 'one',
+  const plannedBlend = useBlendPlan({
+    enabled: !isRemote && !(isNative && pureModeOn(nativeAudio.settings)) && crossfadeConfig.mode === 'crossfade' && !!crossfadeConfig.beatMatch && repeatMode !== 'one',
     queue,
     currentIndex,
     nextIndex,
@@ -3726,6 +3726,10 @@ export default function Player({
   }, [isNative, slotSoundRev, nativePure, parametricBands, autoEqEnabled, savedEqEnabled, loudnessMode, crossfadeConfig.mode, crossfadeConfig.duration]);
   const nativeAnalyser = useMemo(() => new NativeAnalyser(), []);
 
+  // End-of-track/album timers stop at the end of this song.
+  const sleepNextEntry = currentIndex + 1 < queue.length ? queue[currentIndex + 1] : repeatMode === 'all' ? queue[0] : null;
+  const sleepStopsNow = !isRemote && sleepStopsAfterCurrent(localSleep.timer, queue[currentIndex], sleepNextEntry);
+
   // Desktop engine: the queue stays here; the engine plays the current song and the next one (gapless).
   const native = useNativePlayer({
     enabled: isNative,
@@ -3741,13 +3745,17 @@ export default function Player({
       saveProgressRef.current(currentIndexRef.current, 0);
       onStateChange({ ...state, currentIndex: index, isPlaying: true });
     },
+    stopAfterCurrent: sleepStopsNow,
     onFinished: () => {
+      if (sleepStopsNow) cancelLocalSleep();
       saveProgressRef.current(currentIndexRef.current, 0);
       onStateChange({ ...state, isPlaying: false });
     },
     startAt: (track) => savedProgressRef.current(track),
     notify: (text, tone) => playOn?.notify({ text, tone }),
     sound: nativeSound,
+    // The song has to play to its end when the sleep timer stops there.
+    blend: sleepStopsNow ? null : plannedBlend,
     onLevels: (wave) => nativeAnalyser.push(wave),
   });
   nativeSeekRef.current = native.seek;
@@ -3967,13 +3975,11 @@ export default function Player({
   }, [onTransportControlsChange, transportControls]);
 
   // End-of-track/album timers stop here instead of advancing (also blocks the crossfade/zerogap start).
-  const sleepNextEntry = currentIndex + 1 < queue.length ? queue[currentIndex + 1] : repeatMode === 'all' ? queue[0] : null;
   const sleepStopsRef = useRef(false);
-  sleepStopsRef.current = !isRemote && sleepStopsAfterCurrent(localSleep.timer, queue[currentIndex], sleepNextEntry);
-  const sleepStops = sleepStopsRef.current;
+  sleepStopsRef.current = sleepStopsNow;
   useEffect(() => {
-    if (sleepStops && transitionRef.current?.kind === 'beat') cancelCrossfade();
-  }, [cancelCrossfade, sleepStops]);
+    if (sleepStopsNow && transitionRef.current?.kind === 'beat') cancelCrossfade();
+  }, [cancelCrossfade, sleepStopsNow]);
   const stopForSleep = () => {
     localSleep.cancel();
     onStateChange({ ...state, isPlaying: false });
@@ -4093,7 +4099,7 @@ export default function Player({
     if (repeatMode === 'one' || crossfadeConfig.mode === 'off' || !(audio.duration > 0)) return;
     if (crossfadeTriggeredRef.current || transitionRef.current || sleepStopsRef.current) return;
     if (nextIndex < 0) return;
-    const blend = plannedBlendRef.current;
+    const blend = plannedBlend;
     if (blend && !beatMatchFailedRef.current && blend.from === String(currentTrack?.id) && blend.to === nextTrackId) {
       const until = blend.plan.outStartSec - audio.currentTime;
       if (until <= PREPARE_SEC && until >= LATEST_PREPARE_SEC) {

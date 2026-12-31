@@ -189,6 +189,80 @@ describe('useNativePlayer', () => {
     expect(levels).toHaveBeenCalledWith([1, -1]);
   });
 
+  it('stops after the current song for the sleep timer, and plays it again on request', async () => {
+    const { hook, initial, onFinished, onAdvance } = setup({ resumeAt: { playToken: 1, trackId: 'a', sec: 90 } });
+    await waitFor(() => expect(of('setNext')).toHaveLength(1));
+    const load = of('load')[0] as Extract<NativeCommand, { type: 'load' }>;
+    expect(load.startSec).toBe(90);
+    await emit({ type: 'trackStarted', trackId: load.item.trackId, source: flac, output: dac, path: [] });
+    const props = { ...initial, resumeAt: { playToken: 1, trackId: 'a', sec: 90 } };
+    hook.rerender({ ...props, stopAfterCurrent: true });
+    await waitFor(() => expect(of('setNext')).toHaveLength(2));
+    expect(of('setNext')[1]).toEqual({ type: 'setNext', item: null });
+    // The engine asks near the end: still nothing.
+    await emit({ type: 'needNext', trackId: load.item.trackId });
+    expect(of('setNext')).toHaveLength(2);
+
+    // The timer is taken back: the next song is there again.
+    hook.rerender({ ...props, stopAfterCurrent: false });
+    await waitFor(() => expect(of('setNext')).toHaveLength(3));
+    expect((of('setNext')[2] as Extract<NativeCommand, { type: 'setNext' }>).item?.url).toBe('http://srv/media/n/b');
+
+    hook.rerender({ ...props, stopAfterCurrent: true });
+    await waitFor(() => expect(of('setNext')).toHaveLength(4));
+    await emit({ type: 'trackEnded', trackId: load.item.trackId });
+    expect(onFinished).toHaveBeenCalledTimes(1);
+    expect(onAdvance).not.toHaveBeenCalled();
+    hook.rerender({ ...props, isPlaying: false });
+    expect(of('load')).toHaveLength(1);
+
+    // Play: from the beginning, not from where it was once resumed.
+    hook.rerender({ ...props, isPlaying: true });
+    await waitFor(() => expect(of('load')).toHaveLength(2));
+    expect(of('load')[1]).toMatchObject({ startSec: 0, autoplay: true, item: { url: 'http://srv/media/n/a' } });
+    await waitFor(() => expect(of('setNext')).toHaveLength(5));
+  });
+
+  it('tells the engine where two songs meet on the beat, and takes it back', async () => {
+    const plan = { outStartSec: 160, inStartSec: 5, lengthSec: 8, outRate: 1.01, inRate: 0.99, beatSec: 0.5 };
+    const { hook, initial } = setup();
+    await waitFor(() => expect(of('setNext')).toHaveLength(1));
+    const first = (of('load')[0] as Extract<NativeCommand, { type: 'load' }>).item.trackId;
+    const next = (of('setNext')[0] as Extract<NativeCommand, { type: 'setNext' }>).item!.trackId;
+    // The server's answer carries more than the engine needs.
+    const blend = { from: 'a', to: 'b', plan: { matched: true, ...plan } };
+    hook.rerender({ ...initial, blend });
+    expect(of('setBlend')).toHaveLength(0);
+    await emit({ type: 'trackStarted', trackId: first, source: flac, output: dac, path: [] });
+    expect(of('setBlend')).toEqual([{ type: 'setBlend', after: first, trackId: next, blend: plan }]);
+    hook.rerender({ ...initial, blend, volume: 0.5 });
+    expect(of('setBlend')).toHaveLength(1);
+    hook.rerender({ ...initial, blend: null });
+    expect(of('setBlend')[1]).toEqual({ type: 'setBlend', after: first, trackId: next, blend: null });
+
+    // Another next song: the plan was for the old one.
+    hook.rerender({ ...initial, blend });
+    expect(of('setBlend')).toHaveLength(3);
+    hook.rerender({ ...initial, blend, queue: [track('a'), track('c')] });
+    await waitFor(() => expect(of('setBlend')).toHaveLength(4));
+    expect(of('setBlend')[3]).toMatchObject({ after: first, blend: null });
+  });
+
+  it('leaves a blend alone once the next song has come in', async () => {
+    const plan = { outStartSec: 160, inStartSec: 5, lengthSec: 8, outRate: 1.01, inRate: 0.99, beatSec: 0.5 };
+    const { hook, initial, onAdvance } = setup({ blend: { from: 'a', to: 'b', plan } });
+    await waitFor(() => expect(of('setNext')).toHaveLength(1));
+    const first = (of('load')[0] as Extract<NativeCommand, { type: 'load' }>).item.trackId;
+    const next = (of('setNext')[0] as Extract<NativeCommand, { type: 'setNext' }>).item!.trackId;
+    await emit({ type: 'trackStarted', trackId: first, source: flac, output: dac, path: [] });
+    await emit({ type: 'trackEnded', trackId: first });
+    await emit({ type: 'trackStarted', trackId: next, source: flac, output: dac, path: [] });
+    expect(onAdvance).toHaveBeenCalledWith(1);
+    hook.rerender({ ...initial, currentIndex: 1, blend: null });
+    await waitFor(() => expect(of('setNext')).toHaveLength(2));
+    expect(of('setBlend')).toHaveLength(1);
+  });
+
   it('loads the next song when Next is pressed during playback', async () => {
     // A long queue: Next moves the link window on, so the load waits for the server while the next-item refresh
     // is answered from the cache.

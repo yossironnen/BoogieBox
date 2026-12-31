@@ -8,10 +8,15 @@
  *
  * Sound (phase 5): the user's EQ, levelling, crossfade and Pure mode go to the engine as `setSound`; each song's
  * levelling gain and own curve ride on its play item and follow later changes with `setItemSound`.
+ *
+ * Match the beat (ADR-0017): where the current song meets the next one goes to the engine as `setBlend`. A desktop app
+ * from before that command refuses it and crossfades as usual.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import type { BlendPlan } from '../audio/beatMatch';
+import type { PlannedBlend } from '../audio/useBlendPlan';
 import { isLiveTrack } from '../radioStations';
 import type { ClientEntityId, Track } from '../types';
 import { platform } from '../platform';
@@ -44,6 +49,8 @@ export interface NativePlayerOptions {
   /** Linear volume the engine should use (0 when muted, the sleep timer's fade included). */
   volume: number;
   repeatMode: RepeatMode;
+  /** The sleep timer ends with the current song: nothing follows it. */
+  stopAfterCurrent?: boolean;
   /** Shown in the tooltip and notices. */
   deviceName: string | null;
   /** The engine moved on to `queue[index]` by itself (already playing). */
@@ -55,6 +62,8 @@ export interface NativePlayerOptions {
   notify: (text: string, tone: NoticeTone) => void;
   /** EQ, levelling, crossfade, Pure mode, and each song's gain and own curve (by queue track id). */
   sound?: NativeSound;
+  /** Where the current song meets the next one on the beat; null: a plain crossfade. */
+  blend?: PlannedBlend | null;
   /** The engine's latest sound for the VU meter (~20 Hz while playing). */
   onLevels?: (wave: number[]) => void;
 }
@@ -112,6 +121,11 @@ export function playItemFor(
   };
 }
 
+/** The numbers the engine needs, without whatever else came with the server's answer. */
+const blendOf = ({ outStartSec, inStartSec, lengthSec, outRate, inRate, beatSec }: BlendPlan): BlendPlan => (
+  { outStartSec, inStartSec, lengthSec, outRate, inRate, beatSec }
+);
+
 const soundKey = (sound: NativeItemSound | null | undefined) => JSON.stringify([sound?.gainDb ?? 0, sound?.eq ?? null]);
 
 const CANT_PLAY = "This song can't be played.";
@@ -153,11 +167,35 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
   /** Track id the Player was moved to because the engine already plays it. */
   const handoffRef = useRef<string | null>(null);
   const lostRef = useRef(false);
+  /** The engine played to the end and has nothing loaded: "play" has to load the song again. */
+  const finishedRef = useRef(false);
+  const [replays, setReplays] = useState(0);
+  const replayRef = useRef(false);
   const wasEnabledRef = useRef(false);
   /** The engine id of the last load (before it starts, `currentEngineRef` still names the old one). */
   const loadedEngineRef = useRef<string | null>(null);
   /** What each engine id was last told about its gain and curve. */
   const sentSoundRef = useRef(new Map<string, string>());
+
+  /** The blend the engine was last told about, by engine ids. */
+  const sentBlendRef = useRef<{ after: string; trackId: string; plan: BlendPlan } | null>(null);
+
+  /** Tells the engine where the song playing meets the next one, once both are known to it. */
+  const sendBlend = useCallback(() => {
+    const planned = optionsRef.current.blend;
+    const after = currentEngineRef.current;
+    const next = nextRef.current;
+    const sent = sentBlendRef.current;
+    if (planned && after && next && next.trackId === planned.to && enginesRef.current.get(after)?.trackId === planned.from) {
+      if (sent?.after === after && sent.trackId === next.engineId && sent.plan === planned.plan) return;
+      sentBlendRef.current = { after, trackId: next.engineId, plan: planned.plan };
+      send({ type: 'setBlend', after, trackId: next.engineId, blend: blendOf(planned.plan) });
+    } else if (sent) {
+      sentBlendRef.current = null;
+      // Once the next song plays, the blend is under way or over.
+      if (sent.after === after) send({ type: 'setBlend', after: sent.after, trackId: sent.trackId, blend: null });
+    }
+  }, []);
 
   /** A song's gain and curve now, remembered as sent for `engineId`. */
   const itemSound = useCallback((engineId: string, trackId: string): NativeItemSound | null => {
@@ -186,13 +224,14 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
   const sendNext = useCallback(async () => {
     const o = optionsRef.current;
     const current = o.queue[o.currentIndex];
-    const index = current && !isLiveTrack(current) ? nextIndexAfter(o.currentIndex, o.queue.length, o.repeatMode) : null;
+    const index = current && !o.stopAfterCurrent && !isLiveTrack(current) ? nextIndexAfter(o.currentIndex, o.queue.length, o.repeatMode) : null;
     const track = index == null ? null : o.queue[index];
     if (!track || isLiveTrack(track)) {
       wantedNextRef.current = '';
       if (nextRef.current) {
         nextRef.current = null;
         send({ type: 'setNext', item: null });
+        sendBlend();
       }
       return;
     }
@@ -206,7 +245,8 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
     enginesRef.current.set(engineId, { trackId, index: index! });
     nextRef.current = { engineId, trackId, index: index! };
     send({ type: 'setNext', item: playItemFor(engineId, track, link, itemSound(engineId, trackId)) });
-  }, [itemSound, links]);
+    sendBlend();
+  }, [itemSound, links, sendBlend]);
 
   const handleEvent = useCallback((event: NativeEvent) => {
     const o = optionsRef.current;
@@ -243,11 +283,13 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
           handoffRef.current = info.trackId;
           o.onAdvance(info.index);
         }
+        sendBlend();
         return;
       }
       case 'trackEnded':
         if (event.trackId === currentEngineRef.current && !nextRef.current) {
           currentEngineRef.current = null;
+          finishedRef.current = true;
           o.onFinished();
         }
         return;
@@ -279,7 +321,7 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
       }
       default:
     }
-  }, [links, sendNext]);
+  }, [links, sendBlend, sendNext]);
 
   // Engine events while this output is chosen.
   useEffect(() => {
@@ -308,6 +350,7 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
     currentEngineRef.current = null;
     loadedEngineRef.current = null;
     nextRef.current = null;
+    sentBlendRef.current = null;
     setPlaying(null);
     setStatus('idle');
   }, [enabled]);
@@ -325,6 +368,9 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
   useEffect(() => {
     if (!enabled || !currentTrack) return;
     const trackId = String(currentTrack.id);
+    const again = replayRef.current;
+    replayRef.current = false;
+    finishedRef.current = false;
     if (handoffRef.current === trackId) {
       handoffRef.current = null;
       void sendNext();
@@ -334,7 +380,7 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
     const seq = ++loadSeqRef.current;
     loadingRef.current = true;
     const o = optionsRef.current;
-    const resume = o.resumeAt && o.resumeAt.playToken === playToken && String(o.resumeAt.trackId) === trackId
+    const resume = again ? 0 : o.resumeAt && o.resumeAt.playToken === playToken && String(o.resumeAt.trackId) === trackId
       ? o.resumeAt.sec
       : (o.startAt?.(currentTrack) ?? currentTrack.startAtSec ?? 0);
     setError(null);
@@ -377,13 +423,17 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
       await sendNext();
     })();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, playToken, currentTrack?.id]);
+  }, [enabled, playToken, currentTrack?.id, replays]);
 
   // Queue edits, repeat changes and moves: keep the engine's next item right (a load sends its own).
   useEffect(() => {
     if (!enabled || !currentEngineRef.current || loadingRef.current) return;
     void sendNext();
-  }, [enabled, queue, currentIndex, repeatMode, sendNext]);
+  }, [enabled, queue, currentIndex, repeatMode, options.stopAfterCurrent, sendNext]);
+
+  useEffect(() => {
+    if (enabled) sendBlend();
+  }, [enabled, options.blend, sendBlend]);
 
   // A song's gain or curve arrived or changed (loudness values, a saved curve, an edit in the EQ panel).
   const itemsKey = JSON.stringify(options.sound?.items ?? {});
@@ -405,6 +455,12 @@ export function useNativePlayer(options: NativePlayerOptions): NativePlayerView 
 
   useEffect(() => {
     if (!enabled) return;
+    if (isPlaying && finishedRef.current) {
+      finishedRef.current = false;
+      replayRef.current = true;
+      setReplays((n) => n + 1);
+      return;
+    }
     send({ type: isPlaying ? 'play' : 'pause' });
   }, [enabled, isPlaying]);
 

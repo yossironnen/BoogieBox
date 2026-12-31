@@ -1,4 +1,4 @@
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import type { NativePlayerOptions, NativePlayerView } from '../native/useNativePlayer';
@@ -153,6 +153,27 @@ describe('Player on This PC with a remember-progress playlist', () => {
     act(() => engine.options!.onAdvance(1));
     expect(saves).toHaveBeenCalledWith('pl-1', 'a', 0);
     expect(onStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ currentIndex: 1, isPlaying: true }));
+  });
+
+  it('stops at the end of the track or album when the sleep timer says so', () => {
+    const queue = [track('a'), track('b'), track('c', { album_id: 'album-2' })];
+    const state: PlayerState = { queue, currentIndex: 0, isPlaying: true, playToken: 1 };
+    const { rerender, onStateChange } = renderPlayer(state);
+    const choose = (name: string) => {
+      fireEvent.click(screen.getByRole('button', { name: /^Sleep timer/ }));
+      fireEvent.click(screen.getByRole('button', { name }));
+    };
+    expect(engine.options!.stopAfterCurrent).toBe(false);
+    choose('End of track');
+    expect(engine.options!.stopAfterCurrent).toBe(true);
+    act(() => engine.options!.onFinished());
+    expect(onStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ currentIndex: 0, isPlaying: false }));
+    expect(engine.options!.stopAfterCurrent).toBe(false);
+
+    choose('End of album');
+    expect(engine.options!.stopAfterCurrent).toBe(false);
+    rerender(<Player state={{ ...state, currentIndex: 1 }} onStateChange={onStateChange} ffmpegAvailable />);
+    expect(engine.options!.stopAfterCurrent).toBe(true);
   });
 
   it('never files the last song\'s spot under the next one', () => {

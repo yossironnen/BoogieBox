@@ -53,6 +53,13 @@ It is the only live option that met the target in both browsers without per-brow
   is reached on the LAN. Its buffers can get lost, so a clock is recorded beside the songs
 - Muted or at volume 0 there is nothing to hear, so the plain crossfade is used
 
+## Desktop Hi-Res engine (2026-12-31)
+The engine needs no lining up: it decodes both songs itself, and its seeks land on the sample FFmpeg (and so the beat
+grid) has at that time. The page sends the server's plan (`setBlend`); the engine bends both songs with a sinc
+varispeed, so pitch follows speed there too and no time-stretching library is needed. Real songs: beats within 0.03 ms.
+Pure mode and exclusive-mode rate changes get no blend.
+
 ## Related
+- `desktop/src-tauri/crates/boogiebox-audio/src/blend.rs`
 - `wip/live-beat-matching-plan.md`
 - `server-rs/crates/boogiebox-server/src/live_blend.rs`

@@ -28,10 +28,10 @@ describe('useBlendPlan', () => {
     await wait(1500);
     expect(api.crossfade.plan).toHaveBeenCalledWith('a', 'b', 8);
     expect(api.crossfade.upcoming).toHaveBeenCalledWith(['b', 'c']);
-    expect(result.current.current).toMatchObject({ from: 'a', to: 'b', plan: PLAN });
+    expect(result.current).toMatchObject({ from: 'a', to: 'b', plan: PLAN });
     // A radio station has no beats to match.
     rerender({ enabled: true, queue, currentIndex: 1, nextIndex: 2, seconds: 8 });
-    expect(result.current.current).toBeNull();
+    expect(result.current).toBeNull();
     await wait(5000);
     expect(api.crossfade.plan).toHaveBeenCalledTimes(1);
   });
@@ -47,7 +47,7 @@ describe('useBlendPlan', () => {
     vi.mocked(api.crossfade.plan).mockResolvedValueOnce({ matched: false, reason: 'no_grid' });
     const { result, unmount } = start();
     await wait(62_500);
-    expect(result.current.current).toMatchObject({ to: 'b' });
+    expect(result.current).toMatchObject({ to: 'b' });
     unmount();
     vi.mocked(api.crossfade.plan).mockClear().mockResolvedValue({ matched: false, reason: 'tempo' });
     start();

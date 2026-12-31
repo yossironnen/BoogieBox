@@ -16,6 +16,8 @@ pub enum Behaviour {
     ExpireAfter(usize),
     /// Ignores `Range` and answers 200 with the whole body.
     NoRange,
+    /// Normal, but anything past the start of the file takes this long.
+    SlowLater(std::time::Duration),
 }
 
 struct Entry {
@@ -132,6 +134,9 @@ fn serve(stream: TcpStream, files: &Files) -> std::io::Result<()> {
             .and_then(|r| r.split_once('-'))
             .map(|(a, b)| (a.parse().unwrap_or(0), b.parse().unwrap_or(last).min(last)))
             .unwrap_or((0, last));
+        if let (Behaviour::SlowLater(wait), true) = (behaviour, a > 0) {
+            std::thread::sleep(wait);
+        }
         write!(
             writer,
             "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{}\r\n\r\n",

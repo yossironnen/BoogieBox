@@ -141,7 +141,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 
 `src/audio.rs` — hosts the engine, audio commands for the server page, settings in `desktop-config.json`  
 `src/media_controls.rs` — Windows media controls (SMTC), taskbar buttons + progress  
-`crates/boogiebox-audio/` — native engine: HTTP Range source, symphonia decode (AAC gapless trim), resample, EQ/levelling/crossfade, WASAPI shared/exclusive output  
+`crates/boogiebox-audio/` — native engine: HTTP Range source, symphonia decode (AAC gapless trim), resample, EQ/levelling/crossfade, beat-matched blends (`blend.rs`), WASAPI shared/exclusive output  
 
 ## UI Design Conventions (MANDATORY)
 
