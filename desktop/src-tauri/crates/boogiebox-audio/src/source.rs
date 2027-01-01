@@ -1,14 +1,15 @@
 //! `HttpRangeSource`: a seekable symphonia [`MediaSource`] over a native stream link (`/media/n/{token}`).
 //!
 //! Reads go through a block cache (256 KiB blocks, LRU, ~64 MB per item); a miss fetches the block and the
-//! next two in one `Range` request. Network errors and 5xx answers are retried three times with backoff. A
+//! next two in one `Range` request. A thread per source keeps the next 8 MB coming, so a NAS or a server that
+//! pauses for a few seconds isn't heard. Network errors and 5xx answers are retried three times with backoff. A
 //! 401/410 means the link expired: the source asks the host for a new one (through `on_expired`) and waits
 //! for [`UrlSlot::set`] before carrying on.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use symphonia::core::io::MediaSource;
@@ -17,10 +18,14 @@ use symphonia::core::io::MediaSource;
 pub const BLOCK: u64 = 256 * 1024;
 /// Blocks fetched per request (the missing one plus read-ahead).
 pub const FETCH_BLOCKS: u64 = 3;
+/// Blocks kept ready past the one being read (8 MB: over a minute of CD-quality FLAC, over 10 s of 24/192).
+pub const AHEAD_BLOCKS: u64 = 32;
 /// Blocks kept per item (~64 MB).
 pub const MAX_BLOCKS: usize = 256;
 /// Network attempts per request.
 pub const ATTEMPTS: u32 = 3;
+/// How long the read-ahead rests after a failed request.
+const AHEAD_REST: Duration = Duration::from_secs(1);
 /// How long to wait for a fresh link after the old one expired.
 pub const REFRESH_WAIT: Duration = Duration::from_secs(15);
 
@@ -125,24 +130,47 @@ pub struct SourceOptions {
     pub backoff: Duration,
 }
 
-/// A seekable byte source over HTTP `Range` requests.
-pub struct HttpRangeSource {
+/// Sends the `Range` requests.
+struct Fetcher {
     client: reqwest::blocking::Client,
     opts: SourceOptions,
-    len: u64,
-    pos: u64,
+    requests: AtomicU64,
+}
+
+/// The block cache, shared by the reader and the read-ahead thread.
+#[derive(Default)]
+struct Cache {
     blocks: HashMap<u64, Arc<Vec<u8>>>,
     lru: VecDeque<u64>,
-    requests: u64,
+    /// Blocks asked for and not here yet.
+    coming: HashSet<u64>,
+    /// The block being read.
+    at: u64,
+    /// The source was dropped.
+    closed: bool,
+}
+
+struct Shared {
+    fetcher: Fetcher,
+    /// File length in bytes.
+    len: u64,
+    cache: Mutex<Cache>,
+    changed: Condvar,
+}
+
+/// A seekable byte source over HTTP `Range` requests.
+pub struct HttpRangeSource {
+    shared: Arc<Shared>,
+    pos: u64,
 }
 
 impl std::fmt::Debug for HttpRangeSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpRangeSource")
-            .field("track_id", &self.opts.track_id)
-            .field("len", &self.len)
+            .field("track_id", &self.shared.fetcher.opts.track_id)
+            .field("len", &self.shared.len)
             .field("pos", &self.pos)
-            .field("cached_blocks", &self.blocks.len())
+            .field("cached_blocks", &self.shared.lock().blocks.len())
             .finish()
     }
 }
@@ -155,53 +183,8 @@ fn http_client() -> io::Result<reqwest::blocking::Client> {
         .map_err(|e| io_err(SourceError::Network(e.to_string())))
 }
 
-impl HttpRangeSource {
-    /// Opens the link: fetches the first blocks and learns the length from `Content-Range`.
-    pub fn open(opts: SourceOptions) -> io::Result<Self> {
-        let mut src = Self {
-            client: http_client()?,
-            opts,
-            len: 0,
-            pos: 0,
-            blocks: HashMap::new(),
-            lru: VecDeque::new(),
-            requests: 0,
-        };
-        let (body, total) = src.get_range(0, BLOCK * FETCH_BLOCKS - 1)?;
-        src.len = total;
-        src.store(0, body);
-        Ok(src)
-    }
-
-    /// Total length in bytes.
-    pub fn len(&self) -> u64 {
-        self.len
-    }
-
-    /// True for an empty file.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    /// Range requests sent so far.
-    pub fn requests(&self) -> u64 {
-        self.requests
-    }
-
-    /// Warms the cache with the first `bytes` of the file (gapless prefetch of the next item).
-    pub fn prefetch(&mut self, bytes: u64) -> io::Result<()> {
-        let last = bytes.min(self.len).div_ceil(BLOCK);
-        let mut block = 0;
-        while block < last {
-            if !self.blocks.contains_key(&block) {
-                self.fetch(block)?;
-            }
-            block += 1;
-        }
-        Ok(())
-    }
-
-    fn store(&mut self, first_block: u64, body: Vec<u8>) {
+impl Cache {
+    fn store(&mut self, first_block: u64, body: &[u8]) {
         for (i, chunk) in body.chunks(BLOCK as usize).enumerate() {
             let idx = first_block + i as u64;
             if self.blocks.insert(idx, Arc::new(chunk.to_vec())).is_none() {
@@ -218,20 +201,6 @@ impl HttpRangeSource {
         }
     }
 
-    fn fetch(&mut self, block: u64) -> io::Result<Arc<Vec<u8>>> {
-        let start = block * BLOCK;
-        let end = ((block + FETCH_BLOCKS) * BLOCK)
-            .min(self.len)
-            .saturating_sub(1);
-        let (body, _) = self.get_range(start, end)?;
-        self.store(block, body);
-        self.touch(block);
-        self.blocks
-            .get(&block)
-            .cloned()
-            .ok_or_else(|| io_err(SourceError::Status(416)))
-    }
-
     fn touch(&mut self, block: u64) {
         if let Some(i) = self.lru.iter().position(|b| *b == block) {
             self.lru.remove(i);
@@ -239,15 +208,185 @@ impl HttpRangeSource {
         }
     }
 
+    fn missing(&self, block: u64) -> bool {
+        !self.blocks.contains_key(&block) && !self.coming.contains(&block)
+    }
+
+    /// Reserves the missing blocks from `first` on (one request's worth, `first` itself is missing).
+    fn reserve(&mut self, first: u64, blocks: u64) -> std::ops::Range<u64> {
+        let mut end = first;
+        while end < blocks && end < first + FETCH_BLOCKS && self.missing(end) {
+            self.coming.insert(end);
+            end += 1;
+        }
+        first..end
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn wait<'a>(&self, cache: MutexGuard<'a, Cache>, longest: Duration) -> MutexGuard<'a, Cache> {
+        match self.changed.wait_timeout(cache, longest) {
+            Ok((g, _)) => g,
+            Err(p) => p.into_inner().0,
+        }
+    }
+
+    fn blocks(&self) -> u64 {
+        self.len.div_ceil(BLOCK)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.fetcher.opts.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Fetches blocks reserved with [`Cache::reserve`].
+    fn fetch(&self, range: std::ops::Range<u64>) -> io::Result<()> {
+        let result = self.fetcher.get_range(
+            range.start * BLOCK,
+            (range.end * BLOCK).min(self.len).saturating_sub(1),
+        );
+        let mut cache = self.lock();
+        for block in range.clone() {
+            cache.coming.remove(&block);
+        }
+        let result = result.map(|(body, _)| cache.store(range.start, &body));
+        drop(cache);
+        self.changed.notify_all();
+        result
+    }
+
+    /// The block, from the cache, the request already on its way, or a new one.
+    fn block(&self, block: u64) -> io::Result<Arc<Vec<u8>>> {
+        let mut fetched = false;
+        let mut cache = self.lock();
+        if cache.at != block {
+            cache.at = block;
+            self.changed.notify_all();
+        }
+        loop {
+            if let Some(data) = cache.blocks.get(&block).cloned() {
+                cache.touch(block);
+                return Ok(data);
+            }
+            if self.cancelled() {
+                return Err(io_err(SourceError::Cancelled));
+            }
+            if cache.coming.contains(&block) {
+                cache = self.wait(cache, Duration::from_millis(100));
+                continue;
+            }
+            if fetched {
+                return Err(io_err(SourceError::Status(416)));
+            }
+            let range = cache.reserve(block, self.blocks());
+            drop(cache);
+            self.fetch(range)?;
+            fetched = true;
+            cache = self.lock();
+        }
+    }
+
+    /// Keeps [`AHEAD_BLOCKS`] past the reader in the cache until the source is dropped.
+    fn read_ahead(&self) {
+        let mut cache = self.lock();
+        while !cache.closed && !self.cancelled() {
+            let end = (cache.at + 1 + AHEAD_BLOCKS).min(self.blocks());
+            let Some(first) = (cache.at..end).find(|b| cache.missing(*b)) else {
+                cache = self.wait(cache, AHEAD_REST);
+                continue;
+            };
+            let range = cache.reserve(first, end);
+            drop(cache);
+            let result = self.fetch(range);
+            cache = self.lock();
+            if let Err(e) = result {
+                // The reader asks again itself when it gets there, and reports what's wrong.
+                tracing::debug!(target: "audio", "read-ahead: {e}");
+                let until = Instant::now() + AHEAD_REST;
+                while !cache.closed && !self.cancelled() {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    cache = self.wait(cache, left);
+                }
+            }
+        }
+    }
+}
+
+impl HttpRangeSource {
+    /// Opens the link: fetches the first blocks and learns the length from `Content-Range`.
+    pub fn open(opts: SourceOptions) -> io::Result<Self> {
+        let fetcher = Fetcher {
+            client: http_client()?,
+            opts,
+            requests: AtomicU64::new(0),
+        };
+        let (body, len) = fetcher.get_range(0, BLOCK * FETCH_BLOCKS - 1)?;
+        let mut cache = Cache::default();
+        cache.store(0, &body);
+        let shared = Arc::new(Shared {
+            fetcher,
+            len,
+            cache: Mutex::new(cache),
+            changed: Condvar::new(),
+        });
+        let ahead = shared.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("bb-audio-ahead".into())
+            .spawn(move || ahead.read_ahead())
+        {
+            tracing::warn!(target: "audio", "no read-ahead: {e}");
+        }
+        Ok(Self { shared, pos: 0 })
+    }
+
+    /// Total length in bytes.
+    pub fn len(&self) -> u64 {
+        self.shared.len
+    }
+
+    /// True for an empty file.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Range requests sent so far.
+    pub fn requests(&self) -> u64 {
+        self.shared.fetcher.requests.load(Ordering::Relaxed)
+    }
+
+    /// Warms the cache with the first `bytes` of the file (gapless prefetch of the next item).
+    pub fn prefetch(&mut self, bytes: u64) -> io::Result<()> {
+        for block in 0..bytes.min(self.len()).div_ceil(BLOCK) {
+            self.shared.block(block)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HttpRangeSource {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+impl Fetcher {
     /// One `Range` request with retries and link refresh; returns the body and the file's total length.
-    fn get_range(&mut self, start: u64, end: u64) -> io::Result<(Vec<u8>, u64)> {
+    fn get_range(&self, start: u64, end: u64) -> io::Result<(Vec<u8>, u64)> {
         let mut attempt = 0;
         loop {
             if self.opts.cancel.load(Ordering::Relaxed) {
                 return Err(io_err(SourceError::Cancelled));
             }
             let (url, version) = self.opts.url.get();
-            self.requests += 1;
+            self.requests.fetch_add(1, Ordering::Relaxed);
             let result = self
                 .client
                 .get(&url)
@@ -299,17 +438,10 @@ impl HttpRangeSource {
 
 impl Read for HttpRangeSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.len || buf.is_empty() {
+        if self.pos >= self.len() || buf.is_empty() {
             return Ok(0);
         }
-        let block = self.pos / BLOCK;
-        let data = match self.blocks.get(&block).cloned() {
-            Some(d) => {
-                self.touch(block);
-                d
-            }
-            None => self.fetch(block)?,
-        };
+        let data = self.shared.block(self.pos / BLOCK)?;
         let offset = (self.pos % BLOCK) as usize;
         if offset >= data.len() {
             return Ok(0);
@@ -325,7 +457,7 @@ impl Seek for HttpRangeSource {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let target = match to {
             SeekFrom::Start(p) => Some(p),
-            SeekFrom::End(d) => self.len.checked_add_signed(d),
+            SeekFrom::End(d) => self.len().checked_add_signed(d),
             SeekFrom::Current(d) => self.pos.checked_add_signed(d),
         };
         match target {
@@ -347,7 +479,7 @@ impl MediaSource for HttpRangeSource {
     }
 
     fn byte_len(&self) -> Option<u64> {
-        Some(self.len)
+        Some(self.len())
     }
 }
 
@@ -448,6 +580,57 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_in_the_delivery_never_reaches_the_reader() {
+        let body = data(BLOCK as usize * 24);
+        let server = TestServer::start();
+        let pause = Duration::from_millis(600);
+        let from = BLOCK as usize * 12;
+        server.put("/a", body.clone(), Behaviour::StallOnce(from, pause));
+        let (o, _) = opts(&server, "/a");
+        let mut src = HttpRangeSource::open(o).unwrap();
+        // The song plays on at 80 ms a block: 12 blocks last longer than the pause.
+        let mut heard = Vec::new();
+        let mut longest = Duration::ZERO;
+        let mut block = vec![0u8; BLOCK as usize];
+        for _ in 0..24 {
+            let asked = Instant::now();
+            src.read_exact(&mut block).unwrap();
+            longest = longest.max(asked.elapsed());
+            heard.extend_from_slice(&block);
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        assert!(heard == body);
+        assert!(longest < pause / 2, "a read waited {longest:?}");
+    }
+
+    #[test]
+    fn read_ahead_stays_near_the_reader_and_ends_with_the_source() {
+        let server = TestServer::start();
+        server.put("/a", data(BLOCK as usize * 120), Behaviour::Normal);
+        let (o, _) = opts(&server, "/a");
+        let mut src = HttpRangeSource::open(o).unwrap();
+        src.seek(SeekFrom::Start(BLOCK * 50)).unwrap();
+        src.read_exact(&mut [0u8; 1]).unwrap();
+        let last = 50 + AHEAD_BLOCKS;
+        let asked = Instant::now();
+        while !src.shared.lock().blocks.contains_key(&last)
+            && asked.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let shared = src.shared.clone();
+        assert!(shared.lock().blocks.contains_key(&last));
+        assert!(!shared.lock().blocks.contains_key(&(last + 1)));
+        drop(src);
+        let asked = Instant::now();
+        while Arc::strong_count(&shared) > 1 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(Arc::strong_count(&shared), 1, "the thread ended");
+    }
+
+    #[test]
     fn retries_server_errors_then_gives_up() {
         let server = TestServer::start();
         server.put("/flaky", data(1000), Behaviour::FailFirst(2));
@@ -507,8 +690,26 @@ mod tests {
         let (o, _) = opts(&server, "/big");
         let mut src = HttpRangeSource::open(o).unwrap();
         src.prefetch(BLOCK * 6).unwrap();
-        assert_eq!(src.requests(), 2);
-        assert!(src.blocks.len() <= MAX_BLOCKS);
+        let cached = |src: &HttpRangeSource| {
+            let cache = src.shared.lock();
+            (0..9).filter(|b| cache.blocks.contains_key(b)).count()
+        };
+        assert!(cached(&src) >= 6);
+        let asked = Instant::now();
+        while cached(&src) < 9 && asked.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(src.requests(), 3, "the rest came by itself, nothing twice");
+
+        server.put(
+            "/long",
+            data(BLOCK as usize * (MAX_BLOCKS + 20)),
+            Behaviour::Normal,
+        );
+        let (o, _) = opts(&server, "/long");
+        let mut src = HttpRangeSource::open(o).unwrap();
+        src.prefetch(u64::MAX).unwrap();
+        assert!(src.shared.lock().blocks.len() <= MAX_BLOCKS);
         server.put("/plain", data(10), Behaviour::NoRange);
         let (o, _) = opts(&server, "/plain");
         let err = HttpRangeSource::open(o).unwrap_err();

@@ -18,12 +18,15 @@ pub enum Behaviour {
     NoRange,
     /// Normal, but anything past the start of the file takes this long.
     SlowLater(std::time::Duration),
+    /// Normal, but the first request that reaches this byte waits this long (a NAS waking up).
+    StallOnce(usize, std::time::Duration),
 }
 
 struct Entry {
     body: Arc<Vec<u8>>,
     behaviour: Behaviour,
     hits: usize,
+    stalled: bool,
 }
 
 type Files = Arc<Mutex<HashMap<String, Entry>>>;
@@ -61,6 +64,7 @@ impl TestServer {
                 body: Arc::new(body),
                 behaviour,
                 hits: 0,
+                stalled: false,
             },
         );
     }
@@ -136,6 +140,17 @@ fn serve(stream: TcpStream, files: &Files) -> std::io::Result<()> {
             .unwrap_or((0, last));
         if let (Behaviour::SlowLater(wait), true) = (behaviour, a > 0) {
             std::thread::sleep(wait);
+        }
+        if let Behaviour::StallOnce(from, wait) = behaviour {
+            let first = b >= from
+                && files
+                    .lock()
+                    .unwrap()
+                    .get_mut(&path)
+                    .is_some_and(|e| !std::mem::replace(&mut e.stalled, true));
+            if first {
+                std::thread::sleep(wait);
+            }
         }
         write!(
             writer,

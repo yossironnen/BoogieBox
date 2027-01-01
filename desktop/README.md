@@ -90,6 +90,8 @@ In the desktop app, the "This PC (<machine name>)" output plays through a native
 - With Pure mode off, the engine applies the EQ, volume levelling and crossfade itself (equal-power fade, TPDF
   dither when reducing bit depth or volume). With "Match the beat" on, songs of similar tempo blend on the beat:
   the server says where they meet, the engine bends both to one tempo (at most 3 %) and mixes from that sample.
+- The engine keeps the next 8 MB of a song ready (over a minute of CD-quality FLAC), so a NAS or server that
+  pauses for a few seconds isn't heard.
 - Windows media controls, the taskbar thumbnail buttons and taskbar progress follow the engine.
 - If the device disappears it pauses, and resumes within 30 seconds if the device comes back.
 

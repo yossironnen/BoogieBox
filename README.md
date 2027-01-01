@@ -139,6 +139,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - Sonic Fingerprint panel showing per-stem energy, vocal/drum/bass presence, and transition windows from deep analysis
 - Synchronized lyrics and karaoke mode
 - Vinyl Mode for a classic turntable-inspired experience
+- Crossfade between songs, and Match the beat: when two songs have a similar tempo, the next one comes in on the beat. Works in the browser, on your phone and in the desktop app's Hi-Res output. Off by default; needs Deep Analysis
 - 7-band parametric EQ with presets, custom profiles, and Auto EQ that picks a curve from the genre
 - Save an EQ for a song or an album; with "Use my saved EQ" on, the player switches to it as the track starts (per user, in the web player)
 
@@ -200,6 +201,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 | Smart Playlists | ✅ |
 | Smooth Order & Playlist Suggestions | ✅ |
 | Playlist Import (M3U/M3U8) | ✅ |
+| Crossfade & Beat-Matched Transitions | ✅ |
 | Volume Levelling (ReplayGain) | ✅ |
 | Backup & Restore | ✅ |
 | BoogieMix AI Mixing (experimental!) | ✅ |
