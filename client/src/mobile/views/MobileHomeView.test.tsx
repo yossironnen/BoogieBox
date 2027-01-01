@@ -62,12 +62,14 @@ describe('MobileHomeView', () => {
     const onOpenAlbum = vi.fn();
     const onOpenPlaylist = vi.fn();
     const onOpenBrowse = vi.fn();
+    const onOpenRecap = vi.fn();
     const onPlayTrack = vi.fn();
     render(
       <MobileHomeView
         onOpenAlbum={onOpenAlbum}
         onOpenPlaylist={onOpenPlaylist}
         onOpenBrowse={onOpenBrowse}
+        onOpenRecap={onOpenRecap}
         onPlayTrack={onPlayTrack}
       />,
     );
@@ -92,6 +94,8 @@ describe('MobileHomeView', () => {
     expect(onOpenPlaylist).toHaveBeenCalledWith('p1');
     fireEvent.click(screen.getByRole('button', { name: 'See all' }));
     expect(onOpenBrowse).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Listening recap' }));
+    expect(onOpenRecap).toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /Track rated/i }));
     fireEvent.click(screen.getByRole('button', { name: /Track recent/i }));
     fireEvent.click(screen.getByRole('button', { name: /Track top/i }));
@@ -114,6 +118,7 @@ describe('MobileHomeView', () => {
         onOpenAlbum={vi.fn()}
         onOpenPlaylist={vi.fn()}
         onOpenBrowse={vi.fn()}
+        onOpenRecap={vi.fn()}
         onPlayTrack={vi.fn()}
       />,
     );
@@ -137,6 +142,7 @@ describe('MobileHomeView', () => {
         onOpenAlbum={vi.fn()}
         onOpenPlaylist={vi.fn()}
         onOpenBrowse={vi.fn()}
+        onOpenRecap={vi.fn()}
         onPlayTrack={vi.fn()}
       />,
     );

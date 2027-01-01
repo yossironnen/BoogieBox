@@ -126,7 +126,7 @@ function mockIntersectionObserver(): void {
   });
 }
 
-function renderHome(hybridDesign = false) {
+function renderHome(hybridDesign = false, onOpenRecap?: () => void) {
   return render(
     <HomeView
       stats={STATS}
@@ -139,6 +139,7 @@ function renderHome(hybridDesign = false) {
       onOpenPlaylists={() => {}}
       onPlayPlaylist={() => {}}
       hybridDesign={hybridDesign}
+      onOpenRecap={onOpenRecap}
     />,
   );
 }
@@ -190,6 +191,13 @@ describe('HomeView boogie visuals', () => {
     renderHome();
     await waitFor(() => expect(screen.getByText("Let's Boogie!")).toBeInTheDocument());
     expect(screen.getByText("Let's Boogie!").className).toContain('boogie-title');
+  });
+
+  it('opens the listening recap from the card header', async () => {
+    const onOpenRecap = vi.fn();
+    renderHome(true, onOpenRecap);
+    fireEvent.click(await screen.findByRole('button', { name: 'Listening recap' }));
+    expect(onOpenRecap).toHaveBeenCalledTimes(1);
   });
 
   it('shows the shared command bar header with the BoogieBox watermark', async () => {

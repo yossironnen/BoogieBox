@@ -19,6 +19,7 @@ pub mod playlists;
 pub mod popularity;
 pub mod radio;
 pub mod radio_stations;
+pub mod recap;
 pub mod remote;
 pub mod saved_eq;
 pub mod scrobble;
@@ -979,6 +980,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-31-folder-watch",
             apply: folder_scan::ensure_folder_watch_schema,
+        },
+        Migration {
+            id: "2027-01-01-listening-recaps",
+            apply: recap::ensure_listening_recaps_table,
         },
     ]
 }

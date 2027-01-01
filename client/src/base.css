@@ -149,7 +149,7 @@ select option { background-color: var(--surface); color: var(--text); }
   background: color-mix(in srgb, var(--accent) 4%, var(--bg));
   color: color-mix(in srgb, var(--text-muted) 84%, var(--accent));
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 4px 8px;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.5px;

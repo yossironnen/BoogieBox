@@ -90,6 +90,7 @@ import type { EntityId } from './entityId';
 import type { SubsonicCredentials } from './subsonic';
 import type { FavouriteIds, FavouriteKind, Favourites } from './favourites';
 import type { RadioStation, RadioStationInput } from './radioStations';
+import { recapClock, type Recap, type RecapPeriod, type RecapYear } from './recap/recap';
 import type { PlayQueuePosition, PlayQueueSave, SavedPlayQueue } from './playQueue/playQueueTypes';
 import type { ScrobbleAccountsResponse, ScrobbleService } from './scrobbling';
 import type { SmartDefinition, SmartDefinitionView } from './smartPlaylistRules';
@@ -1077,6 +1078,20 @@ export const api = {
   /** Every day this user listened (local days via the browser's UTC offset) and the top artist from `fromDay`. */
   userListening: (fromDay: string, tzOffsetMinutes = -new Date().getTimezoneOffset()) =>
     get<UserListening>('/user/listening', { from_day: fromDay, tz_offset_minutes: tzOffsetMinutes }),
+  /** Listening recap of a year or a month, in this device's local time. */
+  recap: {
+    periods: () => get<{ years: RecapYear[] }>('/user/recap/periods', { clock: -new Date().getTimezoneOffset() })
+      .then(({ years }) => years),
+    get: (period: RecapPeriod) => get<Recap>('/user/recap', {
+      year: period.year, month: period.month ?? undefined, clock: recapClock(period),
+    }),
+    /** The recap as a PNG; the server names the file. */
+    imageUrl: (period: RecapPeriod) => {
+      const params = new URLSearchParams({ year: String(period.year), clock: recapClock(period) });
+      if (period.month) params.set('month', String(period.month));
+      return `${BASE}/api/user/recap/image?${params}`;
+    },
+  },
   /** An artist's most played songs: ListenBrainz listen counts, else Deezer's order (no key needed). */
   artistTopSongs: (artistId: EntityId) =>
     get<ArtistTopSongs>(`/artists/${encodeURIComponent(String(artistId))}/top-songs`),

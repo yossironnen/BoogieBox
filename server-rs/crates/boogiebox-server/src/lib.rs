@@ -71,12 +71,15 @@ pub mod post_scan;
 pub mod provider_order;
 pub mod providers;
 pub mod radio_metadata;
+pub mod recap;
+pub mod recap_image;
 pub mod remote;
 pub mod routes;
 pub mod scanner;
 pub mod scrobbling;
 pub mod server_config;
 pub mod settings;
+pub(crate) mod share_image;
 pub mod shutdown_event;
 pub mod similar_artists;
 pub mod smooth_order;
@@ -534,6 +537,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
         cancel.clone(),
     );
     db_maintenance::start_db_maintenance_scheduler(db_pool.clone(), cancel.clone());
+    recap::start_recap_keeper(db_pool.clone(), cancel.clone());
     if let Some(paths) = backup::DataPaths::for_folder(&db_folder) {
         backup::hold_data_lock(&paths.data_dir);
         backup::start_backup_scheduler(db_pool.clone(), paths, s.backup.clone(), cancel.clone());
@@ -723,6 +727,7 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         .merge(routes::play_queue_routes::play_queue_router(
             shared_state.clone(),
         ))
+        .merge(routes::recap_routes::recap_router(shared_state.clone()))
         .merge(routes::playback_routes::playback_router(
             shared_state.clone(),
         ))

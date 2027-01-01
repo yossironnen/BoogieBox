@@ -87,6 +87,7 @@ import {
 // Activity page, and the whole mobile shell on desktop.
 const SettingsPage = React.lazy(() => import('./components/SettingsPage'));
 const ActivityView = React.lazy(() => import('./components/ActivityView'));
+const RecapView = React.lazy(() => import('./recap/RecapView'));
 const MobileApp = React.lazy(() => import('./mobile/MobileApp'));
 
 // ─── CSS Variable injection ───────────────────────────────────────────────────
@@ -1026,7 +1027,7 @@ function SearchView({ libraries, playTrack, addToQueue, onOpenArtist, onOpenAlbu
 
 // ─── App Shell ────────────────────────────────────────────────────────────────
 
-type View = 'home' | 'search' | 'browse' | 'settings' | 'playlists' | 'mixes' | 'activity';
+type View = 'home' | 'search' | 'browse' | 'settings' | 'playlists' | 'mixes' | 'activity' | 'recap';
 type PlaybackMode = 'standard' | 'vinyl';
 const VINYL_PLAYBACK_MODE_STORAGE_KEY = 'boogiebox.playback.vinyl.v1';
 const VINYL_PREFS_STORAGE_KEY = 'boogiebox.playback.vinylPrefs.v1';
@@ -1899,7 +1900,7 @@ export default function App() {
           <nav style={{ ...S.nav, ...(sidebarCollapsed ? S.navCollapsed : {}) }}>
             {view === 'settings' && <div ref={setSettingsSidebarSlot} />}
             {view !== 'settings' && navItems.map(({ id, label, icon, badge }) => {
-              const isActive = view === id;
+              const isActive = view === id || (id === 'home' && view === 'recap');
               return (
                 <button
                   key={id}
@@ -2087,6 +2088,7 @@ export default function App() {
                 playTrack(track, allTracks ?? [track]);
               }}
               onOpenPlaylists={() => setView('playlists')}
+              onOpenRecap={() => setView('recap')}
               onPlayPlaylist={(playlist, tracks) => {
                 if (tracks.length) {
                   playTrack(tracks[0], tracks, { type: 'playlist', id: playlist.id, rememberProgress: !!playlist.remember_progress });
@@ -2139,6 +2141,15 @@ export default function App() {
               onOpenMixes={playlistName => { setOpenMixesRequest({ playlistName, token: Date.now() }); setView('mixes'); }}
               resetRequest={playlistsResetRequest}
             />
+          )}
+          {view === 'recap' && (
+            <React.Suspense fallback={null}>
+              <RecapView
+                onPlayTrack={(track, allTracks) => playTrack(track, allTracks ?? [track])}
+                onOpenArtist={artist => { setBrowseOpenArtistRequest({ artist, token: Date.now() }); clearSidebarLibrarySelection(); setView('browse'); }}
+                onOpenAlbum={album => { setBrowseOpenAlbumRequest({ album, token: Date.now() }); clearSidebarLibrarySelection(); setView('browse'); }}
+              />
+            </React.Suspense>
           )}
           {view === 'activity' && isAdminUser && (
             <React.Suspense fallback={null}><ActivityView feed={activityFeed} /></React.Suspense>

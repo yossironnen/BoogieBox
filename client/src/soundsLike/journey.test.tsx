@@ -4,8 +4,9 @@ import { api } from '../api';
 import type { Playlist, SearchResult, SoundJourneyTrack, Track } from '../types';
 import JourneyPanel, {
   JOURNEY_END_NO_PROFILE, JOURNEY_FROM_QUEUE, JOURNEY_PLAY_LABEL, JOURNEY_SAME_SONG, JOURNEY_SEARCH_PLACEHOLDER,
-  journeyPlaylistName, journeyPosition, journeySavedText,
+  journeyPlaylistName, journeyPosition,
 } from './JourneyPanel';
+import { savedAsPlaylistText } from '../saveAsPlaylist';
 import { NO_PROFILE_TEXT } from './SoundsLikePanel';
 import { JOURNEY_EVENT, openJourney, type JourneyRequest } from './soundsLike';
 
@@ -52,7 +53,7 @@ describe('sound journeys', () => {
 
   it('names the playlist after both ends and places stops between them', () => {
     expect(journeyPlaylistName(START, END)).toBe('Journey: Start Song → End Song');
-    expect(journeySavedText('X')).toBe('Saved as playlist “X”.');
+    expect(savedAsPlaylistText('X')).toBe('Saved as playlist “X”.');
     expect(journeyPosition(PATH[0])).toBeCloseTo(0.091, 2);
     expect(journeyPosition(PATH[1])).toBe(0.5);
     expect(journeyPosition(stop('x', 'x', -1, -1))).toBe(0.5);

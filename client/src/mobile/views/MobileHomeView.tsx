@@ -8,6 +8,8 @@ import { api } from '../../api';
 import ArtImage from '../../components/ArtImage';
 import { hybridMobileContentStyles } from '../../hybridPreview';
 import type { Album, ClientEntityId, HomeTopRated, LatestAlbum, Playlist, Track } from '../../types';
+import { RECAP_TITLE } from '../../recap/recap';
+import { RecapIcon } from '../../recap/recapIcons';
 import { phase2 } from '../../uiPhase2';
 import MobileSkeleton from '../components/MobileSkeleton';
 
@@ -15,6 +17,7 @@ type Props = {
   onOpenAlbum: (album: Album) => void;
   onOpenPlaylist: (playlistId: ClientEntityId) => void;
   onOpenBrowse: () => void;
+  onOpenRecap: () => void;
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
   /** True only once the library is known to hold no tracks: shows the no-music picture. */
   noMusic?: boolean;
@@ -115,6 +118,7 @@ export default function MobileHomeView({
   onOpenAlbum,
   onOpenPlaylist,
   onOpenBrowse,
+  onOpenRecap,
   onPlayTrack,
   noMusic = false,
 }: Props) {
@@ -151,17 +155,28 @@ export default function MobileHomeView({
         <p style={hybridMobileContentStyles.pageBody}>
           Fresh additions, trusted favorites, and familiar rotations from your library.
         </p>
-        <button
-          type="button"
-          disabled={loading}
-          style={{
-            ...hybridMobileContentStyles.secondaryAction,
-            ...(loading ? hybridMobileContentStyles.disabled : {}),
-          }}
-          onClick={() => setRefreshKey(current => current + 1)}
-        >
-          Refresh
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            disabled={loading}
+            style={{
+              ...hybridMobileContentStyles.secondaryAction,
+              ...(loading ? hybridMobileContentStyles.disabled : {}),
+            }}
+            onClick={() => setRefreshKey(current => current + 1)}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            aria-label={RECAP_TITLE}
+            title={RECAP_TITLE}
+            style={{ ...hybridMobileContentStyles.secondaryAction, width: 44, padding: 0 }}
+            onClick={onOpenRecap}
+          >
+            <RecapIcon size={20} />
+          </button>
+        </div>
       </header>
 
       {loading ? <MobileSkeleton variant="poster" count={6} /> : null}

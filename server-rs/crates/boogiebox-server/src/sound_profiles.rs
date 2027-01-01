@@ -1438,28 +1438,7 @@ pub struct SoundsLike {
     pub tracks: Vec<(boogiebox_db::sound_profiles::SoundCandidate, f32)>,
 }
 
-/// A song's title without version suffixes, folded: "Phose (Original Mix)", "Phose [Remastered]" and
-/// "Phose - Radio Edit" are all "phose". Brackets the title starts with belong to it: "(I've Had) The Time"; a title that is
-/// only brackets has no key.
-pub fn title_key(title: &str) -> String {
-    let title = title.trim_start();
-    let from = if title.starts_with(['(', '[']) {
-        match title.find([')', ']']) {
-            Some(close) if !title[close + 1..].trim().is_empty() => close + 1,
-            _ => return String::new(),
-        }
-    } else {
-        0
-    };
-    let rest = &title[from..];
-    let cut = rest
-        .find(['(', '['])
-        .into_iter()
-        .chain(rest.find(" - "))
-        .min()
-        .map_or(title.len(), |at| from + at);
-    boogiebox_db::editions::folded(&title[..cut])
-}
+pub use boogiebox_db::editions::title_key;
 
 /// The artist a per-artist cap counts: the credited name, folded ("André Moret" = "Andre Moret"), else the id.
 pub(crate) fn artist_key(c: &boogiebox_db::sound_profiles::SoundCandidate) -> String {

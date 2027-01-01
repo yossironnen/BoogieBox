@@ -2061,7 +2061,7 @@ pub fn user_revision(conn: &Connection, user_id: &str) -> rusqlite::Result<i64> 
 
 /// A track's original year: its album's (the edition group's earliest, refreshed each scan), else its own
 /// original-year tag, else its year.
-const ORIGINAL_YEAR: &str =
+pub(crate) const ORIGINAL_YEAR: &str =
     "COALESCE((SELECT NULLIF(oy.original_year, 0) FROM albums oy WHERE oy.id = t.album_id),
     NULLIF(t.original_year, 0), NULLIF(t.year, 0))";
 

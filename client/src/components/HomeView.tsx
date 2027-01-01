@@ -8,6 +8,8 @@ import { api } from '../api';
 import { useHomeData } from '../hooks/useHomeData';
 import { homeSnapshot, invalidateHomeData, updateHomeData } from '../homeCache';
 import { useScanActivityRefresh } from '../hooks/useScanActivityRefresh';
+import { RECAP_TITLE } from '../recap/recap';
+import { RecapIcon } from '../recap/recapIcons';
 import type { Album, LatestAlbum, Artist, ClientEntityId, Genre, HomeGenreSummary, Library, ListeningDay, Stats, Track, Playlist, PlaylistTrack, HomeTopRated, UserListening } from '../types';
 import type { EntityId } from '../entityId';
 import { HYBRID_ARTWORK_HOVER, hybridHomeStyles } from '../hybridPreview';
@@ -1484,9 +1486,11 @@ function DailyListeningBars({ seconds, labels }: { seconds: number[]; labels: st
 function BoogieStatsCard({
   hybridDesign,
   onOpenArtist,
+  onOpenRecap,
 }: {
   hybridDesign: boolean;
   onOpenArtist: (artist: Artist) => void;
+  onOpenRecap?: () => void;
 }) {
   const [rangeDays, setRangeDays] = useState<BoogieRangeDays>(30);
   const [boogieTransitionKey, setBoogieTransitionKey] = useState(0);
@@ -1544,6 +1548,11 @@ function BoogieStatsCard({
       })}
     </div>
   );
+  const recapButton = onOpenRecap && (
+    <button type="button" className="icon-action-btn" data-tip={RECAP_TITLE} aria-label={RECAP_TITLE} style={H.recapButton} onClick={onOpenRecap}>
+      <RecapIcon size={18} />
+    </button>
+  );
 
   return (
     <WidgetCard
@@ -1552,7 +1561,7 @@ function BoogieStatsCard({
       titleClassName="boogie-title"
       hero
       hybridDesign={hybridDesign}
-      headerExtra={rangePicker}
+      headerExtra={<>{rangePicker}{recapButton}</>}
     >
       <div
         className="boogie-panel"
@@ -2072,6 +2081,7 @@ export default function HomeView({
   onOpenPlaylists,
   onPlayPlaylist,
   onOpenFavourites,
+  onOpenRecap,
   hybridDesign = false,
 }: {
   stats: Stats | null;
@@ -2086,6 +2096,8 @@ export default function HomeView({
   onOpenPlaylist: (playlistId: EntityId) => void;
   onPlayTrack: (track: Track, allTracks?: Track[]) => void;
   /** Opens the Playlists view (Home "See all"). */
+  /** Opens the Listening recap (button in "Let's Boogie!"). */
+  onOpenRecap?: () => void;
   onOpenPlaylists: () => void;
   /** Plays a playlist's tracks as a playlist queue. */
   onPlayPlaylist: (playlist: Playlist, tracks: PlaylistTrack[]) => void;
@@ -2132,7 +2144,7 @@ export default function HomeView({
               />
             </WidgetCard>
 
-            <BoogieStatsCard hybridDesign={hybridDesign} onOpenArtist={onOpenArtist} />
+            <BoogieStatsCard hybridDesign={hybridDesign} onOpenArtist={onOpenArtist} onOpenRecap={onOpenRecap} />
 
             <WidgetCard title="Listening activity" headerless hybridDesign={hybridDesign}>
               <PlaybackActivityWidget onPlayTrack={onPlayTrack} onOpenArtist={onOpenArtist} />
@@ -3018,7 +3030,13 @@ const H: Record<string, React.CSSProperties> = {
   boogieRangeGroup: {
     display: 'flex',
     alignItems: 'center',
-    gap: 6,
+    gap: 4,
+  },
+  // Narrow, so the card's title stays on one line.
+  recapButton: {
+    width: 30,
+    height: 30,
+    flexShrink: 0,
   },
   boogieMetricsRow: {
     display: 'grid',

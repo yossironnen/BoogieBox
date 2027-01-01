@@ -60,6 +60,8 @@ Important server modules:
 - `src/beat_grid.rs`: beat-grid detection used for BoogieMix transitions.
 - `src/mix_priority_gate.rs`: BoogieMix job priority/concurrency gating.
 - `src/story_image.rs`: BoogieMix story image generation.
+- `src/share_image.rs`: what the downloadable PNGs share: embedded font, colours, cached covers, encoding.
+- `src/recap.rs`, `src/recap_image.rs`: Listening recap: a daily check that stores finished years in `listening_recaps`, and the recap as a PNG (`/api/user/recap*`). The numbers are worked out in `boogiebox-db/src/recap.rs`.
 - `src/deep_analysis.rs`: optional BoogieMix deep-analysis queueing and status. The Python worker runs madmom (key + beat grid in one process, `madmom_runner.py`) beside the stem separation when the CPU has cores to spare.
 - `src/demucs_host.rs`: with a GPU, one resident Demucs process per running analysis (model loaded once; idle 5 min, replaced after 500 requests); the worker's separation requests are checked and relayed to it over stdio.
 - `src/sound_profiles.rs`: Deep Analysis 2.0 sound profiles (PANNs embeddings in `track_sound_profiles`): background lane, in-memory index, Sounds Like This / Sound Radio, library similarity percentiles, and the sound term in the BoogieMix order.
@@ -101,6 +103,7 @@ Important client modules:
 - `client/src/remote/`: Play On: `usePlayOn` orchestration, per-browser playback target, shared SSE stream (`/api/remote/events`), `remoteBridge` mapping `PlayerState` changes to server actions, output picker, and takeover prompt.
 - `client/src/audio/`: Web Audio EQ model, Vinyl Mode effects engine, volume levelling gain, and the sleep timer.
 - `client/src/hooks/`: shared data hooks (Home data, deep-analysis status, scan activity, adaptive accent, keyboard shortcuts, backup health, smart playlist re-checks).
+- `client/src/recap/`: Listening recap: data and actions (`useRecap`), the parts both pages share, and the desktop page; the phone page is `mobile/views/MobileRecapView`.
 - `client/src/smartPlaylistRules.ts`: smart playlist rule model, validation and wording, shared by the desktop and mobile editors.
 - `client/src/playlistImport.ts`: M3U/M3U8 import helpers.
 - `client/src/activity/`: Activity feed (SSE with polling fallback) and the web player heartbeat.

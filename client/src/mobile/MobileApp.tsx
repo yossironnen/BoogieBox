@@ -15,6 +15,7 @@ import { isRadioTrackId } from '../radioStations';
 import MobileHomeView from './views/MobileHomeView';
 import MobileNowPlayingView from './views/MobileNowPlayingView';
 import MobilePlaylistsView from './views/MobilePlaylistsView';
+import MobileRecapView from './views/MobileRecapView';
 import MobileSearchView from './views/MobileSearchView';
 import MobileConfirmationSheet from './components/MobileConfirmationSheet';
 import { hybridMobileShellStyles } from '../hybridPreview';
@@ -25,6 +26,8 @@ import { usePlayOnContext } from '../remote/usePlayOn';
 /** Mobile App is part of this module's public API. */
 export default function MobileApp(props: MobileSharedProps) {
   const [tab, setTab] = useState<MobileTabId>('home');
+  /** The Listening recap covers Home until Back, or Home is tapped again. */
+  const [recapOpen, setRecapOpen] = useState(false);
   const [browseSelection, setBrowseSelection] = useState<MobileBrowseSelection>({ artist: null, album: null, tracks: [] });
   const [playlistSelection, setPlaylistSelection] = useState<MobilePlaylistSelection>({ playlist: null, tracks: [] });
   const [playbackSnapshot, setPlaybackSnapshot] = useState<PlaybackSnapshot | null>(props.playbackSnapshot);
@@ -82,7 +85,7 @@ export default function MobileApp(props: MobileSharedProps) {
         </header>
       ) : null}
 
-      {tab === 'home' && (
+      {tab === 'home' && !recapOpen && (
         <MobileHomeView
           noMusic={props.stats?.total_tracks === 0}
           onOpenAlbum={(album) => {
@@ -95,6 +98,21 @@ export default function MobileApp(props: MobileSharedProps) {
             setTab('playlists');
           }}
           onOpenBrowse={() => {
+            setTab('browse');
+          }}
+          onOpenRecap={() => setRecapOpen(true)}
+          onPlayTrack={(track, allTracks) => props.onPlayTrack(track, allTracks)}
+        />
+      )}
+      {tab === 'home' && recapOpen && (
+        <MobileRecapView
+          onBack={() => setRecapOpen(false)}
+          onOpenArtist={(artist) => {
+            setBrowseSelection({ artist, album: null, tracks: [] });
+            setTab('browse');
+          }}
+          onOpenAlbum={(album) => {
+            setBrowseSelection({ artist: null, album, tracks: [] });
             setTab('browse');
           }}
           onPlayTrack={(track, allTracks) => props.onPlayTrack(track, allTracks)}
@@ -205,7 +223,13 @@ export default function MobileApp(props: MobileSharedProps) {
           }}
         />
       ) : null}
-      <MobileTabBar activeTab={tab} onChange={setTab} />
+      <MobileTabBar
+        activeTab={tab}
+        onChange={(next) => {
+          if (next === 'home' && tab === 'home') setRecapOpen(false);
+          setTab(next);
+        }}
+      />
       {takeover ? (
         <MobileConfirmationSheet
           open

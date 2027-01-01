@@ -6,6 +6,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { SAVE_AS_PLAYLIST_LABEL, saveAsPlaylist, savedAsPlaylistText } from '../saveAsPlaylist';
 import MobileBottomSheet from '../mobile/components/MobileBottomSheet';
 import { hybridControlStyles } from '../hybridPreview';
 import { isLibraryTrackId } from '../radioStations';
@@ -23,23 +24,16 @@ export const JOURNEY_END_NO_PROFILE = 'That song has no sound profile yet. Pick 
 export const JOURNEY_SAME_SONG = 'Pick a different song to travel to.';
 export const JOURNEY_PLAY_LABEL = 'Play journey';
 export const JOURNEY_QUEUE_LABEL = 'Add to queue';
-export const JOURNEY_SAVE_LABEL = 'Save as playlist';
 export const JOURNEY_CHANGE_LABEL = 'Change destination';
 export const JOURNEY_LENGTHS = [15, 25, 40] as const;
 const DEFAULT_LENGTH = 25;
 const SEARCH_DELAY_MS = 250;
 const SEARCH_LIMIT = 20;
 const QUEUE_SUGGESTIONS = 8;
-const SAVE_ATTEMPTS = 20;
-const NAME_TAKEN = /already exists/i;
 
 export function journeyPlaylistName(start: Track, end: Track): string {
   const name = (t: Track) => t.title || t.file_name || 'Untitled';
   return `Journey: ${name(start)} → ${name(end)}`;
-}
-
-export function journeySavedText(name: string): string {
-  return `Saved as playlist “${name}”.`;
 }
 
 type Phase = 'pick' | 'loading' | 'ready' | 'no_profile_start' | 'error';
@@ -221,19 +215,8 @@ export default function JourneyPanel({ request, variant, queue, onPlay, onQueue,
     setSaving(true);
     setSaveError('');
     try {
-      const base = journeyPlaylistName(first, last);
-      // The same two ends again: "(2)", "(3)", … until a name is free.
-      for (let n = 1; n <= SAVE_ATTEMPTS; n += 1) {
-        const name = n === 1 ? base : `${base} (${n})`;
-        try {
-          const playlist = await api.playlists.create(name);
-          await api.playlists.addTracks(playlist.id, stops.map((t) => t.id));
-          setSaved(journeySavedText(name));
-          return;
-        } catch (e) {
-          if (!NAME_TAKEN.test(errorText(e)) || n === SAVE_ATTEMPTS) throw e;
-        }
-      }
+      const name = await saveAsPlaylist(journeyPlaylistName(first, last), stops.map((t) => t.id));
+      setSaved(savedAsPlaylistText(name));
     } catch (e) {
       setSaveError(errorText(e));
     } finally {
@@ -325,7 +308,7 @@ export default function JourneyPanel({ request, variant, queue, onPlay, onQueue,
           disabled={!stops.length || saving || Boolean(saved)}
           onClick={() => { void save(); }}
         >
-          <SaveIcon />{JOURNEY_SAVE_LABEL}
+          <SaveIcon />{SAVE_AS_PLAYLIST_LABEL}
         </button>
         <button
           type="button"

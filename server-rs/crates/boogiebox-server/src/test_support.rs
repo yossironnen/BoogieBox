@@ -126,6 +126,26 @@ fn _assert_ffmpeg_helper_still_exists() -> bool {
     ffmpeg::ffmpeg_available()
 }
 
+/// `plays` plays of one 100-second song by user `user_id` on `<year>-03-01`, ten minutes apart.
+pub fn seed_recap_plays(pool: &DbPool, user_id: &str, year: &str, plays: u32) {
+    let conn = pool.lock().expect("db");
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO libraries(id, path, name) VALUES ('recap-lib', '/music', 'Lib');
+         INSERT OR IGNORE INTO artists(id, name) VALUES ('recap-artist', 'Artist');
+         INSERT OR IGNORE INTO tracks(id, library_id, artist_id, title, file_path, duration)
+           VALUES ('recap-track', 'recap-lib', 'recap-artist', 'Track', '/music/a.mp3', 100);",
+    )
+    .expect("seed track");
+    for i in 0..plays {
+        conn.execute(
+            "INSERT INTO play_history(id, user_id, track_id, played_at)
+             VALUES (?1, ?2, 'recap-track', datetime(?3 || '-03-01 10:00:00', ?4 || ' minutes'))",
+            params![Uuid::now_v7().to_string(), user_id, year, i * 10],
+        )
+        .expect("seed play");
+    }
+}
+
 /// Sends a request through `app` and returns the response with its body already collected,
 /// so callers can inspect `status()` and parse the body without repeating the `oneshot` +
 /// `to_bytes` boilerplate in every test.

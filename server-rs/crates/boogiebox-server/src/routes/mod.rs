@@ -20,6 +20,7 @@ pub mod playback_routes;
 pub mod playlist_routes;
 pub mod provider_routes;
 pub mod radio_routes;
+pub mod recap_routes;
 pub mod remote_routes;
 pub mod remote_session_routes;
 pub mod scrobble_routes;

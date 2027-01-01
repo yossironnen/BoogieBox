@@ -93,6 +93,8 @@ native.rs — desktop Hi-Res engine links (`POST /api/native/stream-tokens`, `/m
 upnp/ — UPnP AV control point (XML, device descriptions, SOAP, SSDP discovery, DIDL helpers)  
 remote/ — Play On: RemoteManager, renderer registry, media tokens (`/media/r/{token}`), queue, per-renderer session actors  
 subsonic/ — OpenSubsonic-compatible `/rest` API for third-party apps (auth via per-user Subsonic password or OpenSubsonic API key, XML/JSON rendering, browse/search/stream/scrobble, internet radio, jukebox via Play On, saved play queue, scan status/start, transcode offsets; LAN-only)  
+recap.rs — Listening recap: daily check that keeps finished years (`/api/user/recap`, computed in `boogiebox-db/src/recap.rs`)  
+recap_image.rs / story_image.rs — downloadable PNGs (recap, BoogieMix story); shared font, colours and covers in share_image.rs  
 plays.rs — shared play hub: now-playing list (web, Play On, Subsonic), play started/finished events, scrobble threshold  
 backup.rs — scheduled/on-demand backups, live restore, first-run restore, `--list-backups`/`--restore` CLI  
 logs.rs — admin Logs view (list, page backwards, follow, mask secrets; files named by key)  
@@ -121,6 +123,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `components/SettingsPage.tsx` — settings/admin surfaces  
 `components/ActivityView.tsx` — admin Activity page (desktop)  
 `activity/` — Activity feed (SSE + polling fallback), web player heartbeat, types, wording  
+`recap/` — Listening recap (desktop page + parts shared with `mobile/views/MobileRecapView`), its chart, clock and wording  
 `playQueue/` — saved play queue: restore paused after sign-in, saves, position beacons, pick-up from another device  
 `soundsLike/` — Sounds Like This, Sound Radio, Sound Journey panel, Smooth Order, playlist Suggestions (desktop + mobile)  
 `components/SettingsNav.tsx` — Settings section list in the left bar (Personal/Server/System, Advanced drill-down with status hints) + settings search  
@@ -173,7 +176,7 @@ upnp_renderers, remote_sessions
 subsonic_credentials, subsonic_stars, subsonic_play_queues, user_track_stats  
 scrobble_accounts, scrobble_queue, internet_radio_stations  
 activity_events  
-user_saved_eq, track_popularity  
+user_saved_eq, track_popularity, listening_recaps  
 settings, user_settings, provider_usage_stats  
 
 Fresh databases are music-only. Upgrade migrations remove legacy movie/TV/video tables and settings.  

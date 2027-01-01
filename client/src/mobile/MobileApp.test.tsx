@@ -50,13 +50,25 @@ vi.mock('./views/MobileNowPlayingView', () => ({
 }));
 
 vi.mock('./views/MobileHomeView', () => ({
-  default: ({ onOpenAlbum, onOpenPlaylist, onOpenBrowse, onPlayTrack }: any) => (
+  default: ({ onOpenAlbum, onOpenPlaylist, onOpenBrowse, onOpenRecap, onPlayTrack }: any) => (
     <div>
       home-view
       <button onClick={() => onOpenAlbum({ id: 'a1', title: 'Album' })}>home-album</button>
       <button onClick={() => onOpenPlaylist('p9')}>home-playlist</button>
       <button onClick={onOpenBrowse}>home-browse</button>
+      <button onClick={onOpenRecap}>home-recap</button>
       <button onClick={() => onPlayTrack({ id: 'home-track' }, [])}>home-play</button>
+    </div>
+  ),
+}));
+
+vi.mock('./views/MobileRecapView', () => ({
+  default: ({ onBack, onOpenArtist, onOpenAlbum }: any) => (
+    <div>
+      recap-view
+      <button onClick={onBack}>recap-back</button>
+      <button onClick={() => onOpenArtist({ id: 'ar1', name: 'Artist' })}>recap-artist</button>
+      <button onClick={() => onOpenAlbum({ id: 'a1', title: 'Album' })}>recap-album</button>
     </div>
   ),
 }));
@@ -194,5 +206,25 @@ describe('MobileApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /Quick rate/i }));
     expect(setTrackRating).toHaveBeenCalledWith('1', 4);
   });
-});
 
+  it('opens the Listening recap from Home and finds the way back', () => {
+    render(<MobileApp {...createProps()} />);
+    const home = () => screen.getByRole('button', { name: 'Home' });
+    fireEvent.click(screen.getByText('home-recap'));
+    expect(screen.getByText('recap-view')).toBeInTheDocument();
+    expect(screen.queryByText('home-view')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('recap-back'));
+    expect(screen.getByText('home-view')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('home-recap'));
+    for (const open of ['recap-artist', 'recap-album']) {
+      fireEvent.click(screen.getByText(open));
+      expect(screen.getByText('browse-view')).toBeInTheDocument();
+      // Home returns to the recap it was opened from; a second tap leaves it.
+      fireEvent.click(home());
+      expect(screen.getByText('recap-view')).toBeInTheDocument();
+    }
+    fireEvent.click(home());
+    expect(screen.getByText('home-view')).toBeInTheDocument();
+  });
+});

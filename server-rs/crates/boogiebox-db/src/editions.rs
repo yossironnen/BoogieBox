@@ -58,6 +58,29 @@ pub fn folded(text: &str) -> String {
     copy_title_key(text)
 }
 
+/// A song's title without version suffixes, folded: "Phose (Original Mix)", "Phose [Remastered]" and
+/// "Phose - Radio Edit" are all "phose". Brackets the title starts with belong to it: "(I've Had) The Time"; a title that is
+/// only brackets has no key.
+pub fn title_key(title: &str) -> String {
+    let title = title.trim_start();
+    let from = if title.starts_with(['(', '[']) {
+        match title.find([')', ']']) {
+            Some(close) if !title[close + 1..].trim().is_empty() => close + 1,
+            _ => return String::new(),
+        }
+    } else {
+        0
+    };
+    let rest = &title[from..];
+    let cut = rest
+        .find(['(', '['])
+        .into_iter()
+        .chain(rest.find(" - "))
+        .min()
+        .map_or(title.len(), |at| from + at);
+    folded(&title[..cut])
+}
+
 /// What makes two same-titled albums different releases (decision E1): the MusicBrainz release id, else the
 /// version tag, else nothing.
 pub fn edition_key(release_id: Option<&str>, version: Option<&str>) -> String {

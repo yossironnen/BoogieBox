@@ -151,6 +151,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - Genre Galaxy visualizes relationships between your favorite genres and artists
 - Artist bios, top songs and similar artists from MusicBrainz, ListenBrainz, Wikipedia and TheAudioDB
 - Personalized home screen: pick up the album you were last playing, your listening streaks and daily listening time, top artist, recent albums, and recommendations
+- Listening recap shows a year or a month of your listening: top artists, albums, songs and genres, listening time and streaks. Play the top songs, save them as a playlist, or save the recap as an image
 
 ### 📱 Mobile Friendly
 
@@ -205,6 +206,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 | Volume Levelling (ReplayGain) | ✅ |
 | Backup & Restore | ✅ |
 | BoogieMix AI Mixing (experimental!) | ✅ |
+| Listening Recap | ✅ |
 | Genre Galaxy | ✅ |
 | Mobile Interface | ✅ |
 | DLNA/UPnP Streaming | ✅ |
