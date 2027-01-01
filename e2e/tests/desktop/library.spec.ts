@@ -137,6 +137,14 @@ test.describe('scan safety', () => {
 
   const keptWarning = (page: Page) => page.getByRole('alert').filter({ hasText: /tracks? kept:/ })
 
+  // These tests scan by hand; the watcher would add scans of its own for every folder moved.
+  async function setWatch(page: Page, enabled: boolean) {
+    const [{ id }]: Array<{ id: string }> = await (await page.request.get('/api/libraries')).json()
+    expect((await page.request.put(`/api/libraries/${id}/watch`, { data: { enabled } })).ok()).toBe(true)
+  }
+  test.beforeEach(async ({ page }) => setWatch(page, false))
+  test.afterEach(async ({ page }) => setWatch(page, true))
+
   test.afterAll(() => {
     if (fs.existsSync(offlineDir) && !fs.existsSync(MUSIC_DIR)) fs.renameSync(offlineDir, MUSIC_DIR)
     for (const { from, to } of heldDirs) if (fs.existsSync(to) && !fs.existsSync(from)) fs.renameSync(to, from)

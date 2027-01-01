@@ -81,6 +81,7 @@ BoogieBox is organized around a Rust backend, React client, Tauri desktop shell,
 | `server-rs/crates/boogiebox-server/src/lib.rs` | `AppState`, route mounting, setup and database-switch flow. |
 | `server-rs/crates/boogiebox-server/src/routes/` | API route groups. |
 | `server-rs/crates/boogiebox-server/src/scanner.rs` | Music scanning (with the offline-folder guard and mass-removal brake). |
+| `server-rs/crates/boogiebox-server/src/library_watcher.rs` | Finds changed library folders and queues scans of just those. |
 | `server-rs/crates/boogiebox-server/src/loudness_analysis.rs` | Volume levelling measurements. |
 | `server-rs/crates/boogiebox-server/src/backup.rs` | Backups, restores, and the backup CLI. |
 | `server-rs/crates/boogiebox-server/src/logs.rs` | Admin Logs view (list, page, follow, mask secrets). |

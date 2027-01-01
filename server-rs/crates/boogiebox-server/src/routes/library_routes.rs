@@ -45,6 +45,7 @@ pub fn library_router(state: SharedState) -> Router {
             "/api/libraries/{id}/scan-jobs",
             get(library_scan_jobs_handler),
         )
+        .route("/api/libraries/{id}/watch", put(set_watch_handler))
         .route("/api/scan-jobs/active", get(active_scan_jobs_handler))
         .route("/api/scan-jobs/{job_id}", get(scan_job_handler))
         .route("/api/schedules", get(list_schedules_handler))
@@ -108,6 +109,11 @@ struct AddFolderRequest {
 struct ScheduleRequest {
     enabled: Option<bool>,
     frequency_hours: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WatchRequest {
+    enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -273,6 +279,21 @@ async fn enqueue_scan_handler(
         }
         (StatusCode::OK, Json(Response { job_id })).into_response()
     })
+    .unwrap_or_else(map_job_error)
+}
+
+/// Switches scanning changed folders by itself on or off for one library.
+async fn set_watch_handler(
+    State(state): State<SharedState>,
+    _user: LibraryManager,
+    Path(id): Path<String>,
+    Json(payload): Json<WatchRequest>,
+) -> impl IntoResponse {
+    with_db(state, move |conn| {
+        boogiebox_db::folder_scan::set_library_watch(conn, &coerce_entity_id(&id), payload.enabled)
+    })
+    .await
+    .map(|_| (StatusCode::OK, Json(OkResponse { ok: true })).into_response())
     .unwrap_or_else(map_job_error)
 }
 
@@ -1388,6 +1409,43 @@ mod route_tests {
         )
         .await;
         assert_eq!(missing_status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn watching_a_library_can_be_switched_off_by_library_managers_only() {
+        let (app, pool) = new_test_app_with_pool("library-watch");
+        let admin = seed_admin_session(&pool, "admin1");
+        let user = crate::test_support::seed_user_session(&pool, "user1");
+        pool.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO libraries(id, path, name) VALUES('lib-w', 'D:\\W', 'W')",
+                [],
+            )
+            .unwrap();
+        let put = |cookie: &str, id: &str| {
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/libraries/{id}/watch"))
+                .header("cookie", cookie)
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"enabled":false}"#))
+                .unwrap()
+        };
+        assert_eq!(
+            send(app.clone(), put(&user, "lib-w")).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(app.clone(), put(&admin, "nope")).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(app.clone(), put(&admin, "lib-w")).await.0,
+            StatusCode::OK
+        );
+        let libraries = boogiebox_db::music::list_libraries(&pool.lock().unwrap()).unwrap();
+        assert!(!libraries[0].watch_enabled);
     }
 
     #[tokio::test]

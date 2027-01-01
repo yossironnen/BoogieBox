@@ -446,6 +446,7 @@ export const api = {
     addFolder: (id: ApiEntityId, path: string) => post<Library>(`/libraries/${id}/folders`, { path }),
     removeFolder: (id: ApiEntityId, folderId: ApiEntityId) => del<Library>(`/libraries/${id}/folders/${folderId}`),
     scan: (id: ApiEntityId) => post<{ jobId: ApiEntityId }>(`/libraries/${id}/scan`),
+    setWatch: (id: ApiEntityId, enabled: boolean) => put<{ ok: boolean }>(`/libraries/${id}/watch`, { enabled }),
     scanJobs: (id: ApiEntityId) => get<ScanJob[]>(`/libraries/${id}/scan-jobs`),
     removeMissingTracks: (id: ApiEntityId) =>
       post<{ removed: number; unchecked: number }>(`/libraries/${id}/remove-missing-tracks`),

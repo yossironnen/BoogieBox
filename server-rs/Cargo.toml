@@ -8,7 +8,7 @@ resolver = "2"
 [workspace.package]
 edition = "2021"
 license = "UNLICENSED"
-version = "0.9.273"
+version = "0.9.277"
 
 [workspace.dependencies]
 axum = "0.8"
@@ -21,6 +21,7 @@ ab_glyph = "0.2"
 aes-gcm = "0.11"
 libc = "0.2"
 md-5 = "0.11"
+notify = { version = "9.0.1", default-features = false }
 pbkdf2 = "0.13"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "stream"] }

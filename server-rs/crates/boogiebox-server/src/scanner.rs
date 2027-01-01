@@ -2,11 +2,12 @@
 
 use crate::{tag_bag::TagBag, DbPool};
 use boogiebox_db::{
-    jobs::{ClaimedScanJob, JobError, ScannedTrackInput},
+    folder_scan::{ScanScope, ScopeFilter},
+    jobs::{scan_path_identity, ClaimedScanJob, JobError, PruneGuard, ScannedTrackInput},
     music::EntityId,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -106,12 +107,28 @@ pub fn spawn_scan_jobs(state: crate::post_scan::PostScanState, jobs: Vec<EntityI
 }
 
 async fn run_pending_scan(state: crate::post_scan::PostScanState, target_job_id: Option<EntityId>) {
-    let db = state.db.clone();
-    let result =
-        tokio::task::spawn_blocking(move || run_one_pending_scan_blocking(&db, target_job_id))
-            .await;
-    if let Err(err) = result {
-        tracing::error!("Rust scan worker task failed: {err}");
+    loop {
+        let db = state.db.clone();
+        let target = target_job_id.clone();
+        let result =
+            tokio::task::spawn_blocking(move || run_one_pending_scan_blocking(&db, target)).await;
+        match result {
+            Ok(Ok(ScanRun::Waiting)) => {
+                tokio::select! {
+                    _ = state.cancel.cancelled() => return,
+                    _ = tokio::time::sleep(SAME_LIBRARY_WAIT) => {}
+                }
+            }
+            Ok(Ok(ScanRun::Finished)) => break,
+            Ok(Err(err)) => {
+                tracing::error!("Scan could not run: {err}");
+                break;
+            }
+            Err(err) => {
+                tracing::error!("Rust scan worker task failed: {err}");
+                break;
+            }
+        }
     }
     // Started on its own: a follow-up job can take many minutes, and the next library's scan must not wait
     // for it.
@@ -190,20 +207,37 @@ async fn run_scheduler_tick(state: &crate::post_scan::PostScanState) {
     }
 }
 
+/// How often a queued scan looks whether the library's running scan is done.
+const SAME_LIBRARY_WAIT: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScanRun {
+    /// The scan ran, or there was nothing (left) to run.
+    Finished,
+    /// The job is still queued behind another scan of the same library.
+    Waiting,
+}
+
 fn run_one_pending_scan_blocking(
     db: &DbPool,
     target_job_id: Option<EntityId>,
-) -> Result<(), JobError> {
+) -> Result<ScanRun, JobError> {
     let claimed = {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
         boogiebox_db::jobs::recover_stale_scan_jobs(&conn, 60)?;
         match &target_job_id {
-            Some(job_id) => boogiebox_db::jobs::claim_scan_job(&conn, job_id)?,
+            Some(job_id) => {
+                let claimed = boogiebox_db::jobs::claim_scan_job(&conn, job_id)?;
+                if claimed.is_none() && boogiebox_db::jobs::is_scan_pending(&conn, job_id)? {
+                    return Ok(ScanRun::Waiting);
+                }
+                claimed
+            }
             None => boogiebox_db::jobs::claim_next_scan_job(&conn)?,
         }
     };
     let Some(claimed) = claimed else {
-        return Ok(());
+        return Ok(ScanRun::Finished);
     };
 
     let result = scan_music_library(db, &claimed);
@@ -224,7 +258,7 @@ fn run_one_pending_scan_blocking(
             }
         }
     }
-    Ok(())
+    Ok(ScanRun::Finished)
 }
 
 fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobError> {
@@ -236,8 +270,25 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         boogiebox_db::editions::merge_spelling_variants(&conn)?;
         boogiebox_db::credits::CreditContext::load_for_library(&conn, &claimed.library_id)?
     };
-    let files = discover_audio_files(&claimed.folders, &mut counters);
+    let files = match &claimed.scopes {
+        Some(scopes) => discover_scoped_files(&claimed.folders, scopes, &mut counters),
+        None => discover_audio_files(&claimed.folders, &mut counters),
+    };
     counters.files_found = files.len() as i64;
+    let guard = PruneGuard {
+        protected_prefixes: counters
+            .unavailable_roots
+            .iter()
+            .chain(&counters.failed_dirs)
+            .map(|path| boogiebox_db::jobs::normalize_scan_path(path))
+            .collect(),
+        brake_min_tracks: prune_brake_min_tracks(),
+        scope: claimed.scopes.as_deref().map(ScopeFilter::new),
+    };
+    let seen_paths: HashSet<String> = files
+        .iter()
+        .map(|path| scan_path_identity(&path.to_string_lossy()))
+        .collect();
 
     {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
@@ -263,17 +314,19 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
             tracing::info!("Scan matched {moved} track(s) renamed by letter case only");
         }
     }
+    let moved = adopt_moved_files(db, &claimed.library_id, &files, &seen_paths, &guard)?;
+    if moved > 0 {
+        tracing::info!("Scan matched {moved} moved or renamed file(s) to their tracks");
+    }
 
     // Parse and write in small batches so UNC scans show steady progress instead of waiting
     // for every remote file read to finish before files_scanned can move.
     const PROGRESS_BATCH: usize = 100;
-    let mut seen_paths = std::collections::HashSet::with_capacity(files.len());
     for chunk in files.chunks(PROGRESS_BATCH) {
         let parsed = chunk
             .iter()
             .map(|path| {
                 let path_string = path.to_string_lossy().into_owned();
-                seen_paths.insert(boogiebox_db::jobs::scan_path_identity(&path_string));
                 (path_string, build_track_input(&claimed.library_id, path))
             })
             .collect::<Vec<_>>();
@@ -322,15 +375,6 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
         // Lock is released here between batches, allowing other handlers to proceed.
     }
 
-    let guard = boogiebox_db::jobs::PruneGuard {
-        protected_prefixes: counters
-            .unavailable_roots
-            .iter()
-            .chain(&counters.failed_dirs)
-            .map(|path| boogiebox_db::jobs::normalize_scan_path(path))
-            .collect(),
-        brake_min_tracks: prune_brake_min_tracks(),
-    };
     let conn = db.lock().unwrap_or_else(|p| p.into_inner());
     // A cancel that landed after the last batch must stop the prune too; holding the lock from here to
     // `mark_scan_done` keeps a later cancel out until the job is finished.
@@ -339,7 +383,13 @@ fn scan_music_library(db: &DbPool, claimed: &ClaimedScanJob) -> Result<(), JobEr
     }
     let outcome =
         boogiebox_db::jobs::prune_missing_tracks(&conn, &claimed.library_id, &seen_paths, &guard)?;
-    record_prune_outcome(&conn, &claimed.library_id, &mut counters, &outcome)?;
+    record_prune_outcome(
+        &conn,
+        &claimed.library_id,
+        &mut counters,
+        &outcome,
+        claimed.scopes.is_some(),
+    )?;
     boogiebox_db::jobs::prune_orphaned_music_entities(&conn)?;
     let split = boogiebox_db::editions::split_tagged_editions(&conn)?;
     if split > 0 {
@@ -367,6 +417,7 @@ fn record_prune_outcome(
     library_id: &EntityId,
     counters: &mut ScanCounters,
     outcome: &boogiebox_db::jobs::PruneOutcome,
+    folders_only: bool,
 ) -> Result<(), JobError> {
     use boogiebox_db::jobs::{
         MISSING_KEPT_FOLDER_UNAVAILABLE, MISSING_KEPT_MASS_REMOVAL, MISSING_KEPT_UNREADABLE_FOLDER,
@@ -398,7 +449,166 @@ fn record_prune_outcome(
             outcome.kept_braked, outcome.total
         ));
     }
+    if folders_only {
+        // A folder scan knows nothing about the rest of the library, so it never lowers the count.
+        let known: i64 = conn.query_row(
+            "SELECT missing_kept FROM libraries WHERE id=?1",
+            [library_id],
+            |row| row.get(0),
+        )?;
+        if kept as i64 <= known {
+            return Ok(());
+        }
+    }
     boogiebox_db::jobs::set_library_missing_kept(conn, library_id, kept, reason)
+}
+
+/// Finds the tracks whose file was moved or renamed since the last scan and points them at the new place,
+/// so plays, ratings, playlists and analysis stay with the song. A file counts as the same when its size
+/// and name match, else its size and length plus its title and artist or, for the only such file, its
+/// folder. A file that fits several tracks is left alone. Returns how many tracks moved.
+fn adopt_moved_files(
+    db: &DbPool,
+    library_id: &EntityId,
+    files: &[PathBuf],
+    seen_paths: &HashSet<String>,
+    guard: &PruneGuard,
+) -> Result<usize, JobError> {
+    let (missing, stored_paths) = {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        let stored = boogiebox_db::jobs::library_track_paths(&conn, library_id)?;
+        let mut missing = Vec::new();
+        let mut stored_paths = HashSet::with_capacity(stored.len());
+        for (id, _, path) in stored {
+            let identity = scan_path_identity(&path);
+            if !seen_paths.contains(&identity) && guard.in_scope(&path) && !guard.protects(&path) {
+                missing.push(id);
+            }
+            stored_paths.insert(identity);
+        }
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        (
+            boogiebox_db::folder_scan::track_fingerprints(&conn, &missing)?,
+            stored_paths,
+        )
+    };
+    let mut missing_by_size: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (index, track) in missing.iter().enumerate() {
+        missing_by_size
+            .entry(track.file_size)
+            .or_default()
+            .push(index);
+    }
+    // New files the size of a missing track, each with the tracks it may be.
+    let candidates: Vec<(&PathBuf, &[usize])> = files
+        .iter()
+        .filter(|path| !stored_paths.contains(&scan_path_identity(&path.to_string_lossy())))
+        .filter_map(|path| {
+            let size = fs::metadata(path).ok()?.len() as i64;
+            Some((path, missing_by_size.get(&size)?.as_slice()))
+        })
+        .collect();
+
+    // By name first: that needs no look inside the files, however many moved.
+    let mut matches = Matches::default();
+    matches.settle(
+        candidates
+            .iter()
+            .enumerate()
+            .flat_map(|(file, (path, tracks))| {
+                let name = file_name_of(path);
+                tracks
+                    .iter()
+                    .filter(|track| file_name_of(Path::new(&missing[**track].file_path)) == name)
+                    .map(|track| (file, *track))
+                    .collect::<Vec<_>>()
+            }),
+        true,
+    );
+    let mut by_tags = Vec::new();
+    let mut by_folder = Vec::new();
+    for (file, (path, tracks)) in candidates.iter().enumerate() {
+        let left: Vec<usize> = tracks
+            .iter()
+            .copied()
+            .filter(|track| matches.is_open(file, *track))
+            .collect();
+        if left.is_empty() {
+            continue;
+        }
+        let Ok(input) = build_track_input(library_id, path) else {
+            continue;
+        };
+        for index in left {
+            let track = &missing[index];
+            if (input.duration - track.duration).abs() > 0.5 {
+                continue;
+            }
+            if input.title == track.title && input.artist == track.artist {
+                by_tags.push((file, index));
+            }
+            if path.parent() == Path::new(&track.file_path).parent() {
+                by_folder.push((file, index));
+            }
+        }
+    }
+    matches.settle(by_tags, true);
+    matches.settle(by_folder, false);
+
+    let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+    let mut moved = 0;
+    for (track, file) in matches.file_of_track {
+        let new_path = candidates[file].0.to_string_lossy();
+        if boogiebox_db::folder_scan::move_track_file(&conn, &missing[track].id, &new_path)? {
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+/// Which new file (by index) each missing track (by index) turned out to be.
+#[derive(Default)]
+struct Matches {
+    file_of_track: HashMap<usize, usize>,
+    files: HashSet<usize>,
+}
+
+impl Matches {
+    fn is_open(&self, file: usize, track: usize) -> bool {
+        !self.files.contains(&file) && !self.file_of_track.contains_key(&track)
+    }
+
+    /// Accepts the `(file, track)` pairs whose file fits no other track. A track several files fit takes the
+    /// first when they are `copies` of the same song, none otherwise.
+    fn settle(&mut self, pairs: impl IntoIterator<Item = (usize, usize)>, copies: bool) {
+        let pairs: Vec<(usize, usize)> = pairs
+            .into_iter()
+            .filter(|(file, track)| self.is_open(*file, *track))
+            .collect();
+        let mut tracks_of_file: HashMap<usize, usize> = HashMap::new();
+        let mut files_of_track: HashMap<usize, usize> = HashMap::new();
+        for (file, track) in &pairs {
+            *tracks_of_file.entry(*file).or_default() += 1;
+            *files_of_track.entry(*track).or_default() += 1;
+        }
+        for (file, track) in pairs {
+            if tracks_of_file[&file] == 1
+                && (copies || files_of_track[&track] == 1)
+                && self.is_open(file, track)
+            {
+                self.file_of_track.insert(track, file);
+                self.files.insert(file);
+            }
+        }
+    }
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Result of [`remove_missing_tracks`].
@@ -480,13 +690,62 @@ fn discover_audio_files(folders: &[String], counters: &mut ScanCounters) -> Vec<
             ));
             continue;
         }
-        collect_audio_files(root, &mut files, counters);
+        collect_audio_files(root, true, &mut files, counters);
     }
     files.sort_by_key(|path| path.to_string_lossy().to_ascii_lowercase());
     files
 }
 
-fn collect_audio_files(path: &Path, files: &mut Vec<PathBuf>, counters: &mut ScanCounters) {
+/// The audio files a folder scan looks at. A folder that is gone yields nothing, so its tracks are pruned,
+/// but only while the library folder above it is there and has something in it: an unmounted drive or a
+/// share that just went offline must not read as deleted music.
+fn discover_scoped_files(
+    folders: &[String],
+    scopes: &[ScanScope],
+    counters: &mut ScanCounters,
+) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for scope in scopes {
+        let Some(root) = folders
+            .iter()
+            .find(|folder| ScopeFilter::deep(folder).covers(&scope.path))
+        else {
+            // The library no longer has this folder; its tracks are the next full scan's business.
+            counters.failed_dirs.push(scope.path.clone());
+            continue;
+        };
+        let folder = Path::new(&scope.path);
+        match fs::symlink_metadata(folder) {
+            Ok(metadata) if metadata.is_dir() || folder == Path::new(root) => {
+                collect_audio_files(folder, scope.deep, &mut files, counters)
+            }
+            // A file or a link now sits there; scans never go through links.
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && has_entries(root) => {}
+            Err(err) => {
+                counters.errors += 1;
+                counters.unavailable_roots.push(root.clone());
+                counters.messages.push(format!(
+                    "{}: folder unavailable, its tracks were kept: {err}",
+                    scope.path
+                ));
+            }
+        }
+    }
+    files.sort_by_key(|path| path.to_string_lossy().to_ascii_lowercase());
+    files
+}
+
+fn has_entries(folder: &str) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some_and(|e| e.is_ok()))
+}
+
+fn collect_audio_files(
+    path: &Path,
+    deep: bool,
+    files: &mut Vec<PathBuf>,
+    counters: &mut ScanCounters,
+) {
     let read_dir = match fs::read_dir(path) {
         Ok(rd) => rd,
         Err(err) => {
@@ -524,7 +783,9 @@ fn collect_audio_files(path: &Path, files: &mut Vec<PathBuf>, counters: &mut Sca
             continue;
         }
         if metadata.is_dir() {
-            collect_audio_files(&entry_path, files, counters);
+            if deep {
+                collect_audio_files(&entry_path, true, files, counters);
+            }
         } else if metadata.is_file() && is_supported_audio_file(&entry_path) {
             files.push(entry_path);
         }
@@ -1745,7 +2006,7 @@ fn parse_leading_i64(value: &str) -> Option<i64> {
     number.parse().ok()
 }
 
-fn is_supported_audio_file(path: &Path) -> bool {
+pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| {
@@ -2546,6 +2807,195 @@ mod tests {
             }
         );
         assert_eq!(library_missing_kept(&db, &library_id), (0, None, 0));
+    }
+
+    /// A scanned library of `files` (path below the music folder, content).
+    fn scanned_library(prefix: &str, files: &[(&str, &str)]) -> (DbPool, PathBuf, EntityId) {
+        let (db, dir) = init_test_db(prefix);
+        let music = dir.join("music");
+        for (path, content) in files {
+            let path = music.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        let library_id = {
+            let conn = db.lock().unwrap();
+            create_library(
+                &conn,
+                CreateLibraryInput {
+                    folders: vec![music.to_string_lossy().into_owned()],
+                    name: Some(prefix.into()),
+                    library_type: None,
+                    scanner_profile: None,
+                    metadata_mode: None,
+                },
+            )
+            .unwrap()
+            .id
+        };
+        scan_once(&db, &library_id.to_string());
+        (db, music, library_id)
+    }
+
+    fn scan_folders(db: &DbPool, library_id: &EntityId, scopes: &[(&Path, bool)]) {
+        let scopes: Vec<ScanScope> = scopes
+            .iter()
+            .map(|(path, deep)| ScanScope {
+                path: path.to_string_lossy().into_owned(),
+                deep: *deep,
+            })
+            .collect();
+        let claimed = {
+            let conn = db.lock().unwrap();
+            boogiebox_db::folder_scan::enqueue_folder_scan(&conn, library_id, &scopes)
+                .unwrap()
+                .expect("queued");
+            claim_next_scan_job(&conn).unwrap().expect("job claimable")
+        };
+        scan_music_library(db, &claimed).unwrap();
+    }
+
+    /// Track id by path below the music folder.
+    fn track_ids(db: &DbPool, music: &Path) -> std::collections::BTreeMap<String, String> {
+        let conn = db.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT file_path, id FROM tracks").unwrap();
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap();
+        rows.map(|row| {
+            let (path, id) = row.unwrap();
+            let path = Path::new(&path).strip_prefix(music).unwrap();
+            (path.to_string_lossy().replace('\\', "/"), id)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn folder_scan_leaves_the_rest_of_the_library_alone() {
+        let (db, music, library) = scanned_library(
+            "folder-scan",
+            &[
+                ("A/1.mp3", "a1"),
+                ("A/CD2/2.mp3", "a22"),
+                ("B/3.mp3", "b333"),
+            ],
+        );
+        for gone in ["A/1.mp3", "A/CD2/2.mp3", "B/3.mp3"] {
+            fs::remove_file(music.join(gone)).unwrap();
+        }
+        fs::write(music.join("A/4.mp3"), "a4444").unwrap();
+        fs::write(music.join("B/5.mp3"), "b55555").unwrap();
+
+        let paths = || track_ids(&db, &music).into_keys().collect::<Vec<_>>();
+        scan_folders(&db, &library, &[(&music.join("A"), false)]);
+        assert_eq!(paths(), ["A/4.mp3", "A/CD2/2.mp3", "B/3.mp3"]);
+        scan_folders(&db, &library, &[(&music.join("A"), true)]);
+        assert_eq!(paths(), ["A/4.mp3", "B/3.mp3"]);
+
+        // A folder that is gone altogether, and one the library doesn't have.
+        fs::remove_dir_all(music.join("B")).unwrap();
+        let elsewhere = music.with_file_name("elsewhere");
+        scan_folders(
+            &db,
+            &library,
+            &[(&music.join("B"), true), (&elsewhere, true)],
+        );
+        assert_eq!(paths(), ["A/4.mp3"]);
+    }
+
+    #[test]
+    fn folder_scan_keeps_tracks_while_the_library_folder_is_empty_or_gone() {
+        let (db, music, library) = scanned_library("folder-scan-offline", &[("A/1.mp3", "a1")]);
+        fs::remove_dir_all(music.join("A")).unwrap();
+        // Nothing left at all: that is what an unmounted drive looks like.
+        scan_folders(&db, &library, &[(&music.join("A"), true)]);
+        assert_eq!(
+            library_missing_kept(&db, &library.to_string()),
+            (1, Some("folder_unavailable".into()), 1)
+        );
+        fs::remove_dir_all(&music).unwrap();
+        scan_folders(&db, &library, &[(&music.join("A"), true)]);
+        assert_eq!(track_ids(&db, &music).len(), 1);
+
+        // A folder scan that finds nothing missing doesn't clear what a full scan reported.
+        fs::create_dir_all(music.join("B")).unwrap();
+        fs::write(music.join("B/2.mp3"), "b22").unwrap();
+        scan_folders(&db, &library, &[(&music.join("B"), true)]);
+        assert_eq!(library_missing_kept(&db, &library.to_string()).0, 1);
+    }
+
+    #[test]
+    fn moved_and_renamed_files_keep_their_track() {
+        let (db, music, library) = scanned_library(
+            "moved",
+            &[
+                ("A/1.mp3", "one"),
+                ("A/2.mp3", "two two"),
+                ("B/3.mp3", "three three"),
+                ("B/4.mp3", "same size"),
+                ("B/5.mp3", "size same"),
+            ],
+        );
+        let before = track_ids(&db, &music);
+        // A renamed folder, a renamed file, and two renamed files that could each be either track.
+        fs::rename(music.join("A"), music.join("A (1999)")).unwrap();
+        fs::rename(music.join("B/3.mp3"), music.join("B/03 Three.mp3")).unwrap();
+        fs::rename(music.join("B/4.mp3"), music.join("B/x.mp3")).unwrap();
+        fs::rename(music.join("B/5.mp3"), music.join("B/y.mp3")).unwrap();
+        scan_once(&db, &library.to_string());
+
+        let after = track_ids(&db, &music);
+        assert_eq!(after.len(), 5);
+        assert_eq!(after["A (1999)/1.mp3"], before["A/1.mp3"]);
+        assert_eq!(after["A (1999)/2.mp3"], before["A/2.mp3"]);
+        assert_eq!(after["B/03 Three.mp3"], before["B/3.mp3"]);
+        assert!(!before.values().any(|id| *id == after["B/x.mp3"]));
+        assert!(!before.values().any(|id| *id == after["B/y.mp3"]));
+
+        // Copied and renamed at once: one of the identical files keeps the track.
+        fs::create_dir_all(music.join("Copy")).unwrap();
+        fs::copy(music.join("A (1999)/2.mp3"), music.join("Copy/2.mp3")).unwrap();
+        fs::rename(music.join("A (1999)"), music.join("A")).unwrap();
+        scan_once(&db, &library.to_string());
+        let copied = track_ids(&db, &music);
+        assert_eq!(copied["A/1.mp3"], before["A/1.mp3"]);
+        assert_eq!(copied["A/2.mp3"], before["A/2.mp3"]);
+        assert_eq!(copied.len(), 6);
+
+        // Another song in another folder is not the missing one, whatever its size.
+        fs::rename(music.join("B/03 Three.mp3"), music.join("Other.mp3")).unwrap();
+        scan_once(&db, &library.to_string());
+        assert_ne!(track_ids(&db, &music)["Other.mp3"], before["B/3.mp3"]);
+    }
+
+    #[tokio::test]
+    async fn a_scan_waits_for_the_librarys_running_scan() {
+        let (db, _music, library) = scanned_library("same-library", &[("A/1.mp3", "a1")]);
+        let job = {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO scan_jobs(id, library_id, status, scope_paths, started_at)
+                 VALUES('running', ?1, 'running', '[{\"path\":\"x\",\"deep\":true}]', datetime('now'))",
+                [&library],
+            )
+            .unwrap();
+            enqueue_scan_job(&conn, &library.to_string()).unwrap()
+        };
+        assert_eq!(
+            run_one_pending_scan_blocking(&db, Some(job.clone())).unwrap(),
+            ScanRun::Waiting
+        );
+        let run = tokio::spawn(run_scan_job(build_post_scan_state(db.clone()), job.clone()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        db.lock()
+            .unwrap()
+            .execute("UPDATE scan_jobs SET status='done' WHERE id='running'", [])
+            .unwrap();
+        run.await.unwrap();
+        let conn = db.lock().unwrap();
+        assert!(!boogiebox_db::folder_scan::has_active_scan(&conn, &library).unwrap());
     }
 
     #[test]

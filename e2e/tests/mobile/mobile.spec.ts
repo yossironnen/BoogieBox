@@ -5,6 +5,7 @@
 import { deepStatus, fixtureTrack, mockSoundJourney, mockSoundProfilesExist, mockSoundsLike } from '../../support/boogiemix.ts'
 import { EDITIONS } from '../../support/library.ts'
 import { IMPORTED_TITLES, writeImportFixture } from '../../support/m3u.ts'
+import { mockSmoothOrder, mockSuggestions, playlistTitles, queueTitles, SUGGESTED, withPlaylist } from '../../support/playlists.ts'
 import {
   audioState, captureMediaSession, expect, expectAudioPlaying, forgetCachedTheme, mediaSession, pickTheme, pressMediaKey, rootToken, test, uniqueName,
 } from '../../support/test.ts'
@@ -507,5 +508,100 @@ test('BoogieMix: FLAC file format warns about the lossy tracks in the playlist',
     await expect(page.getByText('1 of 2 tracks are MP3; those parts of the mix keep MP3 quality.')).toBeVisible()
   } finally {
     await page.request.delete(`/api/playlists/${playlist.id}`)
+  }
+})
+
+async function openPlaylist(page: Page, name: string) {
+  await tabs(page).getByRole('button', { name: 'Playlists', exact: true }).click()
+  await page.getByRole('button', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).first().click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+}
+
+test.describe('playlists with sound profiles', () => {
+  const TITLES = ['Cardboard Comet', 'Window Seat', 'Blue Hour Waltz']
+
+  test.beforeEach(async ({ page }) => {
+    await mockSoundProfilesExist(page)
+    await page.reload()
+    await expect(tabs(page)).toBeVisible()
+  })
+  test.afterEach(async ({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }))
+
+  test('Smooth Order plays the order it gets', async ({ page }) => {
+    await withPlaylist(page, 'E2E Mobile Smooth', TITLES, async ({ id, name, tracks }) => {
+      const ordered = [tracks[2], tracks[0], tracks[1]]
+      await mockSmoothOrder(page, id, ordered)
+      await openPlaylist(page, name)
+      await page.getByRole('button', { name: 'Play in smooth order' }).click()
+      await expectAudioPlaying(page)
+      await expect.poll(() => queueTitles(page)).toEqual(ordered.map((track) => track.title))
+      expect(await playlistTitles(page, id)).toEqual(TITLES)
+    })
+  })
+
+  test('Smooth Order under 3 tracks: a tap says why it is off', async ({ page }) => {
+    await withPlaylist(page, 'E2E Mobile Short', TITLES.slice(0, 2), async ({ name }) => {
+      await openPlaylist(page, name)
+      // Marked as off, but it answers a tap.
+      await page.getByRole('button', { name: 'Play in smooth order' }).click({ force: true })
+      await expect(page.getByText('Smooth Order needs at least 3 tracks')).toBeVisible()
+    })
+  })
+
+  test('Suggestions: Add puts the next one in the same place and in the playlist', async ({ page }) => {
+    await withPlaylist(page, 'E2E Mobile Suggest', TITLES, async ({ id, name }) => {
+      await mockSuggestions(page, id, SUGGESTED)
+      await openPlaylist(page, name)
+      const section = page.getByRole('region', { name: 'Suggestions' })
+      const rows = section.getByRole('button', { name: /^Play / })
+      await expect(rows).toHaveCount(6)
+      await section.getByRole('button', { name: `Add ${SUGGESTED[0]} to this playlist` }).click()
+      await expect(rows.first()).toHaveAccessibleName(`Play ${SUGGESTED[6]}`)
+      await expect(rows).toHaveCount(6)
+      expect(await playlistTitles(page, id)).toEqual([...TITLES, SUGGESTED[0]])
+      await section.getByRole('button', { name: 'Refresh suggestions' }).click()
+      await expect(rows).toHaveCount(1)
+      await expect(rows.first()).toHaveAccessibleName(`Play ${SUGGESTED[7]}`)
+    })
+  })
+})
+
+test('swiping a playlist track away removes it for good', async ({ page }) => {
+  await withPlaylist(page, 'E2E Mobile Swipe', ['Cardboard Comet', 'Window Seat'], async ({ id, name }) => {
+    await openPlaylist(page, name)
+    const row = page.getByRole('button', { name: 'Play Cardboard Comet', exact: true })
+    await row.scrollIntoViewIfNeeded()
+    const box = (await row.boundingBox())!
+    const y = box.y + box.height / 2
+    await page.mouse.move(box.x + box.width * 0.8, y)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width * 0.1, y, { steps: 12 })
+    await page.mouse.up()
+    await page.getByRole('button', { name: 'Remove track', exact: true }).click()
+    await expect(row).toHaveCount(0)
+    await expect.poll(() => playlistTitles(page, id)).toEqual(['Window Seat'])
+  })
+})
+
+test('settings: Match the beat is offered while Crossfade is on, and is kept', async ({ page }) => {
+  const settings = async () => (await (await page.request.get('/api/settings')).json()) as Record<string, string>
+  try {
+    await playAndOpenNow(page)
+    await page.getByRole('button', { name: 'Open settings' }).click()
+    const crossfade = page.getByRole('switch', { name: 'Crossfade' })
+    const matchTheBeat = page.getByRole('switch', { name: 'Match the beat' })
+    await expect(crossfade).not.toBeChecked()
+    await expect(matchTheBeat).toHaveCount(0)
+    await crossfade.click()
+    await expect(matchTheBeat).not.toBeChecked()
+    await expect(page.getByText('Ready for 0 % of your library')).toBeVisible()
+    await matchTheBeat.click()
+    await expect(matchTheBeat).toBeChecked()
+    await expect.poll(async () => (await settings()).crossfadeBeatMatch).toBe('true')
+    expect((await settings()).crossfadeMode).toBe('crossfade')
+    await crossfade.click()
+    await expect(matchTheBeat).toHaveCount(0)
+  } finally {
+    await page.request.put('/api/settings', { data: { crossfadeMode: 'off', crossfadeBeatMatch: 'false' } })
   }
 })

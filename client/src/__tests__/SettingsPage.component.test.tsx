@@ -10,7 +10,7 @@ import { DEFAULT_SETTINGS } from '../types';
 
 const { apiMock, getStreamDirectMock, setStreamDirectMock } = vi.hoisted(() => ({
   apiMock: {
-    libraries: { list: vi.fn(), add: vi.fn(), rename: vi.fn(), remove: vi.fn(), addFolder: vi.fn(), removeFolder: vi.fn(), scan: vi.fn() },
+    libraries: { list: vi.fn(), add: vi.fn(), rename: vi.fn(), remove: vi.fn(), addFolder: vi.fn(), removeFolder: vi.fn(), scan: vi.fn(), setWatch: vi.fn() },
     debugTestPath: vi.fn(),
     scanJobs: { active: vi.fn(), get: vi.fn() },
     schedules: { list: vi.fn(), upsert: vi.fn(), remove: vi.fn() },
@@ -1230,6 +1230,32 @@ describe('SettingsPage component flows', () => {
     expect(callbacks.onVinylNeedleDropChange).toHaveBeenCalledWith(true);
     expect(callbacks.onVinylAnalogFxDisabledChange).toHaveBeenCalledWith(true);
     expect(callbacks.onVinylNeedleDropIntensityChange).toHaveBeenCalledWith(1);
+  });
+
+  it('switches scanning when files change per library and stays put when saving fails', async () => {
+    apiMock.libraries.setWatch.mockResolvedValueOnce({ ok: true });
+    render(
+      <SettingsPage
+        currentUser={{ id: '1', username: 'admin', role: 'admin', canManageLibraries: true, canEditMetadata: true }}
+        onLogout={vi.fn()}
+        settings={DEFAULT_SETTINGS}
+        onSettingsChange={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('tab', { name: /Scanning/i }));
+    const watch = await screen.findByRole('switch', { name: 'Scan Main Library when files change' });
+    expect(watch).toBeChecked();
+
+    fireEvent.click(watch);
+    await waitFor(() => expect(watch).not.toBeChecked());
+    expect(apiMock.libraries.setWatch).toHaveBeenCalledWith('1', false);
+    await waitFor(() => expect(watch).toBeEnabled());
+
+    apiMock.libraries.setWatch.mockRejectedValueOnce(new Error('Server unreachable'));
+    fireEvent.click(watch);
+    expect(await screen.findByText('Error: Server unreachable')).toBeInTheDocument();
+    expect(apiMock.libraries.setWatch).toHaveBeenLastCalledWith('1', true);
+    expect(watch).not.toBeChecked();
   });
 
   it('disables and removes schedules and exercises post-scan failure/retry actions', async () => {

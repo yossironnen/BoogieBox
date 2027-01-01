@@ -1,5 +1,6 @@
 //! Defines SQLite data access and schema helpers for Jobs.
 
+use crate::folder_scan::{parse_scopes, ScanScope, ScopeFilter};
 use crate::music::{coerce_entity_id, EntityId, LibraryRow};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
@@ -218,6 +219,8 @@ pub struct ClaimedScanJob {
     pub library_type: String,
     /// Documents the Folders public API surface.
     pub folders: Vec<String>,
+    /// The folders this scan is limited to; `None` scans the whole library.
+    pub scopes: Option<Vec<ScanScope>>,
 }
 
 /// Public Post Scan Lane data shape used by BoogieBox.
@@ -473,9 +476,16 @@ pub fn enqueue_scan_job(conn: &Connection, library_id: &str) -> Result<EntityId,
 }
 
 fn enqueue_scan_job_for_id(conn: &Connection, library_id: &EntityId) -> Result<EntityId, JobError> {
+    // A queued folder scan becomes the whole-library scan asked for here. A running one doesn't count: the
+    // new job runs after it.
+    conn.execute(
+        "UPDATE scan_jobs SET scope_paths=NULL WHERE library_id=?1 AND status='pending'",
+        [library_id],
+    )?;
     let exists: Option<EntityId> = conn
         .query_row(
-            "SELECT id FROM scan_jobs WHERE library_id=?1 AND status IN ('pending','running')
+            "SELECT id FROM scan_jobs
+             WHERE library_id=?1 AND status IN ('pending','running') AND scope_paths IS NULL
              ORDER BY id LIMIT 1",
             [library_id],
             |row| row.get(0),
@@ -531,7 +541,10 @@ pub fn enqueue_due_scheduled_scans(conn: &Connection) -> Result<Vec<EntityId>, J
 pub fn claim_next_scan_job(conn: &Connection) -> Result<Option<ClaimedScanJob>, JobError> {
     let Some(job_id) = conn
         .query_row(
-            "SELECT id FROM scan_jobs WHERE status='pending' ORDER BY created_at ASC, id ASC LIMIT 1",
+            "SELECT id FROM scan_jobs p WHERE status='pending'
+               AND NOT EXISTS (SELECT 1 FROM scan_jobs r
+                                WHERE r.status='running' AND r.library_id=p.library_id)
+             ORDER BY created_at ASC, id ASC LIMIT 1",
             [],
             |row| row.get::<_, EntityId>(0),
         )
@@ -552,6 +565,8 @@ pub fn claim_next_scan_job(conn: &Connection) -> Result<Option<ClaimedScanJob>, 
 /// that other library's scan while the clicked library's own job sat queued
 /// behind it — the requested library's scan never actually starting despite
 /// the UI showing "Scanning...".
+///
+/// `None` also while another scan of the same library runs: two at once would prune each other's new tracks.
 pub fn claim_scan_job(
     conn: &Connection,
     job_id: &EntityId,
@@ -559,19 +574,21 @@ pub fn claim_scan_job(
     let changed = conn.execute(
         "UPDATE scan_jobs
          SET status='running', started_at=datetime('now'), updated_at=datetime('now')
-         WHERE id=?1 AND status='pending'",
+         WHERE id=?1 AND status='pending'
+           AND NOT EXISTS (SELECT 1 FROM scan_jobs r
+                            WHERE r.status='running' AND r.library_id=scan_jobs.library_id)",
         [job_id],
     )?;
     if changed == 0 {
         return Ok(None);
     }
 
-    let (library_id, library_type): (EntityId, String) = conn.query_row(
-        "SELECT l.id, COALESCE(l.library_type, 'music')
+    let (library_id, library_type, scopes): (EntityId, String, Option<String>) = conn.query_row(
+        "SELECT l.id, COALESCE(l.library_type, 'music'), sj.scope_paths
          FROM scan_jobs sj JOIN libraries l ON l.id = sj.library_id
          WHERE sj.id=?1",
         [job_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let folders = library_folder_paths(conn, &library_id)?;
     Ok(Some(ClaimedScanJob {
@@ -579,7 +596,17 @@ pub fn claim_scan_job(
         library_id,
         library_type,
         folders,
+        scopes: parse_scopes(scopes.as_deref()),
     }))
+}
+
+/// Whether a scan job still waits to run.
+pub fn is_scan_pending(conn: &Connection, job_id: &EntityId) -> Result<bool, JobError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scan_jobs WHERE id=?1 AND status='pending')",
+        [job_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Documents the Recover Stale Scan Jobs public API surface.
@@ -1032,11 +1059,29 @@ pub struct PruneGuard {
     pub protected_prefixes: Vec<String>,
     /// Mass-removal brake floor; see [`PRUNE_BRAKE_MIN_TRACKS`].
     pub brake_min_tracks: usize,
+    /// The folders a folder scan looked at; tracks elsewhere are left alone. `None` = whole library.
+    pub scope: Option<ScopeFilter>,
+}
+
+impl PruneGuard {
+    /// Whether the scan looked at this path at all.
+    pub fn in_scope(&self, file_path: &str) -> bool {
+        self.scope.as_ref().is_none_or(|s| s.covers(file_path))
+    }
+
+    /// Whether the path sits under a folder the scan could not list.
+    pub fn protects(&self, file_path: &str) -> bool {
+        let normalized = normalize_scan_path(file_path);
+        self.protected_prefixes
+            .iter()
+            .any(|prefix| is_under_prefix(&normalized, prefix))
+    }
 }
 
 impl Default for PruneGuard {
     fn default() -> Self {
         Self {
+            scope: None,
             protected_prefixes: Vec::new(),
             brake_min_tracks: PRUNE_BRAKE_MIN_TRACKS,
         }
@@ -1154,15 +1199,10 @@ pub fn prune_missing_tracks(
     };
     let mut doomed = Vec::new();
     for (track_id, file_path, track_rowid) in existing {
-        if seen_paths.contains(&scan_path_identity(&file_path)) {
+        if seen_paths.contains(&scan_path_identity(&file_path)) || !guard.in_scope(&file_path) {
             continue;
         }
-        let normalized = normalize_scan_path(&file_path);
-        if guard
-            .protected_prefixes
-            .iter()
-            .any(|prefix| is_under_prefix(&normalized, prefix))
-        {
+        if guard.protects(&file_path) {
             outcome.kept_protected += 1;
         } else {
             doomed.push((track_id, track_rowid));
@@ -1714,7 +1754,7 @@ fn get_library(
         .find(|library| &library.id == library_id))
 }
 
-fn library_folder_paths(
+pub(crate) fn library_folder_paths(
     conn: &Connection,
     library_id: &EntityId,
 ) -> Result<Vec<String>, rusqlite::Error> {

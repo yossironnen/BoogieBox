@@ -47,7 +47,8 @@ Important server modules:
 - `src/artist_photo_sources.rs`: artist photos from the providers in order (TheAudioDB by MusicBrainz id) for the photo route, the post-scan lane and the photo picker.
 - `src/image_thumb.rs`: JPEG thumbnail generation.
 - `src/home_cache.rs`: bounded, change-counter-invalidated Home query cache.
-- `src/scanner.rs`: music library scanning. An unreachable folder keeps its tracks, and a scan that would remove more than 200 tracks and more than 25% of a library keeps them too (the library reports `missing_kept`); "Remove missing tracks" deletes them on request.
+- `src/scanner.rs`: music library scanning. An unreachable folder keeps its tracks, and a scan that would remove more than 200 tracks and more than 25% of a library keeps them too (the library reports `missing_kept`); "Remove missing tracks" deletes them on request. A folder scan (`scan_jobs.scope_paths`) looks at, and removes from, only the folders it names. A file that was moved or renamed keeps its track (same size and name, else same size, length and tags or folder). Two scans of one library never run at once.
+- `src/library_watcher.rs`: watches every library that has been scanned once and has `watch_enabled`, and queues a folder scan once changes have been quiet for 30 s (5 min at most). Fixed local drives report changes through the OS (`notify`); network, removable and FUSE folders, and folders whose watch fails, are listed every 5 min and compared. Changes made while the server was off are found by comparing with the library. A folder that is offline or suddenly empty changes nothing.
 - `src/tag_bag.rs`: keeps every text tag a file carries (ReplayGain, MusicBrainz ids, multi-value credits), not only the fixed scanner fields.
 - `src/post_scan.rs`: follow-up jobs after scans.
 - `src/artwork_cache.rs`: artwork caching.

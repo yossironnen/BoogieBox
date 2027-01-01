@@ -34,6 +34,8 @@ export interface Library {
   /** Missing tracks the last scan kept instead of deleting (offline folder, unreadable folder, mass removal). */
   missing_kept?: number;
   missing_kept_reason?: MissingKeptReason | null;
+  /** The server scans folders of this library by itself when their files change (on by default). */
+  watch_enabled?: boolean;
 }
 
 /** Why a scan kept tracks whose files it could not find. */

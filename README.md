@@ -182,6 +182,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 - Multi-user support
 - Local and network library support
 - Scheduled backups and one-click restore, including moving to a new machine
+- New, changed, renamed and deleted files are noticed by themselves, on local drives and network folders; a renamed or moved song keeps its plays, ratings and playlists
 - Safe scans: an offline drive or NAS never wipes its tracks from your library
 - Settings grouped in the sidebar with a search box; admin tools include a live Activity page and a server log viewer
 - Windows desktop app with automatic server discovery and a Hi-Res output: bit-perfect playback to your DAC at each file's own sample rate and bit depth (WASAPI exclusive mode), gapless, with Windows media controls

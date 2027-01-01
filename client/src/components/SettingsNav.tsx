@@ -181,7 +181,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
   { label: 'Libraries', tab: 'libraries', keywords: 'folders music add library scan', audience: 'libraries' },
   { label: 'Artist credits', tab: 'libraries', anchor: 'libraries-artist-credits', keywords: 'featuring feat split artists', audience: 'admin' },
   { label: 'Album editions', tab: 'libraries', anchor: 'libraries-album-editions', keywords: 'deluxe remaster duplicates copies', audience: 'admin' },
-  { label: 'Auto-scan schedule', tab: 'schedules', keywords: 'scanning schedule interval background queue', audience: 'libraries' },
+  { label: 'Auto-scan schedule', tab: 'schedules', keywords: 'scanning schedule interval background queue watch files change automatic', audience: 'libraries' },
   { label: 'Metadata sources', tab: 'integrations', anchor: 'integrations-metadata', keywords: 'musicbrainz cover art album details source order providers', audience: 'admin' },
   { label: 'Discogs', tab: 'integrations', anchor: 'integration-discogs', keywords: 'token key labels styles', audience: 'admin' },
   { label: 'Spotify', tab: 'integrations', anchor: 'integration-spotify', keywords: 'client id secret key', audience: 'admin' },

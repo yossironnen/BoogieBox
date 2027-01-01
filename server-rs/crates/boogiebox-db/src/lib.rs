@@ -7,6 +7,7 @@ pub mod backup;
 pub mod credits;
 pub mod editions;
 pub mod favourites;
+pub mod folder_scan;
 pub mod jobs;
 pub mod loudness;
 pub mod maintenance;
@@ -238,7 +239,8 @@ pub fn initialize_schema(connection: &Connection) -> Result<(), rusqlite::Error>
           added_at TEXT NOT NULL DEFAULT (datetime('now')),
           last_scan TEXT,
           missing_kept INTEGER NOT NULL DEFAULT 0,
-          missing_kept_reason TEXT
+          missing_kept_reason TEXT,
+          watch_enabled INTEGER NOT NULL DEFAULT 1
         );
 
         CREATE TABLE IF NOT EXISTS library_folders (
@@ -412,7 +414,8 @@ pub fn initialize_schema(connection: &Connection) -> Result<(), rusqlite::Error>
           files_found INTEGER DEFAULT 0,
           files_scanned INTEGER DEFAULT 0,
           errors INTEGER DEFAULT 0,
-          error_log TEXT
+          error_log TEXT,
+          scope_paths TEXT
         );
 
         CREATE TABLE IF NOT EXISTS scan_schedules (
@@ -972,6 +975,10 @@ fn tracked_migrations() -> Vec<Migration> {
         Migration {
             id: "2026-12-21-retry-untagged-musicbrainz-tracks",
             apply: radio::retry_untagged_musicbrainz_tracks,
+        },
+        Migration {
+            id: "2026-12-31-folder-watch",
+            apply: folder_scan::ensure_folder_watch_schema,
         },
     ]
 }

@@ -75,7 +75,8 @@ server_config.rs — On Windows `boogiebox-config.json` locator (ProgramData, ex
 server_config.rs — On Linux `boogiebox-config.json` locator (/etc/boogiebox/ or ~/.config/boogiebox/, exe-adjacent, CWD, env overrides)
 settings.rs — global + per-user settings normalization  
 ffmpeg.rs — FFmpeg/FFprobe resolution, transcode spawn, waveform generation  
-scanner.rs — async music scan worker (ID3v2, FLAC, Ogg, MP4/M4A tag parsing, technical metadata; offline-folder guard + mass-removal brake)  
+scanner.rs — async music scan worker (ID3v2, FLAC, Ogg, MP4/M4A tag parsing, technical metadata; offline-folder guard + mass-removal brake; folder scans; moved and renamed files keep their track)  
+library_watcher.rs — scans folders whose files changed: OS events on local drives, a listing every 5 min on network folders  
 tag_bag.rs — keeps every text tag a file carries (ReplayGain, MusicBrainz ids, multi-value credits)  
 loudness_analysis.rs — volume levelling: ebur128 measurement of untagged tracks and mixes into `track_loudness`  
 lane_failures.rs — waveform/BPM/loudness lanes give up on a file after 3 failures (until restart)  

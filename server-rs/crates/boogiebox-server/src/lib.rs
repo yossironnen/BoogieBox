@@ -55,6 +55,7 @@ pub mod ffmpeg;
 pub mod home_cache;
 pub mod image_thumb;
 pub mod lane_failures;
+pub mod library_watcher;
 pub mod live_blend;
 pub mod logging;
 pub mod logs;
@@ -521,6 +522,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
     };
     db_warmup::warm_in_background(db_pool.clone());
     scanner::start_scan_scheduler(ps_state.clone());
+    library_watcher::start_library_watcher(ps_state.clone());
     post_scan::start_post_scan_scheduler(ps_state.clone());
     waveform_map::start_waveform_map_scheduler(db_pool.clone(), cancel.clone());
     bpm_analysis::start_bpm_analysis_scheduler(db_pool.clone(), cancel.clone());

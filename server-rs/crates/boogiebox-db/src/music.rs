@@ -181,6 +181,8 @@ pub struct LibraryRow {
     pub missing_kept: i64,
     /// Why they were kept: `folder_unavailable`, `mass_removal` or `unreadable_folder`.
     pub missing_kept_reason: Option<String>,
+    /// Whether the server scans changed folders by itself.
+    pub watch_enabled: bool,
 }
 
 /// Documents the List Libraries public API surface.
@@ -214,18 +216,23 @@ pub fn list_libraries(conn: &Connection) -> rusqlite::Result<Vec<LibraryRow>> {
         } else {
             ("0", "NULL")
         };
+    let watch_col = if column_exists_local(conn, "libraries", "watch_enabled")? {
+        "l.watch_enabled"
+    } else {
+        "0"
+    };
 
     let sql = if has_library_type {
         format!(
             "SELECT l.id, l.name, l.path, l.library_type, {scanner_col}, {metadata_col}, {added_at_col}, {last_scan_col},
              (SELECT COUNT(*) FROM tracks t WHERE t.library_id = l.id) AS track_count,
-             {missing_kept_col}, {missing_reason_col}
+             {missing_kept_col}, {missing_reason_col}, {watch_col}
              FROM libraries l ORDER BY l.name"
         )
     } else {
         format!(
             "SELECT l.id, l.name, l.path, NULL AS library_type, {scanner_col}, {metadata_col}, {added_at_col}, {last_scan_col},
-             COUNT(t.id) AS track_count, {missing_kept_col}, {missing_reason_col}
+             COUNT(t.id) AS track_count, {missing_kept_col}, {missing_reason_col}, {watch_col}
              FROM libraries l LEFT JOIN tracks t ON t.library_id = l.id
              GROUP BY l.id ORDER BY l.name"
         )
@@ -244,6 +251,7 @@ pub fn list_libraries(conn: &Connection) -> rusqlite::Result<Vec<LibraryRow>> {
         i64,
         i64,
         Option<String>,
+        bool,
     )> = conn
         .prepare(&sql)?
         .query_map([], |row| {
@@ -259,6 +267,7 @@ pub fn list_libraries(conn: &Connection) -> rusqlite::Result<Vec<LibraryRow>> {
                 row.get(8)?,
                 row.get(9)?,
                 row.get(10)?,
+                row.get(11)?,
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -276,6 +285,7 @@ pub fn list_libraries(conn: &Connection) -> rusqlite::Result<Vec<LibraryRow>> {
         track_count,
         missing_kept,
         missing_kept_reason,
+        watch_enabled,
     ) in rows
     {
         let folders: Vec<LibraryFolder> = if has_folders_table {
@@ -330,6 +340,7 @@ pub fn list_libraries(conn: &Connection) -> rusqlite::Result<Vec<LibraryRow>> {
             folders,
             missing_kept,
             missing_kept_reason,
+            watch_enabled,
         });
     }
 

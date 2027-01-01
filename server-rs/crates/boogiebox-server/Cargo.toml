@@ -15,6 +15,7 @@ hex.workspace = true
 image.workspace = true
 imageproc.workspace = true
 md-5.workspace = true
+notify.workspace = true
 pbkdf2.workspace = true
 rand.workspace = true
 reqwest.workspace = true

@@ -159,8 +159,13 @@ describe.each(['desktop', 'mobile'] as const)('Smooth Order on %s', (view) => {
 
   it.each([[2, TOO_FEW], [501, TOO_MANY]])('is off with %i tracks and says why', async (count, reason) => {
     apiMock.playlists.tracks.mockResolvedValue(many(count));
-    await open();
-    const button = await screen.findByRole('button', { name: NAME });
+    const { container } = await open();
+    // A plain selector: a role or label query goes through every element of 501 rows, which takes over a second.
+    const button = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(`button[aria-label="${NAME}"]`);
+      expect(found).not.toBeNull();
+      return found!;
+    });
     expect(button).toHaveAttribute('aria-disabled', 'true');
     expect(button).toHaveAttribute('aria-description', reason);
     if (view === 'desktop') expect(button).toHaveAttribute('data-tip', reason);

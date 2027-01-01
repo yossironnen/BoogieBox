@@ -2,7 +2,7 @@
  * Exposes the current BoogieBox app version and version-test helper.
  */
 
-export const APP_VERSION = '0.9.273';
+export const APP_VERSION = '0.9.277';
 
 /** Returns the next patch version for a valid semantic version string. */
 export function bumpPatchVersion(version: string): string {

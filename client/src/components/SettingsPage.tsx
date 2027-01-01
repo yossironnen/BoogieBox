@@ -52,7 +52,7 @@ import SubsonicSettings from './SubsonicSettings';
 import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ScrobblingPanel, { AccountRow, ScrobbleIcon, useScrobbleAccounts } from './ScrobblingPanel';
 import { plausibleListenBrainzToken } from '../scrobbling';
-import { InlineStatus, ToggleRow } from './settingsControls';
+import { InlineStatus, ToggleRow, ToggleSwitch } from './settingsControls';
 import BeatMatchReady from './BeatMatchReady';
 import UpdateCheckCard from './UpdateCheckCard';
 import { ServerLevellingCard, VolumeLevellingCard } from './LoudnessSettings';
@@ -752,21 +752,49 @@ const WAVEFORM_BATCH_OPTIONS = [25, 50, 100, 250, 500, 1000];
 
 // ─── Schedule Row ─────────────────────────────────────────────────────────────
 
+/** Folder with a refresh arrow: scanning a folder by itself when its files change. */
+function FolderWatchIcon() {
+  return (
+    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 11V8a2 2 0 0 0-2-2h-8L9 3H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h5" />
+      <path d="M21 17.5a3.5 3.5 0 1 1-1-2.45" />
+      <path d="M21 13v2.5h-2.5" />
+    </svg>
+  );
+}
+
 function ScheduleRow({
   library,
   schedule,
   onSave,
   onDelete,
+  onWatchChange,
 }: {
   library: Library;
   schedule: ScanSchedule | null;
   onSave: (libraryId: ClientEntityId, enabled: boolean, freq: number) => Promise<void>;
   onDelete: (libraryId: ClientEntityId) => Promise<void>;
+  onWatchChange: (libraryId: ClientEntityId, enabled: boolean) => Promise<void>;
 }) {
   const [enabled, setEnabled] = useState(schedule ? Boolean(schedule.enabled) : false);
   const [freq, setFreq] = useState(schedule?.frequency_hours ?? 24);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [watchSaving, setWatchSaving] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+  const watched = library.watch_enabled ?? true;
+
+  const toggleWatch = async () => {
+    setWatchSaving(true);
+    setWatchError(null);
+    try {
+      await onWatchChange(library.id, !watched);
+    } catch (e: any) {
+      setWatchError(`Error: ${e.message}`);
+    } finally {
+      setWatchSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (schedule) {
@@ -800,6 +828,17 @@ function ScheduleRow({
             {schedule.enabled ? <span>Next: {fmtNextRun(schedule.next_run)}</span> : null}
           </div>
         )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, fontSize: 14, color: 'var(--text-muted)' }}>
+          <FolderWatchIcon />
+          <span>Scan when files change</span>
+          <ToggleSwitch
+            checked={watched}
+            onChange={toggleWatch}
+            ariaLabel={`Scan ${library.name} when files change`}
+            disabled={watchSaving}
+          />
+        </div>
+        <InlineStatus busy={false} busyText="" result={watchError} />
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
@@ -1440,6 +1479,11 @@ export default function SettingsPage({
     await loadSchedules();
   };
 
+  const setLibraryWatch = async (libraryId: ClientEntityId, enabled: boolean) => {
+    await api.libraries.setWatch(libraryId, enabled);
+    setLibraries(prev => prev.map(lib => (lib.id === libraryId ? { ...lib, watch_enabled: enabled } : lib)));
+  };
+
   const getScheduleFor = (libraryId: ClientEntityId) =>
     schedules.find(s => s.library_id === libraryId) ?? null;
 
@@ -1912,9 +1956,13 @@ export default function SettingsPage({
       {activeTab === 'schedules' && canManageLibraries && (
         <div style={P.section}>
           <div style={P.sectionTitle}>Auto-Scan Schedule</div>
-          <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 20, lineHeight: 1.6 }}>
+          <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 8, lineHeight: 1.6 }}>
             Set how often each library should be checked for new files. Scans run in the
             background and schedule changes take effect right away.
+          </p>
+          <p style={{ color: 'var(--text-muted)', fontSize: 14, marginBottom: 20, lineHeight: 1.6 }}>
+            Changes on local drives are picked up within a minute, on network folders within
+            about 6 minutes.
           </p>
 
           {libraries.length === 0 && (
@@ -1930,6 +1978,7 @@ export default function SettingsPage({
               schedule={getScheduleFor(lib.id)}
               onSave={saveSchedule}
               onDelete={deleteSchedule}
+              onWatchChange={setLibraryWatch}
             />
           ))}
 

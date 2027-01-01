@@ -87,6 +87,7 @@ Setting `updateSkippedVersion` (`x.y.z`, empty clears) silences the sidebar noti
 | `PUT` | `/api/libraries/{id}` | Update library settings. |
 | `DELETE` | `/api/libraries/{id}` | Remove a library. |
 | `POST` | `/api/libraries/{id}/scan` | Start a scan for one library. |
+| `PUT` | `/api/libraries/{id}/watch` | Switch scanning changed folders by itself on or off: `{ "enabled": true }` (library managers). Library rows carry it as `watch_enabled`; on by default. |
 | `POST` | `/api/libraries/{id}/remove-missing-tracks` | Library managers: delete the tracks whose files are gone, after the user confirms. Every file is checked again first. |
 | `GET` | `/api/scan-jobs/active` | List active scan jobs and status. |
 
