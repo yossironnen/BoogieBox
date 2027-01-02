@@ -125,6 +125,15 @@ pub enum RemoteEvent {
         /// Text.
         message: String,
     },
+    /// Something changed in a guest jukebox: its host reads it again. Sent to the host only.
+    #[serde(rename_all = "camelCase")]
+    Jukebox {
+        /// Renderer.
+        udn: String,
+        /// The host.
+        #[serde(skip)]
+        host_user_id: String,
+    },
     /// A session ended (released, idle, or Play On stopped).
     SessionEnded {
         /// Renderer.
@@ -764,9 +773,15 @@ impl RemoteManager {
                 now_playing: snap.now_playing_title(),
             })));
         }
+        // The jukebox stays behind and ends, and its waiting requests with it.
+        let queue: Vec<_> = snap
+            .queue
+            .iter()
+            .filter(|e| e.requested_by.is_none() || Some(e.qid) == snap.current_qid)
+            .collect();
         let start_index = snap
             .current_qid
-            .and_then(|q| snap.queue.iter().position(|e| e.qid == q))
+            .and_then(|q| queue.iter().position(|e| e.qid == q))
             .unwrap_or(0);
         let elapsed = if snap.status == session::SessionStatus::Playing {
             let now_ms = std::time::SystemTime::now()
@@ -782,7 +797,7 @@ impl RemoteManager {
                 db,
                 to,
                 session::Command::Load {
-                    items: snap.queue.iter().map(|e| e.item.clone()).collect(),
+                    items: queue.iter().map(|e| e.item.clone()).collect(),
                     start_index,
                     start_at: snap.position_sec + elapsed,
                     queue_source: snap.queue_source.clone(),

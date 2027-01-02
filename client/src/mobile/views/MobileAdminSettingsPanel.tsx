@@ -21,7 +21,7 @@ type AdminSnapshot = {
   libraries: Library[];
   queues: AdminQueueSnapshot | null;
   deepAnalysis: BoogieMixDeepAnalysisStatus | null;
-  playOn: { enabled: boolean; releaseStops: boolean; renderers: RendererInfo[] } | null;
+  playOn: { enabled: boolean; releaseStops: boolean; guestJukebox: boolean; renderers: RendererInfo[] } | null;
   subsonic: { enabled: boolean } | null;
 };
 
@@ -37,7 +37,7 @@ async function loadPlayOn(): Promise<NonNullable<AdminSnapshot['playOn']>> {
   const settings = await api.settings.get();
   const enabled = (settings.remotePlaybackEnabled ?? 'true') !== 'false';
   const renderers = enabled ? (await api.remote.renderers()).renderers : [];
-  return { enabled, releaseStops: (settings.remoteReleaseStopsRenderer ?? 'true') !== 'false', renderers };
+  return { enabled, releaseStops: (settings.remoteReleaseStopsRenderer ?? 'true') !== 'false', guestJukebox: settings.guestJukeboxEnabled === 'true', renderers };
 }
 
 const BACKGROUND_MODES = [
@@ -267,6 +267,16 @@ export default function MobileAdminSettingsPanel({ focus = null }: { focus?: 'pl
                     disabled={busyKey !== null}
                     onChange={(stops) => void runAction('play-on-release', async () => {
                       await api.settings.update({ remoteReleaseStopsRenderer: stops ? 'true' : 'false' });
+                      return 'Play On setting saved.';
+                    })}
+                  />
+                  <MobileCheckRow
+                    title="Guest jukebox"
+                    description="Guests on your network can ask for songs without an account."
+                    checked={playOn.guestJukebox}
+                    disabled={busyKey !== null || !playOn.enabled}
+                    onChange={(allowed) => void runAction('play-on-jukebox', async () => {
+                      await api.settings.update({ guestJukeboxEnabled: allowed ? 'true' : 'false' });
                       return 'Play On setting saved.';
                     })}
                   />

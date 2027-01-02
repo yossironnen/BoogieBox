@@ -54,6 +54,7 @@ pub mod event_log;
 pub mod ffmpeg;
 pub mod home_cache;
 pub mod image_thumb;
+pub mod jukebox;
 pub mod lane_failures;
 pub mod library_watcher;
 pub mod live_blend;
@@ -74,6 +75,8 @@ pub mod radio_metadata;
 pub mod recap;
 pub mod recap_image;
 pub mod remote;
+#[cfg(test)]
+mod route_access_tests;
 pub mod routes;
 pub mod scanner;
 pub mod scrobbling;
@@ -183,6 +186,8 @@ pub struct AppState {
     pub backup: backup::BackupHub,
     /// Stream links for the desktop app's native audio engine; reset on a database switch.
     pub native: native::NativeLinks,
+    /// Open guest jukeboxes (ADR-0018); all end on a database switch.
+    pub jukebox: jukebox::JukeboxManager,
 }
 
 impl Default for AppState {
@@ -240,6 +245,7 @@ impl Default for AppState {
             activity,
             backup: backup::BackupHub::default(),
             native: native::NativeLinks::default(),
+            jukebox: jukebox::JukeboxManager::default(),
         }
     }
 }
@@ -513,6 +519,7 @@ pub fn activate_db(s: &mut AppState, db_pool: DbPool, db_folder: PathBuf) {
     s.plays.reset();
     s.activity.reset();
     s.native.reset();
+    s.jukebox.end_all();
     sound_profiles::reset_index();
     s.worker_cancel.cancel();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -745,6 +752,7 @@ pub fn build_app(state: AppState, client_build_dir: Option<PathBuf>) -> Router {
         .merge(routes::remote_session_routes::remote_session_router(
             shared_state.clone(),
         ))
+        .merge(routes::jukebox_routes::jukebox_router(shared_state.clone()))
         .merge(routes::subsonic_routes::subsonic_routes_router(
             shared_state.clone(),
         ))
@@ -1028,6 +1036,7 @@ async fn setup_handler(
 }
 
 async fn switch_db_handler(
+    _admin: auth::AdminUser,
     State(state): State<SharedState>,
     Json(payload): Json<SetupRequest>,
 ) -> impl IntoResponse {

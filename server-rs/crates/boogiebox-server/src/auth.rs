@@ -188,81 +188,88 @@ where
         parts: &mut axum::http::request::Parts,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
-        let shared_state = SharedState::from_ref(state);
+        user_from_headers(&SharedState::from_ref(state), &parts.headers).await
+    }
+}
 
-        let db: DbPool = {
-            shared_state
-                .read()
-                .expect("state lock")
-                .db
-                .clone()
-                .ok_or_else(|| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        axum::Json(ErrorResponse {
-                            error: "Database not configured".into(),
-                            setup_required: Some(true),
-                        }),
-                    )
-                })?
-        };
-
-        let jar = CookieJar::from_headers(&parts.headers);
-        let token = jar
-            .get("bb_session")
-            .map(|c| c.value().to_owned())
+/// The signed-in user behind a request's `bb_session` cookie, for handlers that only sometimes need one (a cover
+/// is open, refreshing it is not). Everything else takes [`AuthenticatedUser`] as an argument.
+pub(crate) async fn user_from_headers(
+    shared_state: &SharedState,
+    headers: &axum::http::HeaderMap,
+) -> Result<AuthenticatedUser, (StatusCode, axum::Json<ErrorResponse>)> {
+    let db: DbPool = {
+        shared_state
+            .read()
+            .expect("state lock")
+            .db
+            .clone()
             .ok_or_else(|| {
                 (
-                    StatusCode::UNAUTHORIZED,
+                    StatusCode::SERVICE_UNAVAILABLE,
                     axum::Json(ErrorResponse {
-                        error: "Unauthorized".into(),
-                        setup_required: None,
+                        error: "Database not configured".into(),
+                        setup_required: Some(true),
                     }),
                 )
-            })?;
+            })?
+    };
 
-        let session = tokio::task::spawn_blocking(move || {
-            let conn = db.lock().unwrap_or_else(|p| p.into_inner());
-            boogiebox_db::get_session_user(&conn, &token)
-        })
-        .await
-        .map_err(|_| {
+    let jar = CookieJar::from_headers(headers);
+    let token = jar
+        .get("bb_session")
+        .map(|c| c.value().to_owned())
+        .ok_or_else(|| {
             (
-                StatusCode::INTERNAL_SERVER_ERROR,
+                StatusCode::UNAUTHORIZED,
                 axum::Json(ErrorResponse {
-                    error: "Internal error".into(),
-                    setup_required: None,
-                }),
-            )
-        })?
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                axum::Json(ErrorResponse {
-                    error: "Database error".into(),
+                    error: "Unauthorized".into(),
                     setup_required: None,
                 }),
             )
         })?;
 
-        session
-            .map(|u| AuthenticatedUser {
-                id: u.user_id,
-                username: u.username,
-                role: u.role,
-                can_manage_libraries: u.can_manage_libraries,
-                can_edit_metadata: u.can_edit_metadata,
-            })
-            .ok_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(ErrorResponse {
-                        error: "Unauthorized".into(),
-                        setup_required: None,
-                    }),
-                )
-            })
-    }
+    let session = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap_or_else(|p| p.into_inner());
+        boogiebox_db::get_session_user(&conn, &token)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(ErrorResponse {
+                error: "Internal error".into(),
+                setup_required: None,
+            }),
+        )
+    })?
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(ErrorResponse {
+                error: "Database error".into(),
+                setup_required: None,
+            }),
+        )
+    })?;
+
+    session
+        .map(|u| AuthenticatedUser {
+            id: u.user_id,
+            username: u.username,
+            role: u.role,
+            can_manage_libraries: u.can_manage_libraries,
+            can_edit_metadata: u.can_edit_metadata,
+        })
+        .ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(ErrorResponse {
+                    error: "Unauthorized".into(),
+                    setup_required: None,
+                }),
+            )
+        })
 }
 
 /// Axum extractor: same as `AuthenticatedUser` but also requires the `admin` role.

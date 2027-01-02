@@ -244,6 +244,24 @@ pub enum Command {
         /// Where.
         mode: EnqueueMode,
     },
+    /// Add a song a jukebox guest asked for, sent in the host's name. Starts playing when nothing is, and never
+    /// takes the speaker from another user.
+    EnqueueRequest {
+        /// The song.
+        item: QueueItem,
+        /// Guest id (see [`Requester`](super::queue::Requester)).
+        guest_id: String,
+        /// Guest's name.
+        name: String,
+    },
+    /// Take waiting requests out of the queue: all, one guest's, or one entry. Housekeeping by the server: it works
+    /// whoever holds the session and leaves the holder alone.
+    DropRequests {
+        /// Only this guest's.
+        guest_id: Option<String>,
+        /// Only this entry (an error when it isn't waiting).
+        qid: Option<u64>,
+    },
     /// Remove an entry.
     Remove(u64),
     /// Move an entry.
@@ -432,11 +450,25 @@ impl SessionEnv {
     }
 
     /// Counts a play that just started and lists it as now playing (player name = the speaker).
-    async fn record_play(&self, user_id: &str, username: &str, speaker: &str, item: &QueueItem) {
-        let QueueItem::Track { id, .. } = item else {
+    /// A guest's request is only listed: it is not the host's play.
+    async fn record_play(&self, user_id: &str, username: &str, speaker: &str, entry: &QueueEntry) {
+        let QueueItem::Track { id, .. } = &entry.item else {
             return; // BoogieMix outputs are not library tracks.
         };
+        let requested = entry.requested_by.is_some();
         match self {
+            SessionEnv::Real { manager, .. } if requested => {
+                if let Some(env) = manager.play_env() {
+                    crate::plays::request_started(
+                        &env.hub,
+                        crate::plays::PlaySource::PlayOn,
+                        user_id,
+                        username,
+                        id,
+                        speaker,
+                    );
+                }
+            }
             SessionEnv::Real { manager, db } => {
                 let db = db.clone();
                 let (user, track) = (user_id.to_string(), id.clone());
@@ -463,7 +495,10 @@ impl SessionEnv {
                 }
             }
             #[cfg(test)]
-            SessionEnv::Test(t) => t.plays.lock().unwrap().push((user_id.into(), id.clone())),
+            SessionEnv::Test(t) => {
+                let list = if requested { &t.listed } else { &t.plays };
+                list.lock().unwrap().push((user_id.into(), id.clone()));
+            }
         }
     }
 
@@ -651,6 +686,7 @@ pub(crate) fn spawn_session(
         current_url: None,
         next_url: None,
         next_qid: None,
+        replaced_next: None,
         pending_start: None,
         resync_next: false,
         ignore_ticks_until: None,
@@ -669,6 +705,7 @@ pub(crate) fn spawn_session(
         restoring: false,
         resume_at: None,
         sleep_deadline: None,
+        sleep_stopped: false,
     };
     if let Some(saved) = restore {
         actor.restore(saved);
@@ -693,6 +730,9 @@ struct Actor {
     current_url: Option<String>,
     next_url: Option<String>,
     next_qid: Option<u64>,
+    /// The next song handed over before the present one. A device that changes songs just as a request comes in
+    /// moves onto this one.
+    replaced_next: Option<(String, u64)>,
     pending_start: Option<f64>,
     resync_next: bool,
     ignore_ticks_until: Option<Instant>,
@@ -717,6 +757,8 @@ struct Actor {
     resume_at: Option<f64>,
     /// Minutes sleep timer deadline (the snapshot carries the wall-clock copy).
     sleep_deadline: Option<Instant>,
+    /// The sleep timer stopped the music, and the host hasn't touched the speaker since.
+    sleep_stopped: bool,
 }
 
 /// Why the actor stopped.
@@ -829,6 +871,8 @@ impl Actor {
     /// Continues a saved session. The device is checked on the first poll.
     fn restore(&mut self, saved: PersistedSession) {
         self.queue = Queue::from_snapshot(saved.queue, self.cfg.seed);
+        // The jukebox ended with the server. What the speaker was already given may be playing by now.
+        self.queue.drop_waiting(|e| Some(e.qid) != saved.next_qid);
         self.state.queue_source = saved.queue_source;
         self.state.owner_user_id = saved.owner_user_id;
         self.state.owner_name = saved.owner_name;
@@ -951,9 +995,22 @@ impl Actor {
             takeover,
             reply,
         } = req;
+        if matches!(cmd, Command::DropRequests { .. }) {
+            let result = self.execute(cmd).await;
+            self.publish(true);
+            let _ = reply.send(result.map(|_| self.state.clone()));
+            return false;
+        }
         let now = Instant::now();
-        if held_by_other(&self.state, &by.user_id, now) {
-            if !takeover {
+        // A guest's request never changes whose session this is, however long its owner has been idle.
+        let foreign_request = matches!(cmd, Command::EnqueueRequest { .. })
+            && self
+                .state
+                .owner_user_id
+                .as_deref()
+                .is_some_and(|owner| owner != by.user_id);
+        if foreign_request || held_by_other(&self.state, &by.user_id, now) {
+            if foreign_request || !takeover {
                 let info = InUseInfo {
                     udn: self.cfg.udn.clone(),
                     device_name: self.cfg.name.clone(),
@@ -994,6 +1051,9 @@ impl Actor {
             return true;
         }
 
+        if !matches!(cmd, Command::EnqueueRequest { .. }) {
+            self.sleep_stopped = false;
+        }
         let result = self.execute(cmd).await;
         self.state.error = result.as_ref().err().and_then(|e| match e {
             SessionError::Renderer(m) => Some(m.clone()),
@@ -1126,6 +1186,53 @@ impl Actor {
                 self.resync_upcoming().await;
                 Ok(())
             }
+            Command::EnqueueRequest {
+                item,
+                guest_id,
+                name,
+            } => {
+                let was_empty = self.queue.is_empty();
+                let qid = self.queue.enqueue_request(item, &guest_id, &name);
+                // A stopped speaker isn't polled for long, so its timer may have run out unnoticed.
+                if self.sleep_deadline.is_some_and(|d| Instant::now() >= d) {
+                    self.clear_sleep();
+                    self.sleep_stopped = true;
+                }
+                // What the sleep timer stopped stays stopped until the host plays something.
+                if !self.sleep_stopped
+                    && matches!(
+                        self.state.status,
+                        SessionStatus::Idle | SessionStatus::Stopped
+                    )
+                {
+                    if !was_empty {
+                        self.queue.skip_next();
+                    }
+                    let started = self.play_current(0.0).await;
+                    if started.is_err() {
+                        // The guest hears that it failed and may ask again.
+                        self.queue.remove(qid);
+                    }
+                    return started;
+                }
+                self.resync_upcoming().await;
+                Ok(())
+            }
+            Command::DropRequests { guest_id, qid } => {
+                let dropped = self.queue.drop_waiting(|e| {
+                    qid.is_none_or(|q| q == e.qid)
+                        && guest_id.as_ref().is_none_or(|g| {
+                            e.requested_by.as_ref().is_some_and(|r| r.guest_id == *g)
+                        })
+                });
+                if dropped == 0 && qid.is_some() {
+                    return Err(SessionError::BadRequest("unknown queue entry".into()));
+                }
+                if dropped > 0 {
+                    self.resync_upcoming().await;
+                }
+                Ok(())
+            }
             Command::Remove(qid) => match self.queue.remove(qid) {
                 None => Err(SessionError::BadRequest("unknown queue entry".into())),
                 Some(true) if self.playing_or_paused() => {
@@ -1212,6 +1319,9 @@ impl Actor {
     /// Scrobbles the current entry once its position passes the threshold, but only after it was seen below it
     /// (so a resumed or restored session that starts past the threshold is not scrobbled twice).
     async fn check_scrobble(&mut self, user: &str, entry: &QueueEntry, rel: f64) {
+        if entry.requested_by.is_some() {
+            return; // A guest's request is not the host's play.
+        }
         let Some(threshold) =
             crate::plays::scrobble_threshold(entry.item.duration().or(self.state.duration_sec))
         else {
@@ -1359,6 +1469,7 @@ impl Actor {
             self.current_url = Some(prepared.url);
             self.next_url = None;
             self.next_qid = None;
+            self.replaced_next = None;
             self.played_qid = None;
             self.pending_start = Some(start_at);
             self.resync_next = true;
@@ -1439,6 +1550,7 @@ impl Actor {
             {
                 Ok(p) => {
                     if self.link.set_next(&p.url, &p.didl).await.is_ok() {
+                        self.remember_replaced_next();
                         self.next_url = Some(p.url);
                         self.next_qid = Some(entry.qid);
                     }
@@ -1449,8 +1561,15 @@ impl Actor {
         }
     }
 
+    fn remember_replaced_next(&mut self) {
+        if let (Some(url), Some(qid)) = (self.next_url.take(), self.next_qid) {
+            self.replaced_next = Some((url, qid));
+        }
+    }
+
     async fn clear_next(&mut self) {
-        if self.next_url.take().is_some() {
+        if self.next_url.is_some() {
+            self.remember_replaced_next();
             let _ = self.link.set_next("", "").await;
         }
         self.next_qid = None;
@@ -1513,6 +1632,7 @@ impl Actor {
         if self.sleep_deadline.is_some_and(|d| now >= d) {
             // Fixed-volume renderers can't fade, so the timer simply pauses.
             self.clear_sleep();
+            self.sleep_stopped = true;
             if matches!(
                 ti.state,
                 TransportState::Playing | TransportState::Transitioning
@@ -1542,6 +1662,14 @@ impl Actor {
             return;
         }
 
+        // The device changed songs while a new next song was on its way: carry on from the one it took.
+        if let (Some((url, qid)), Some(uri)) = (&self.replaced_next, &pi.track_uri) {
+            if url == uri && self.queue.entries().iter().any(|e| e.qid == *qid) {
+                self.next_url = Some(url.clone());
+                self.next_qid = Some(*qid);
+            }
+        }
+
         // Gapless transition: the device moved onto the URI we prefetched.
         if let (Some(next), Some(uri)) = (&self.next_url, &pi.track_uri) {
             if uri == next {
@@ -1550,6 +1678,7 @@ impl Actor {
                 }
                 self.current_url = self.next_url.take();
                 self.next_qid = None;
+                self.replaced_next = None;
                 self.played_qid = None;
                 self.pending_start = None;
                 self.resync_next = true;
@@ -1557,9 +1686,12 @@ impl Actor {
             }
         }
 
+        // A stopped device goes on naming the last song it played; that is nobody taking it over.
+        let at_rest = self.state.status == SessionStatus::Stopped
+            && matches!(ti.state, TransportState::Stopped | TransportState::NoMedia);
         let ours = match &pi.track_uri {
             None => true,
-            Some(u) => self.current_url.as_deref() == Some(u.as_str()),
+            Some(u) => at_rest || self.current_url.as_deref() == Some(u.as_str()),
         };
         if !ours {
             self.foreign_polls += 1;
@@ -1609,7 +1741,7 @@ impl Actor {
                         self.played_qid = Some(entry.qid);
                         let username = self.state.owner_name.clone().unwrap_or_default();
                         self.env
-                            .record_play(&user, &username, &self.cfg.name, &entry.item)
+                            .record_play(&user, &username, &self.cfg.name, &entry)
                             .await;
                     }
                     // Positions are stale while a start/seek settles (including a corrective seek just sent).
@@ -1643,6 +1775,7 @@ impl Actor {
                     };
                     if natural_end && self.sleep_stops_after_current() {
                         self.clear_sleep();
+                        self.sleep_stopped = true;
                         self.stop_at_end().await;
                         tracing::info!(target: "remote", udn = %self.cfg.udn, "Play On sleep timer stopped at the end of the item");
                         self.finish_poll(before);
@@ -1718,6 +1851,8 @@ pub(crate) mod tests {
         pub(crate) plays: Mutex<Vec<(String, String)>>,
         pub(crate) scrobbles: Mutex<Vec<(String, String)>>,
         pub(crate) missing: Mutex<Vec<String>>,
+        /// Requests that started: shown as now playing, not counted.
+        pub(crate) listed: Mutex<Vec<(String, String)>>,
         counter: Mutex<u64>,
         pub(crate) saved: Mutex<Vec<(String, PersistedSession)>>,
         pub(crate) positions: Mutex<Vec<(String, f64, SessionStatus)>>,
@@ -2539,6 +2674,252 @@ pub(crate) mod tests {
             h.handle.send(Command::Play, alice(), false).await,
             Err(SessionError::BadRequest(_))
         ));
+    }
+
+    fn request(id: &str, secs: f64, guest: &str) -> Command {
+        Command::EnqueueRequest {
+            item: timed(id, secs),
+            guest_id: guest.into(),
+            name: guest.to_uppercase(),
+        }
+    }
+
+    fn started(list: &Mutex<Vec<(String, String)>>) -> Vec<String> {
+        list.lock().unwrap().iter().map(|p| p.1.clone()).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn requests_play_after_the_current_song_and_are_not_the_hosts_plays() {
+        let h = harness(true);
+        h.handle
+            .send(
+                load(vec![timed("a", 60.0), timed("b", 60.0)], 0),
+                alice(),
+                false,
+            )
+            .await
+            .unwrap();
+        sleep_s(3.0).await;
+        h.handle
+            .send(request("r", 60.0, "ann"), alice(), false)
+            .await
+            .unwrap();
+        assert!(h
+            .mock
+            .calls()
+            .last()
+            .unwrap()
+            .starts_with("SetNextAVTransportURI http://mock/r/"));
+        sleep_s(100.0).await;
+        assert_eq!(current_title(&h).as_deref(), Some("Title r"));
+        assert_eq!(started(&h.env.listed), ["r"], "listed as now playing");
+        sleep_s(70.0).await;
+        assert_eq!(current_title(&h).as_deref(), Some("Title b"));
+        assert_eq!(started(&h.env.plays), ["a", "b"]);
+        assert_eq!(started(&h.env.scrobbles), ["a", "b"]);
+        assert_eq!(h.handle.snapshot().queue.len(), 2, "r left the queue");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_starts_an_empty_or_stopped_queue_but_not_a_paused_one() {
+        let h = harness(true);
+        let s = h
+            .handle
+            .send(request("r", 20.0, "ann"), alice(), false)
+            .await
+            .unwrap();
+        assert_eq!(s.now_playing_title().as_deref(), Some("Title r"));
+        sleep_s(120.0).await;
+        assert_eq!(h.handle.snapshot().status, SessionStatus::Stopped);
+        // At the end of the queue: the next request plays, not the finished one again.
+        h.handle
+            .send(request("s", 60.0, "bob"), alice(), false)
+            .await
+            .unwrap();
+        sleep_s(3.0).await;
+        assert_eq!(h.handle.snapshot().status, SessionStatus::Playing);
+        assert_eq!(current_title(&h).as_deref(), Some("Title s"));
+        h.handle.send(Command::Pause, alice(), false).await.unwrap();
+        let s = h
+            .handle
+            .send(request("t", 60.0, "ann"), alice(), false)
+            .await
+            .unwrap();
+        assert_eq!(s.status, SessionStatus::Paused);
+        assert_eq!(s.now_playing_title().as_deref(), Some("Title s"));
+        assert!(started(&h.env.plays).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_does_not_undo_the_sleep_timer() {
+        // End of the track.
+        let h = harness(true);
+        h.handle
+            .send(load(vec![timed("a", 20.0)], 0), alice(), false)
+            .await
+            .unwrap();
+        h.handle
+            .send(sleep_cmd(SleepMode::EndOfTrack, None), alice(), false)
+            .await
+            .unwrap();
+        sleep_s(30.0).await;
+        for id in ["r", "s"] {
+            let s = h
+                .handle
+                .send(request(id, 60.0, "ann"), alice(), false)
+                .await
+                .unwrap();
+            assert_eq!(s.status, SessionStatus::Stopped);
+        }
+        // The host goes on: the requests are still there.
+        h.handle.send(Command::Next, alice(), false).await.unwrap();
+        sleep_s(3.0).await;
+        assert_eq!(current_title(&h).as_deref(), Some("Title r"));
+        assert_eq!(h.handle.snapshot().status, SessionStatus::Playing);
+
+        // A timer that runs out while nothing plays and nobody polls.
+        let h = harness(true);
+        h.handle
+            .send(load(vec![timed("a", 20.0)], 0), alice(), false)
+            .await
+            .unwrap();
+        h.handle
+            .send(sleep_cmd(SleepMode::Minutes, Some(60)), alice(), false)
+            .await
+            .unwrap();
+        sleep_s(3700.0).await;
+        let s = h
+            .handle
+            .send(request("r", 60.0, "ann"), alice(), false)
+            .await
+            .unwrap();
+        assert_eq!(s.status, SessionStatus::Stopped);
+        assert!(s.sleep.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_requests_leaves_the_holder_and_the_music_alone() {
+        let drop = |guest: Option<&str>, qid| Command::DropRequests {
+            guest_id: guest.map(str::to_owned),
+            qid,
+        };
+        let h = harness(true);
+        h.handle
+            .send(
+                load(vec![timed("a", 60.0), timed("b", 60.0)], 0),
+                alice(),
+                false,
+            )
+            .await
+            .unwrap();
+        sleep_s(3.0).await;
+        for (id, guest) in [("r", "ann"), ("s", "ann"), ("t", "ben")] {
+            h.handle
+                .send(request(id, 60.0, guest), alice(), false)
+                .await
+                .unwrap();
+        }
+        let titles = |s: &SessionState| -> Vec<String> {
+            s.queue.iter().map(|e| e.item.title().to_owned()).collect()
+        };
+        let s = h.handle.snapshot();
+        assert_eq!(
+            titles(&s),
+            ["Title a", "Title r", "Title t", "Title s", "Title b"]
+        );
+        // Another guest's entry can't be named.
+        let t = s.queue[2].qid;
+        assert!(matches!(
+            h.handle
+                .send(drop(Some("ann"), Some(t)), bob(), false)
+                .await,
+            Err(SessionError::BadRequest(_))
+        ));
+        let s = h
+            .handle
+            .send(drop(Some("ann"), None), bob(), false)
+            .await
+            .unwrap();
+        assert_eq!(titles(&s), ["Title a", "Title t", "Title b"]);
+        assert_eq!(s.owner_user_id.as_deref(), Some("alice"), "not Bob's now");
+        h.handle.send(drop(None, None), bob(), false).await.unwrap();
+        assert!(h
+            .mock
+            .calls()
+            .last()
+            .unwrap()
+            .starts_with("SetNextAVTransportURI http://mock/b/"));
+
+        // A restart ends the jukebox; only what the speaker was already given still plays.
+        for (id, guest) in [("r", "ann"), ("t", "ben")] {
+            h.handle
+                .send(request(id, 60.0, guest), alice(), false)
+                .await
+                .unwrap();
+        }
+        sleep_s(2.0).await;
+        let saved = last_saved(&h.env);
+        let back = spawn_with(h.mock.clone(), h.env.clone(), true, Some(saved));
+        sleep_s(1.0).await;
+        assert_eq!(
+            titles(&back.handle.snapshot()),
+            ["Title a", "Title r", "Title b"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_never_takes_the_speaker_from_another_user() {
+        let h = harness(true);
+        h.handle
+            .send(load(vec![timed("a", 60.0)], 0), bob(), false)
+            .await
+            .unwrap();
+        h.handle.send(Command::Stop, bob(), false).await.unwrap();
+        // A stopped speaker is free for other users, but a guest of Alice's is not Alice.
+        for takeover in [false, true] {
+            assert!(matches!(
+                h.handle
+                    .send(request("r", 60.0, "ann"), alice(), takeover)
+                    .await,
+                Err(SessionError::InUse(_))
+            ));
+        }
+        let s = h.handle.snapshot();
+        assert_eq!(s.owner_user_id.as_deref(), Some("bob"));
+        assert_eq!(s.queue.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_comes_too_late_for_the_song_change_plays_one_song_later() {
+        let h = harness(true);
+        h.handle
+            .send(
+                load(vec![timed("a", 20.0), timed("b", 60.0)], 0),
+                alice(),
+                false,
+            )
+            .await
+            .unwrap();
+        sleep_s(5.0).await;
+        let b = h
+            .mock
+            .calls()
+            .into_iter()
+            .filter_map(|c| c.strip_prefix("SetNextAVTransportURI ").map(str::to_owned))
+            .next_back()
+            .unwrap();
+        h.handle
+            .send(request("r", 60.0, "ann"), alice(), false)
+            .await
+            .unwrap();
+        // The device had already changed to b when it was told about r.
+        h.mock.foreign_play(&b);
+        sleep_s(3.0).await;
+        let s = h.handle.snapshot();
+        assert_eq!(s.status, SessionStatus::Playing);
+        assert_eq!(s.now_playing_title().as_deref(), Some("Title b"));
+        sleep_s(300.0).await;
+        assert_eq!(current_title(&h).as_deref(), Some("Title r"));
     }
 
     #[tokio::test(start_paused = true)]

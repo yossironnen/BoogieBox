@@ -20,6 +20,7 @@ pub const ALLOWED_GLOBAL_SETTINGS_KEYS: &[&str] = &[
     "remoteInterfaceIp",
     "remotePollMs",
     "remoteReleaseStopsRenderer",
+    "guestJukeboxEnabled",
     // Subsonic API (`/rest`)
     "subsonicApiEnabled",
     "subsonicMaxTranscodes",
@@ -215,6 +216,7 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
         "dlnaEnabled"
         | "remotePlaybackEnabled"
         | "remoteReleaseStopsRenderer"
+        | "guestJukeboxEnabled"
         | "subsonicApiEnabled"
         | "waveformGenerateOnMissing"
         | "waveformBackgroundEnabled"

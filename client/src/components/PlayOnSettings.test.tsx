@@ -74,6 +74,15 @@ describe('PlayOnSettings', () => {
     expect(await screen.findAllByText('Saved')).not.toHaveLength(0);
   });
 
+  it('allows the guest jukebox, off by default', async () => {
+    render(<PlayOnSettings />);
+    await screen.findByRole('list', { name: 'Speakers' });
+    const jukebox = screen.getByRole('switch', { name: 'Guest jukebox' });
+    expect(jukebox).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(jukebox);
+    await waitFor(() => expect(api.settings.update).toHaveBeenCalledWith({ guestJukeboxEnabled: 'true' }));
+  });
+
   it('scans and reports how many speakers were found', async () => {
     const refresh = vi.spyOn(api.remote, 'refresh').mockResolvedValue({ ok: true });
     render(<PlayOnSettings />);

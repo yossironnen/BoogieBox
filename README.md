@@ -89,6 +89,7 @@ Also includes waveform and BPM analysis, mobile-friendly access, Subsonic/OpenSu
 - Genre Galaxy music discovery
 - Mobile-friendly interface
 - Play On: send playback to WiiM streamers, smart TVs, and other UPnP/DLNA speakers, and move it between devices mid-song
+- Guest jukebox: guests on your network scan a QR code and ask for songs on a Play On speaker, without an account. An admin allows it in Settings › Advanced › Play On; you start it from the queue, and can approve each request, block a guest or end it
 - Subsonic apps: use native phone and desktop players such as Amperfy with your library, and download music for offline listening
 - DLNA/UPnP streaming support
 - Fully self-hosted with no subscriptions
@@ -211,6 +212,7 @@ Whether you're creating a workout mix, a party playlist, or a long background li
 | Mobile Interface | ✅ |
 | DLNA/UPnP Streaming | ✅ |
 | Play On (UPnP/DLNA speakers) | ✅ |
+| Guest Jukebox (QR code) | ✅ |
 | Subsonic/OpenSubsonic Apps | ✅ |
 | ListenBrainz, Libre.fm & Self-hosted Scrobbling | ✅ |
 | Internet Radio | ✅ |

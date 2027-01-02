@@ -90,6 +90,8 @@ export interface Track {
   startAtSec?: number;
   /** Why this track is in an Artist Radio queue (set only by `/artists/:id/radio`). */
   radio_reason?: RadioReason | null;
+  /** Name of the jukebox guest who asked for it (Play On queues). */
+  requested_by?: string | null;
   /** Play On queue entry id; set only on tracks mirrored from a renderer session (`remote/remoteBridge.ts`). */
   remoteQid?: number;
   /** A live stream with no fixed length (an internet radio station, see `radioStations.ts`). */

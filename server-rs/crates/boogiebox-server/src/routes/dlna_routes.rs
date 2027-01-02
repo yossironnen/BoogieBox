@@ -9,7 +9,10 @@ use axum::{
 };
 use serde::Serialize;
 
-use crate::{dlna, ErrorResponse, OkResponse, SharedState};
+use crate::{
+    auth::{AdminUser, AuthenticatedUser},
+    dlna, ErrorResponse, OkResponse, SharedState,
+};
 
 /// Documents the DLNA Router public API surface.
 pub fn dlna_router(state: SharedState) -> Router {
@@ -27,7 +30,10 @@ struct DlnaStatusResponse {
     friendly_name: Option<String>,
 }
 
-async fn dlna_status_handler(State(state): State<SharedState>) -> impl IntoResponse {
+async fn dlna_status_handler(
+    _user: AuthenticatedUser,
+    State(state): State<SharedState>,
+) -> impl IntoResponse {
     let state_r = state.read().unwrap_or_else(|p| p.into_inner());
     let mgr = state_r.dlna_manager.lock().expect("dlna lock");
     (
@@ -40,7 +46,10 @@ async fn dlna_status_handler(State(state): State<SharedState>) -> impl IntoRespo
     )
 }
 
-async fn dlna_restart_handler(State(state): State<SharedState>) -> impl IntoResponse {
+async fn dlna_restart_handler(
+    _admin: AdminUser,
+    State(state): State<SharedState>,
+) -> impl IntoResponse {
     let (db, dlna_manager) = {
         let s = state.read().unwrap_or_else(|p| p.into_inner());
         (s.db.clone(), s.dlna_manager.clone())
@@ -63,74 +72,41 @@ async fn dlna_restart_handler(State(state): State<SharedState>) -> impl IntoResp
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::AppState;
+    use crate::test_support::{
+        json_body, new_test_app_with_pool, seed_admin_session, seed_user_session, send,
+    };
     use axum::{
-        body::{to_bytes, Body},
+        body::Body,
         http::{Request, StatusCode},
     };
-    use serde_json::Value;
-    use std::sync::{Arc, RwLock};
-    use tower::ServiceExt;
 
-    #[tokio::test]
-    async fn dlna_status_uses_client_api_prefix() {
-        let state = Arc::new(RwLock::new(AppState::default()));
-        let response = dlna_router(state)
-            .oneshot(
-                Request::builder()
-                    .uri("/api/dlna/status")
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
-            .await
-            .expect("status request should succeed");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body should read");
-        let json: Value = serde_json::from_slice(&body).expect("json body");
-        assert_eq!(json["running"], false);
+    fn request(method: &str, uri: &str, cookie: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", cookie)
+            .body(Body::empty())
+            .expect("request should build")
     }
 
     #[tokio::test]
-    async fn restart_without_db_returns_setup_required() {
-        let state = Arc::new(RwLock::new(AppState {
-            db: None,
-            ..AppState::default()
-        }));
-        let response = dlna_router(state)
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/dlna/restart")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    async fn any_signed_in_user_reads_the_dlna_status() {
+        let (app, pool) = new_test_app_with_pool("dlna-status");
+        let cookie = seed_user_session(&pool, "user-1");
+        let (status, body) = send(app, request("GET", "/api/dlna/status", &cookie)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json_body(&body)["running"], false);
     }
 
     #[tokio::test]
-    async fn restart_with_db_and_dlna_disabled_returns_ok_without_binding_a_socket() {
-        use crate::test_support::{new_test_app_with_pool, send};
-
-        // Uses the full app router (not just dlna_router) via the shared harness, since
-        // restart_dlna needs a real DbPool with the real settings schema; dlnaEnabled
-        // defaults to "false" so start_dlna's early-return path is exercised, never a
-        // real SSDP/HTTP bind (see dlna.rs::start_dlna).
-        let (app, _pool) = new_test_app_with_pool("dlna-restart");
-        let (status, _) = send(
-            app,
-            Request::builder()
-                .method("POST")
-                .uri("/api/dlna/restart")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
+    async fn only_admins_restart_dlna() {
+        // dlnaEnabled defaults to "false", so start_dlna returns early: no SSDP or HTTP bind.
+        let (app, pool) = new_test_app_with_pool("dlna-restart");
+        let user = seed_user_session(&pool, "user-1");
+        let (status, _) = send(app.clone(), request("POST", "/api/dlna/restart", &user)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let admin = seed_admin_session(&pool, "admin-1");
+        let (status, _) = send(app, request("POST", "/api/dlna/restart", &admin)).await;
         assert_eq!(status, StatusCode::OK);
     }
 }

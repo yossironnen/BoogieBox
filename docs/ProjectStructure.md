@@ -61,6 +61,7 @@ BoogieBox is organized around a Rust backend, React client, Tauri desktop shell,
 | `client/src/platform/` | Browser and desktop platform abstraction. |
 | `client/src/native/` | Desktop Hi-Res output ("This PC"): engine driver hook, links, badge wording, Audio output settings, Windows media controls. |
 | `client/src/remote/` | Play On hooks, SSE stream, PlayerState bridge, output picker, and takeover prompt. |
+| `client/src/jukebox/` | Guest jukebox: host panel and the guest page (`/jukebox`). |
 | `client/src/activity/` | Activity feed (SSE with polling fallback) and web player heartbeat. |
 | `client/src/smartPlaylistRules.ts` | Smart playlist rule model, validation, and wording (desktop and mobile). |
 | `client/src/audio/` | EQ model, Vinyl Mode effects engine, volume levelling gain, and sleep timer. |

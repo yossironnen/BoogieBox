@@ -367,6 +367,7 @@ mod test_helpers {
             activity: crate::activity::ActivityHub::default(),
             backup: crate::backup::BackupHub::default(),
             native: crate::native::NativeLinks::default(),
+            jukebox: crate::jukebox::JukeboxManager::default(),
         };
         let shared = Arc::new(RwLock::new(state));
         auth_router(shared)

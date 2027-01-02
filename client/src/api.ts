@@ -108,6 +108,7 @@ import type {
   RenderersResponse,
   SessionInUseInfo,
 } from './remote/remoteTypes';
+import type { JukeboxState, OpenJukebox } from './jukebox/jukeboxTypes';
 import type { ActivitySnapshot, PlayerHeartbeat } from './activity/activityTypes';
 
 type ApiEntityId = ClientEntityId;
@@ -352,10 +353,15 @@ export class RemoteApiError extends Error {
   }
 }
 
-async function remoteRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+function remoteRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  return codedRequest<T>(method, `/api/remote${path}`, body);
+}
+
+/** A request whose errors carry the server's `code` and message. */
+async function codedRequest<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${BASE}/api/remote${path}`, {
+    res = await fetch(`${BASE}${path}`, {
       ...FETCH_OPTS,
       method,
       ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
@@ -549,7 +555,7 @@ export const api = {
     }),
   albumArtUrl: (albumId: ApiEntityId, size: AlbumArtSize, version?: number) => withVersion(`${BASE}/api/albums/${albumId}/art?size=${size}`, version),
   albumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover`),
-  refreshAlbumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover?refresh=1`),
+  refreshAlbumCover: (albumId: ApiEntityId) => fetch(`${BASE}/api/albums/${albumId}/cover?refresh=1`, FETCH_OPTS),
   /** Caches the cover of an applied Refresh Metadata result; the server finds it from the provider id. */
   albumCoverFromResult: (albumId: ApiEntityId, provider: string, providerId: string) =>
     post<{ ok: boolean }>(`/albums/${albumId}/cover/from-result`, { provider, providerId }),
@@ -625,7 +631,7 @@ export const api = {
   artist: (id: ApiEntityId) => get<Artist>(`/artists/${id}`),
   setArtistRating: (id: ApiEntityId, rating: number | null) =>
     patch<{ ok: boolean; rating: number | null }>(`/artists/${id}/rating`, { rating }),
-  refreshArtistPhoto: (id: ApiEntityId) => fetch(`${BASE}/api/artists/${id}/photo?refresh=1`),
+  refreshArtistPhoto: (id: ApiEntityId) => fetch(`${BASE}/api/artists/${id}/photo?refresh=1`, FETCH_OPTS),
   artistPhotoCandidates: (id: ApiEntityId) =>
     get<{ candidates: { provider: string; url: string }[] }>(`/artists/${id}/photo/candidates`),
   selectArtistPhoto: (id: ApiEntityId, url: string, provider?: string) =>
@@ -1003,6 +1009,20 @@ export const api = {
       return remoteRequest<RemoteSessionState>('DELETE', `/sessions/${remoteUdn(udn)}${qs ? `?${qs}` : ''}`);
     },
     eventsUrl: () => `${BASE}/api/remote/events`,
+  },
+  /** Guest jukebox on a Play On speaker, for the user playing on it. */
+  jukebox: {
+    get: (udn: string) => codedRequest<JukeboxState>('GET', `/api/jukebox/${remoteUdn(udn)}`),
+    /** Opens it, or replaces the code of an open one. */
+    start: (udn: string, approve?: boolean) =>
+      codedRequest<OpenJukebox & { code: string }>('POST', `/api/jukebox/${remoteUdn(udn)}`, { approve }),
+    setApprove: (udn: string, approve: boolean) =>
+      codedRequest<{ ok: boolean }>('PATCH', `/api/jukebox/${remoteUdn(udn)}`, { approve }),
+    end: (udn: string) => codedRequest<{ ok: boolean }>('DELETE', `/api/jukebox/${remoteUdn(udn)}`),
+    decide: (udn: string, requestId: number, approve: boolean) =>
+      codedRequest<{ ok: boolean }>('POST', `/api/jukebox/${remoteUdn(udn)}/requests/${requestId}/${approve ? 'approve' : 'decline'}`),
+    block: (udn: string, guestId: string) =>
+      codedRequest<{ ok: boolean }>('DELETE', `/api/jukebox/${remoteUdn(udn)}/guests/${encodeURIComponent(guestId)}`),
   },
   activity: {
     /** Admin only. */

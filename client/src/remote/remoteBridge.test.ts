@@ -12,6 +12,7 @@ import {
   sessionToPlayerState,
   trackToItemRef,
   translatePlayerStateChange,
+  withoutWaitingRequests,
 } from './remoteBridge';
 import type { RemoteQueueEntry, RemoteSessionState } from './remoteTypes';
 
@@ -213,6 +214,20 @@ describe('session view reducers', () => {
     const paused = applySessionSnapshot(null, session({ status: 'paused', positionSec: 10 }), 1000);
     expect(interpolatePosition(paused, 9000)).toBe(10);
     expect(interpolatePosition(null, 0)).toBe(0);
+  });
+});
+
+describe('jukebox requests', () => {
+  const sam = { requestedBy: { guestId: 'g', name: 'Sam' } };
+  it('names the guest in the queue, and leaves waiting requests with the speaker', () => {
+    const s = session({ queue: [{ ...entry(1, 'a'), ...sam }, { ...entry(2, 'b'), ...sam }, entry(3, 'c')] });
+    const tracks = sessionQueueTracks(s.queue, new Map(), new Map());
+    expect(tracks.map((t) => t.requested_by)).toEqual(['Sam', 'Sam', null]);
+    const here = withoutWaitingRequests(s);
+    expect(here.queue.map((e) => e.qid)).toEqual([1, 3]);
+    expect(sessionToLocalState(here, tracks.slice(0, 1), 0, 0).queue[0]).not.toHaveProperty('requested_by');
+    const plain = session();
+    expect(withoutWaitingRequests(plain)).toBe(plain);
   });
 });
 

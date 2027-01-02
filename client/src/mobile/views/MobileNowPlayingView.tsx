@@ -28,6 +28,9 @@ import { MoonIcon } from '../../components/SleepTimerControl';
 import MobileConfirmationSheet from '../components/MobileConfirmationSheet';
 import { OutputIcon } from '../../remote/OutputIcon';
 import { usePlayOnContext } from '../../remote/usePlayOn';
+import JukeboxPanel, { JUKEBOX_TITLE, JukeboxButton, RequestedBy } from '../../jukebox/JukeboxPanel';
+import { useJukebox } from '../../jukebox/useJukebox';
+import MobileBottomSheet from '../components/MobileBottomSheet';
 import { ArtistChooser } from '../../credits/ArtistChooser';
 import { creditedPerformers } from '../../credits/creditWording';
 import type { ArtistLink } from '../../types';
@@ -143,11 +146,12 @@ export default function MobileNowPlayingView({
   const settledFingerprintTrackId = useRef<ClientEntityId | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsFocus, setSettingsFocus] = useState<'play-on' | null>(null);
-  const [playbackTool, setPlaybackTool] = useState<'output' | 'equalizer' | 'vinyl' | 'sleep' | null>(null);
+  const [playbackTool, setPlaybackTool] = useState<'output' | 'equalizer' | 'vinyl' | 'sleep' | 'jukebox' | null>(null);
   const sleepTimer = sleepControls?.timer ?? null;
   const sleepNow = useSleepClock(sleepTimer?.mode === 'minutes');
   const sleepBadge = sleepTimerBadge(sleepTimer, sleepNow);
   const playOn = usePlayOnContext();
+  const jukebox = useJukebox(playOn?.jukeboxUdn ?? null);
   const playingOnRenderer = playOn?.target.kind === 'renderer';
   const remoteView = playingOnRenderer ? playOn?.remoteView ?? null : null;
   const [scrub, setScrub] = useState<number | null>(null);
@@ -643,9 +647,19 @@ export default function MobileNowPlayingView({
           <h2 id="mobile-up-next" style={styles.queueHeader}>Up Next</h2>
           <div style={styles.queueHint}>Tap to play. Drag to reorder. Swipe left to remove.</div>
         </div>
-        <button type="button" style={styles.clearQueue} onClick={() => setClearQueueOpen(true)}>
-          Clear queue
-        </button>
+        <div style={styles.queueActions}>
+          {jukebox ? (
+            <JukeboxButton
+              jukebox={jukebox}
+              iconSize={20}
+              onClick={() => { jukebox.refresh(); setPlaybackTool('jukebox'); }}
+              style={{ width: 44, minWidth: 44, height: 44 }}
+            />
+          ) : null}
+          <button type="button" style={styles.clearQueue} onClick={() => setClearQueueOpen(true)}>
+            Clear queue
+          </button>
+        </div>
       </div>
       <div style={styles.queueList}>
         {playerState.queue.map((entry, index) => {
@@ -699,6 +713,7 @@ export default function MobileNowPlayingView({
               <span style={styles.queueMeta}>
                 <span style={styles.queueTitle}>{entry.title || entry.file_name}</span>
                 <span style={styles.queueSub}>{entry.artist || 'Unknown artist'}</span>
+                {entry.requested_by ? <RequestedBy name={entry.requested_by} /> : null}
                 {entry.radio_reason ? <RadioReasonChip reason={entry.radio_reason} /> : null}
               </span>
             </button>
@@ -755,6 +770,11 @@ export default function MobileNowPlayingView({
             setSettingsOpen(true);
           } : undefined}
         />
+      ) : null}
+      {playbackTool === 'jukebox' && jukebox ? (
+        <MobileBottomSheet title={JUKEBOX_TITLE} onClose={() => setPlaybackTool(null)}>
+          <JukeboxPanel jukebox={jukebox} mobile />
+        </MobileBottomSheet>
       ) : null}
       {playbackTool === 'sleep' && sleepControls ? (
         <MobileSleepSheet controls={sleepControls} onClose={() => setPlaybackTool(null)} />
@@ -1133,6 +1153,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 11,
     lineHeight: 1.35,
   },
+  queueActions: { display: 'flex', alignItems: 'center', gap: 8, flex: '0 0 auto' },
   clearQueue: {
     minHeight: 44,
     flex: '0 0 auto',

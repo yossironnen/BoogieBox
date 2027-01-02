@@ -6,7 +6,6 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './base.css'
 import './vintage.css'
-import App from './App'
 
 const style = document.createElement('style')
 style.textContent = `
@@ -39,8 +38,14 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { err
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary>
-    <App />
-  </ErrorBoundary>
-)
+/** Jukebox guests get a small page of their own; none of the signed-in app is loaded for them. */
+const isGuestPage = /^\/jukebox\/?$/.test(window.location.pathname)
+const page: Promise<{ default: React.ComponentType }> = isGuestPage ? import('./jukebox/GuestPage') : import('./App')
+
+void page.then(({ default: Page }) => {
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <ErrorBoundary>
+      <Page />
+    </ErrorBoundary>
+  )
+})

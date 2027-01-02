@@ -332,6 +332,7 @@ mod tests {
                     duration: Some(100.0),
                     radio_reason: None,
                 },
+                requested_by: None,
             },
             QueueEntry {
                 qid: 9,
@@ -340,6 +341,7 @@ mod tests {
                     title: "Mix".into(),
                     duration: None,
                 },
+                requested_by: None,
             },
         ];
         s.current_qid = Some(9);

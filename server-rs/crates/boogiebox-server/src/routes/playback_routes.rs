@@ -413,6 +413,7 @@ async fn track_scrobble_handler(
 }
 
 async fn track_lyrics_handler(
+    _user: AuthenticatedUser,
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
@@ -547,6 +548,7 @@ struct WaveformResponse {
 }
 
 async fn track_waveform_handler(
+    _user: AuthenticatedUser,
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
@@ -641,6 +643,7 @@ async fn track_waveform_handler(
 }
 
 async fn track_waveform_generate_handler(
+    _user: AuthenticatedUser,
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
@@ -725,6 +728,7 @@ async fn track_waveform_generate_handler(
 }
 
 async fn track_eq_profile_handler(
+    _user: AuthenticatedUser,
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
@@ -1322,6 +1326,7 @@ mod tests {
     async fn track_lyrics_returns_cached_value_and_404s_for_missing_track_without_network() {
         let (app, pool) = new_test_app_with_pool("playback-lyrics");
         let (track_id, _path) = seed_streamable_track(&pool);
+        let cookie = seed_user_session(&pool, "user-1");
 
         pool.lock()
             .unwrap()
@@ -1336,6 +1341,7 @@ mod tests {
             app.clone(),
             Request::builder()
                 .uri(format!("/api/tracks/{track_id}/lyrics"))
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1350,6 +1356,7 @@ mod tests {
             app,
             Request::builder()
                 .uri("/api/tracks/does-not-exist/lyrics")
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1361,6 +1368,7 @@ mod tests {
     async fn track_waveform_reports_missing_then_ready_after_saving() {
         let (app, pool) = new_test_app_with_pool("playback-waveform");
         let (track_id, _path) = seed_streamable_track(&pool);
+        let cookie = seed_user_session(&pool, "user-1");
         // Fresh DBs seed waveformGenerateOnMissing=true (see seed_default_settings in
         // boogiebox-db/lib.rs); disable it so the "missing" branch is deterministic and
         // doesn't fire a background ffmpeg waveform-generation spawn.
@@ -1376,6 +1384,7 @@ mod tests {
             app.clone(),
             Request::builder()
                 .uri(format!("/api/tracks/{track_id}/waveform"))
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1396,6 +1405,7 @@ mod tests {
             app,
             Request::builder()
                 .uri(format!("/api/tracks/{track_id}/waveform"))
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1408,6 +1418,7 @@ mod tests {
     async fn track_waveform_generate_404s_when_track_or_file_is_missing() {
         let (app, pool) = new_test_app_with_pool("playback-waveform-generate");
         let (track_id, path) = seed_streamable_track(&pool);
+        let cookie = seed_user_session(&pool, "user-1");
         std::fs::remove_file(&path).unwrap();
 
         let (missing_file_status, _) = send(
@@ -1415,6 +1426,7 @@ mod tests {
             Request::builder()
                 .method("POST")
                 .uri(format!("/api/tracks/{track_id}/waveform/generate"))
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1426,6 +1438,7 @@ mod tests {
             Request::builder()
                 .method("POST")
                 .uri("/api/tracks/does-not-exist/waveform/generate")
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1437,10 +1450,12 @@ mod tests {
     async fn track_eq_profile_returns_default_for_seeded_track() {
         let (app, pool) = new_test_app_with_pool("playback-eq-profile");
         let (track_id, _path) = seed_streamable_track(&pool);
+        let cookie = seed_user_session(&pool, "user-1");
         let (status, body) = send(
             app,
             Request::builder()
                 .uri(format!("/api/tracks/{track_id}/eq-profile"))
+                .header("cookie", &cookie)
                 .body(Body::empty())
                 .unwrap(),
         )

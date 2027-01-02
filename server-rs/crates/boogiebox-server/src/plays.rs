@@ -185,6 +185,26 @@ pub fn play_started(
     });
 }
 
+/// A speaker started a song a jukebox guest asked for: it shows as now playing, but it is not the host's play, so
+/// it reaches neither the activity history nor the scrobbling services (ADR-0018).
+pub fn request_started(
+    hub: &PlayHub,
+    source: PlaySource,
+    user_id: &str,
+    username: &str,
+    track_id: &str,
+    client: &str,
+) {
+    hub.set_now_playing(NowPlayingEntry {
+        user_id: user_id.to_owned(),
+        username: username.to_owned(),
+        client: client.chars().take(64).collect(),
+        track_id: track_id.to_owned(),
+        source,
+        at: Instant::now(),
+    });
+}
+
 /// A play counts (played long enough): queue it for the user's scrobbling services. `played_at` is the Unix
 /// start time. Blocking work runs off the async runtime.
 pub async fn play_finished(env: &PlayEnv, user_id: &str, track_id: &str, played_at: i64) {

@@ -135,7 +135,7 @@ title get their year in brackets ("Greatest Hits (2010)").
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/tracks/{id}/stream` | Stream or transcode a track (requires a session). |
-| `GET` | `/api/tracks/{id}/waveform` | Fetch cached waveform data. |
+| `GET` | `/api/tracks/{id}/waveform` | Fetch cached waveform data (signed-in users, like the lyrics and EQ profile below). |
 | `GET` | `/api/tracks/{id}/lyrics` | Fetch cached or provider lyrics. |
 | `GET` | `/api/tracks/{id}/eq-profile` | Auto EQ curve for a track: `{ eqProfile, source }`. Picks from a locked album genre (set in Edit metadata) first, then the cached artist profile, the track's genre tags, the artist's tags; `Manual` (flat) with source `default` when nothing maps. |
 | `GET` | `/api/tracks/{id}/saved-eq` | The signed-in user's saved EQ for this song, else for its album: `{ scope: "track" \| "album" \| null, bands, hasTrack, hasAlbum, albumId }`. `404` for an unknown track. |
@@ -357,6 +357,41 @@ All routes require a session and return `404` while the `remotePlaybackEnabled` 
 | `GET` | `/api/remote/events` | Server-Sent Events: `renderers`, `session` (full snapshot), `position`, `takeover`, `notice`, `sessionEnded`. |
 | `GET`/`HEAD` | `/media/r/{token}` | Unauthenticated media for renderers. The token is random, short-lived and scoped to one track, mix or cover. |
 
+### Guest jukebox (Play On)
+
+People on the home network ask for songs on a Play On speaker without an account (ADR-0018). Everything here answers
+`404` until an admin sets `guestJukeboxEnabled` to `true`. Errors carry `{ code, error }`.
+
+Host (signed in; only the user using the speaker):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/jukebox/{udn}` | `{ active: false }`, or the jukebox: approval on or off, `codeNumber` (changes with every new code), guests with their waiting songs, requests to decide, and `urls` (this server's addresses, for the QR code). |
+| `POST` | `/api/jukebox/{udn}` | Start one (`approve?`). Answers like `GET` plus `code`, which is given only here: only its hash is kept. Calling it again makes a new code; the old one stops working and guests stay. `409 no_session` when the user isn't using the speaker. |
+| `PATCH` | `/api/jukebox/{udn}` | `{ approve }`: whether requests wait for the host. |
+| `DELETE` | `/api/jukebox/{udn}` | End it. Passes stop working and waiting requests leave the queue. |
+| `POST` | `/api/jukebox/{udn}/requests/{id}/approve` or `/decline` | Decide a waiting request. |
+| `DELETE` | `/api/jukebox/{udn}/guests/{id}` | Block a guest and drop their waiting songs. |
+
+`GET /api/remote/events` sends the host a `jukebox` event (`{ udn }`) when any of this changes.
+
+Guests (home network only, and not on behalf of anyone outside it; the pass is the cookie `bb_guest`, which no other
+route accepts). Without a pass: `401`. Jukebox over, or blocked: `410`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/jukebox/guest/join` | `{ code, name }` (name 1–24 characters). Sets the pass. At most 10 a minute per address and 30 guests. |
+| `GET` | `/api/jukebox/guest/state` | The song playing, the next ten, and the guest's own requests. Other guests' names are never included. |
+| `GET` | `/api/jukebox/guest/events` | SSE: `state` (same body) on every change, `ended` at the end. |
+| `GET` | `/api/jukebox/guest/search?q=` | Up to 30 songs. At most 2 searches a second per guest, 100 characters. |
+| `GET` | `/api/jukebox/guest/art/{albumId}` | Small album cover. |
+| `POST` | `/api/jukebox/guest/requests` | `{ trackId }` → `{ status: "added" \| "waiting" }`. `409` with `already_queued`, `played_recently` (30 minutes), `too_many_waiting` (3 per guest) or `queue_full` (50). |
+| `DELETE` | `/api/jukebox/guest/requests/{id}` | Take back an own waiting request. |
+
+A jukebox ends when the host ends it, after 12 hours, when the speaker is taken over, released or its music is moved to
+another speaker, when the setting or Play On is switched off, when the host's account is deleted, and when the server
+restarts. A request starts a stopped speaker, but not a paused one or one that the sleep timer stopped.
+
 ## Activity (Admin)
 
 The desktop Activity page. Everything except the heartbeat is admin-only (`403` otherwise). Live transfers are kept in memory and counted as response bodies are sent (web streams, Subsonic `stream`/`download`, Play On media, DLNA, the radio relay and BoogieMix downloads). History (plays, finished downloads, DLNA/radio streams over 30 s, Play On stops) is stored in `activity_events` for 7 days and merged with finished BoogieMix jobs and scans.
@@ -468,7 +503,7 @@ stars.
 
 Settings (global, admin): `subsonicApiEnabled` (`true`/`false`, default `false`), `subsonicMaxTranscodes`
 (1–8, default 3), `subsonicIgnoredArticles` (up to 20 words, default `The El La Los Las Le Les`),
-`subsonicJukeboxRenderer` (a Play On renderer UDN, empty = no jukebox). Subsonic
+`subsonicJukeboxRenderer` (a Play On renderer UDN, empty = no jukebox). `guestJukeboxEnabled` (default `false`) allows guest jukeboxes. Subsonic
 passwords are stored AES-256-GCM encrypted with the key file `subsonic.key` next to `boogiebox.db`; when moving
 the database by hand, move `subsonic.key` with it or users must set their Subsonic passwords again. Apps send
 the password (or its hash, or the API key) in the URL over plain HTTP. BoogieBox is for your home network only:

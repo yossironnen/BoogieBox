@@ -117,6 +117,7 @@ function SpeakerRow({ renderer, onPatched }: { renderer: RendererInfo; onPatched
 export default function PlayOnSettings() {
   const [enabled, setEnabled] = useState(true);
   const [releaseStops, setReleaseStops] = useState(true);
+  const [guestJukebox, setGuestJukebox] = useState(false);
   const [interfaceIp, setInterfaceIp] = useState('');
   const [renderers, setRenderers] = useState<RendererInfo[]>([]);
   const [diagnostics, setDiagnostics] = useState<RemoteDiagnostics | null>(null);
@@ -134,6 +135,7 @@ export default function PlayOnSettings() {
     api.settings.get().then((s) => {
       setEnabled((s.remotePlaybackEnabled ?? 'true') !== 'false');
       setReleaseStops((s.remoteReleaseStopsRenderer ?? 'true') !== 'false');
+      setGuestJukebox(s.guestJukeboxEnabled === 'true');
       setInterfaceIp(s.remoteInterfaceIp ?? '');
     }).catch(() => {});
     refresh();
@@ -199,6 +201,17 @@ export default function PlayOnSettings() {
           void save({ remoteReleaseStopsRenderer: next ? 'true' : 'false' });
         }}
         description="When playback moves back to a browser, the speaker stops instead of continuing on its own."
+      />
+      <ToggleRow
+        title="Guest jukebox"
+        checked={guestJukebox}
+        disabled={!enabled}
+        onChange={() => {
+          const next = !guestJukebox;
+          setGuestJukebox(next);
+          void save({ guestJukeboxEnabled: next ? 'true' : 'false' });
+        }}
+        description="Guests on your network can ask for songs without an account."
       />
 
       <div style={S.listHeader}>

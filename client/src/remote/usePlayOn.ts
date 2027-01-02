@@ -19,6 +19,7 @@ import {
   sessionToPlayerState,
   trackToItemRef,
   translatePlayerStateChange,
+  withoutWaitingRequests,
   type RemoteAction,
   type RemoteSessionView,
 } from './remoteBridge';
@@ -106,6 +107,8 @@ export interface PlayOnApi {
   /** Display name of the target renderer. */
   deviceName: string | null;
   remoteView: PlayerRemoteView | null;
+  /** The speaker this user is playing on and could open a guest jukebox for. */
+  jukeboxUdn?: string | null;
   remoteActions: PlayerRemoteActions;
   /** The PlayerState every surface renders (the session's while a renderer is the target). */
   playerState: PlayerState;
@@ -407,7 +410,8 @@ export function usePlayOn({ enabled, currentUserId, localState, setLocalState, g
   }, [rememberTracks, run, setLocalState]);
 
   // ─── Handoffs ───────────────────────────────────────────────────────────
-  const continueLocally = useCallback((session: RemoteSessionState, position: number, playing: boolean) => {
+  const continueLocally = useCallback((ended: RemoteSessionState, position: number, playing: boolean) => {
+    const session = withoutWaitingRequests(ended);
     const tracks = sessionQueueTracks(session.queue, knownTracksRef.current, tracksByQidRef.current);
     const local = sessionToLocalState(session, tracks, position, localStateRef.current.playToken);
     setLocalState({ ...local, isPlaying: playing && local.isPlaying }, { alreadyRecorded: true });
@@ -685,6 +689,7 @@ export function usePlayOn({ enabled, currentUserId, localState, setLocalState, g
     pendingUdn,
     deviceName,
     remoteView,
+    jukeboxUdn: targetUdn && view && currentUserId && view.state.ownerUserId === currentUserId ? targetUdn : null,
     remoteActions,
     playerState,
     dispatch,

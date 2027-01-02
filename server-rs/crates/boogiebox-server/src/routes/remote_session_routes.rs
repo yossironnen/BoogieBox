@@ -98,7 +98,7 @@ pub fn session_error_response(e: SessionError) -> Response {
 /// Resolves state + checks the feature switch and per-user rate limit.
 // `Response` is the early-return error here (axum idiom, cold path); boxing it buys nothing.
 #[allow(clippy::result_large_err)]
-async fn gate(
+pub(crate) async fn gate(
     state: &SharedState,
     user: &AuthenticatedUser,
     udn: Option<&str>,
@@ -141,7 +141,7 @@ async fn gate(
     Ok((db, remote))
 }
 
-fn controller(user: &AuthenticatedUser) -> Controller {
+pub(crate) fn controller(user: &AuthenticatedUser) -> Controller {
     Controller {
         user_id: user.id.clone(),
         username: user.username.clone(),
@@ -183,7 +183,7 @@ pub struct ItemRef {
     pub radio_reason: Option<Value>,
 }
 
-fn id_string(v: &Value) -> Option<String> {
+pub(crate) fn id_string(v: &Value) -> Option<String> {
     let s = match v {
         Value::String(s) => s.trim().to_string(),
         Value::Number(n) => n.to_string(),
@@ -577,6 +577,7 @@ fn sse_event(e: &RemoteEvent) -> Event {
         RemoteEvent::Position { .. } => "position",
         RemoteEvent::Takeover { .. } => "takeover",
         RemoteEvent::Notice { .. } => "notice",
+        RemoteEvent::Jukebox { .. } => "jukebox",
         RemoteEvent::SessionEnded { .. } => "sessionEnded",
     };
     Event::default()
@@ -603,7 +604,7 @@ async fn events_handler(State(state): State<SharedState>, user: AuthenticatedUse
     };
     let rx = remote.subscribe();
     let initial = initial_events(&remote);
-    let stream = event_stream(remote, rx, initial);
+    let stream = event_stream(remote, rx, initial, user.id);
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text("keep-alive"))
         .into_response()
@@ -615,17 +616,19 @@ fn event_stream(
     remote: RemoteManager,
     rx: tokio::sync::broadcast::Receiver<RemoteEvent>,
     initial: Vec<RemoteEvent>,
+    user_id: String,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let pending: std::collections::VecDeque<RemoteEvent> = initial.into();
     stream::unfold(
-        (remote, rx, pending),
-        |(remote, mut rx, mut pending)| async move {
+        (remote, rx, pending, user_id),
+        |(remote, mut rx, mut pending, user_id)| async move {
             loop {
                 if let Some(e) = pending.pop_front() {
-                    return Some((Ok(sse_event(&e)), (remote, rx, pending)));
+                    return Some((Ok(sse_event(&e)), (remote, rx, pending, user_id)));
                 }
                 match rx.recv().await {
-                    Ok(e) => return Some((Ok(sse_event(&e)), (remote, rx, pending))),
+                    Ok(RemoteEvent::Jukebox { host_user_id, .. }) if host_user_id != user_id => {}
+                    Ok(e) => return Some((Ok(sse_event(&e)), (remote, rx, pending, user_id))),
                     Err(RecvError::Lagged(_)) => pending.extend(initial_events(&remote)),
                     Err(RecvError::Closed) => return None,
                 }
@@ -635,7 +638,7 @@ fn event_stream(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::remote::session::{InUseInfo, SessionStatus, SleepMode};
 
@@ -759,7 +762,7 @@ mod tests {
         assert!(rl.allow("other"));
     }
 
-    mod routes {
+    pub(crate) mod routes {
         use super::super::*;
         use crate::remote::registry::{tests::description, RendererCaps};
         use crate::test_support::{build_test_state, json_body, seed_session, send, temp_db_path};
@@ -773,7 +776,14 @@ mod tests {
         }
 
         async fn setup(prefix: &str) -> (Router, DbPool, RemoteManager) {
-            let state = build_test_state(&temp_db_path(prefix));
+            setup_state(build_test_state(&temp_db_path(prefix)), prefix).await
+        }
+
+        /// An app with two songs (`t1`, `t2`) and two fake speakers (`a`, `b`).
+        pub(crate) async fn setup_state(
+            state: crate::AppState,
+            prefix: &str,
+        ) -> (Router, DbPool, RemoteManager) {
             let db = state.db.clone().unwrap();
             let remote = state.remote.clone();
             let dir = std::env::temp_dir().join(format!("bb-{prefix}-{}", uuid::Uuid::now_v7()));

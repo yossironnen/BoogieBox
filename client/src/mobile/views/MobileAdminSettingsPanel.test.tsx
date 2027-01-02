@@ -201,6 +201,9 @@ describe('MobileAdminSettingsPanel', () => {
     await waitFor(() => expect(api.remote.updateRenderer).toHaveBeenCalledWith('uuid:wiim', { formatPolicy: 'mp3' }));
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Hide WiiM Ultra' }));
     await waitFor(() => expect(api.remote.updateRenderer).toHaveBeenCalledWith('uuid:wiim', { hidden: true }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Guest jukebox' }));
+    await waitFor(() => expect(api.settings.update).toHaveBeenCalledWith({ guestJukeboxEnabled: 'true' }));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Enable Play On' })).toBeEnabled());
     fireEvent.click(screen.getByRole('checkbox', { name: 'Enable Play On' }));
     await waitFor(() => expect(api.settings.update).toHaveBeenCalledWith({ remotePlaybackEnabled: 'false' }));
   });

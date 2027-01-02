@@ -63,6 +63,7 @@ pub fn build_test_state(db_path: &std::path::Path) -> AppState {
         activity: crate::activity::ActivityHub::default(),
         backup: crate::backup::BackupHub::default(),
         native: crate::native::NativeLinks::default(),
+        jukebox: crate::jukebox::JukeboxManager::default(),
     }
 }
 

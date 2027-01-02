@@ -93,7 +93,7 @@ export function sessionQueueTracks(
     const base = known.get(id) ?? minimalTrack(entry);
     const reason = entry.kind === 'track' ? entry.radioReason ?? base.radio_reason ?? null : null;
     const { startAtSec: _startAtSec, ...rest } = base;
-    return { ...rest, radio_reason: reason, remoteQid: entry.qid };
+    return { ...rest, radio_reason: reason, requested_by: entry.requestedBy?.name ?? null, remoteQid: entry.qid };
   });
 }
 
@@ -266,6 +266,12 @@ export function interpolatePosition(view: RemoteSessionView | null, now: number,
   return duration > 0 ? Math.min(position, duration) : position;
 }
 
+/** The session without songs guests are still waiting for: they asked for that speaker, not for this browser. */
+export function withoutWaitingRequests(session: RemoteSessionState): RemoteSessionState {
+  const queue = session.queue.filter((entry) => !entry.requestedBy || entry.qid === session.currentQid);
+  return queue.length === session.queue.length ? session : { ...session, queue };
+}
+
 /** A local `PlayerState` that continues the session here (renderer → this browser handoff). */
 export function sessionToLocalState(
   session: RemoteSessionState,
@@ -273,7 +279,7 @@ export function sessionToLocalState(
   positionSec: number,
   previousToken: number,
 ): PlayerState {
-  const queue = tracks.map(({ remoteQid: _remoteQid, ...track }) => track as Track);
+  const queue = tracks.map(({ remoteQid: _remoteQid, requested_by: _requestedBy, ...track }) => track as Track);
   const index = Math.max(0, session.queue.findIndex((entry) => entry.qid === session.currentQid));
   const playToken = previousToken + 1;
   const current = queue[index];

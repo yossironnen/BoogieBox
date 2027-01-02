@@ -183,6 +183,9 @@ async fn put_settings_handler(
     let deep_debug_toggle = validated
         .get("deepmixDebugLoggingEnabled")
         .map(|v| v == "true");
+    let jukebox_off = validated
+        .get(crate::jukebox::SETTING)
+        .is_some_and(|v| v != "true");
     let subsonic_changed = validated.keys().any(|k| k.starts_with("subsonic"));
 
     let result = tokio::task::spawn_blocking(move || {
@@ -215,6 +218,14 @@ async fn put_settings_handler(
                     .unwrap_or_else(|p| p.into_inner())
                     .subsonic
                     .invalidate_settings();
+            }
+            if jukebox_off {
+                let jukebox = state
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .jukebox
+                    .clone();
+                jukebox.end_all();
             }
             if remote_changed {
                 let (remote, remote_db, cancel) = {

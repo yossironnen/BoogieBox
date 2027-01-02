@@ -92,7 +92,7 @@ fn rule_error(rule: PasswordRule) -> Response {
         .into_response()
 }
 
-fn server_urls(port: u16) -> Vec<String> {
+pub(crate) fn server_urls(port: u16) -> Vec<String> {
     let port = if port == 0 { crate::DEFAULT_PORT } else { port };
     crate::upnp::discovery::candidate_ipv4_interfaces(None)
         .into_iter()

@@ -318,6 +318,7 @@ async fn delete_user_handler(
         None => return setup_required_response(),
     };
 
+    let deleted_id = user_id.clone();
     let result = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap_or_else(|p| p.into_inner());
         // Guard: last admin cannot be deleted
@@ -338,6 +339,14 @@ async fn delete_user_handler(
     .await;
 
     invalidate_subsonic_accounts(&state);
+    if matches!(result, Ok(Ok(Ok(())))) {
+        let jukebox = state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .jukebox
+            .clone();
+        jukebox.end_of_host(&deleted_id);
+    }
     match result {
         Ok(Ok(Ok(()))) => (StatusCode::OK, Json(OkResponse { ok: true })).into_response(),
         Ok(Ok(Err("last_admin"))) => (

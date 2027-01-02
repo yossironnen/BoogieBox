@@ -15,6 +15,7 @@ import MobileConfirmationSheet from './MobileConfirmationSheet';
 
 vi.mock('../../api', () => ({
   api: {
+    jukebox: { get: vi.fn().mockResolvedValue({ active: false }) },
     albumArtUrl: vi.fn(() => '/cover.jpg'),
     trackLyrics: vi.fn().mockResolvedValue({ lyrics: '', synced: [] }),
     trackSonicFingerprint: vi.fn().mockResolvedValue(null),
@@ -67,6 +68,13 @@ function nowPlaying(playOn: PlayOnApi) {
 }
 
 describe('mobile Play On', () => {
+  it('opens the guest jukebox sheet next to the queue', async () => {
+    nowPlaying(playOnApi({ target: { kind: 'renderer', udn: 'uuid:wiim' }, jukeboxUdn: 'uuid:wiim' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Guest jukebox' }));
+    const sheet = screen.getByRole('dialog', { name: 'Guest jukebox' });
+    expect(within(sheet).getByRole('button', { name: 'Start' })).toBeInTheDocument();
+  });
+
   it('opens the picker sheet from the Now Playing tool and picks a speaker', () => {
     const playOn = playOnApi();
     nowPlaying(playOn);

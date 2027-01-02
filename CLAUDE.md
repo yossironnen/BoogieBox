@@ -92,6 +92,7 @@ media_serve.rs — shared ranged serving + MP3/WAV transcodes (browser, DLNA, Pl
 native.rs — desktop Hi-Res engine links (`POST /api/native/stream-tokens`, `/media/n/{token}`: original file with Range, or 24-bit WAV for Opus/WMA)  
 upnp/ — UPnP AV control point (XML, device descriptions, SOAP, SSDP discovery, DIDL helpers)  
 remote/ — Play On: RemoteManager, renderer registry, media tokens (`/media/r/{token}`), queue, per-renderer session actors  
+jukebox.rs — guest jukebox (ADR-0018): guests' passes, limits and requests on a Play On speaker, in memory (`/api/jukebox/*`)  
 subsonic/ — OpenSubsonic-compatible `/rest` API for third-party apps (auth via per-user Subsonic password or OpenSubsonic API key, XML/JSON rendering, browse/search/stream/scrobble, internet radio, jukebox via Play On, saved play queue, scan status/start, transcode offsets; LAN-only)  
 recap.rs — Listening recap: daily check that keeps finished years (`/api/user/recap`, computed in `boogiebox-db/src/recap.rs`)  
 recap_image.rs / story_image.rs — downloadable PNGs (recap, BoogieMix story); shared font, colours and covers in share_image.rs  
@@ -109,7 +110,7 @@ album_details.rs — album release type, label, styles, year from providers in o
 artwork_cache.rs — SHA-1 cache-key shards, UUID v7 markers, folder.jpg discovery  
 image_thumb.rs — JPEG thumbnail generation (pure Rust `image` crate)  
 deep_analysis.rs — Python/Demucs/Torch capability detection and job orchestration  
-routes/ — Axum route modules per domain (admin, auth, settings, library [libraries/scans/schedules], music, playlist, playback, crossfade, artwork, provider, boogiemix, dlna, remote, remote_session, subsonic [Subsonic password + API key management], favourites, radio [internet radio + stream relay], scrobble [scrobbling accounts], activity [admin Activity snapshot + SSE, heartbeat, admin mix cancel], backup, log [admin Logs], loudness, play_queue [saved play queue shared with Subsonic])
+routes/ — Axum route modules per domain (admin, auth, settings, library [libraries/scans/schedules], music, playlist, playback, crossfade, artwork, provider, boogiemix, dlna, remote, remote_session, jukebox [guest jukebox: host + guest routes], subsonic [Subsonic password + API key management], favourites, radio [internet radio + stream relay], scrobble [scrobbling accounts], activity [admin Activity snapshot + SSE, heartbeat, admin mix cancel], backup, log [admin Logs], loudness, play_queue [saved play queue shared with Subsonic])
 
 
 ### Client (`client/src`)
@@ -135,6 +136,7 @@ routes/ — Axum route modules per domain (admin, auth, settings, library [libra
 `mobile/` — mobile shell and mobile-specific views  
 `platform/` — browser/desktop platform abstraction  
 `remote/` — Play On client (usePlayOn, SSE events, PlayerState bridge, output picker)  
+`jukebox/` — guest jukebox: host panel (QR code, requests, guests) and the separate guest page at `/jukebox` (loaded by `index.tsx` instead of `App`)  
 `native/` — desktop Hi-Res output ("This PC"): useNativePlayer drives the engine, links, badge wording, Audio output settings, Windows media controls  
 `version.ts` — app version
 

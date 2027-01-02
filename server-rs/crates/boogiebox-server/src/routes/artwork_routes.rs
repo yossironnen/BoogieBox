@@ -20,7 +20,7 @@ use crate::{
         cached_copy_is_fresh, clear_cached_image_files, ext_from_content_type, file_etag,
         find_existing_cached_image, get_assigned_cache_file_path, http_date_secs, mime_from_path,
     },
-    auth::{AdminUser, AuthenticatedUser},
+    auth::{user_from_headers, AdminUser, AuthenticatedUser},
     image_thumb::generate_thumbnail,
     providers::{album_cover_urls_for_result, download_image, CoverKeys},
     DbPool, ErrorResponse, OkResponse, SharedState,
@@ -84,6 +84,7 @@ async fn album_cover_handler(
     State(state): State<SharedState>,
     Path(id): Path<String>,
     Query(params): Query<ArtParams>,
+    headers: HeaderMap,
 ) -> Response {
     let (db, http_client, _db_folder) = match get_art_state(&state) {
         Some(t) => t,
@@ -91,6 +92,12 @@ async fn album_cover_handler(
     };
 
     let refresh = params.refresh.as_deref() == Some("1");
+    if refresh {
+        // Pictures are open (media controls load them without a session); throwing one away is not.
+        if let Err(rejection) = user_from_headers(&state, &headers).await {
+            return rejection.into_response();
+        }
+    }
     let _art_root_for_purge = album_art_original_root(&state);
     let state_for_purge = state.clone();
     let album_id = id.clone();
@@ -506,6 +513,12 @@ pub(crate) async fn artist_photo_handler(
     };
 
     let refresh = params.refresh.as_deref() == Some("1");
+    if refresh {
+        // Pictures are open (media controls load them without a session); throwing one away is not.
+        if let Err(rejection) = user_from_headers(&state, &headers).await {
+            return rejection.into_response();
+        }
+    }
     let artist_id = id.clone();
     let state_for_artist_purge = state.clone();
 

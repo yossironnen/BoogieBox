@@ -8,7 +8,7 @@ import type { RemoteEvent } from './remoteTypes';
 
 type Listener = (event: RemoteEvent) => void;
 
-const EVENT_NAMES = ['renderers', 'session', 'position', 'takeover', 'notice', 'sessionEnded'] as const;
+const EVENT_NAMES = ['renderers', 'session', 'position', 'takeover', 'notice', 'sessionEnded', 'jukebox'] as const;
 export const REMOTE_EVENTS_HIDDEN_CLOSE_MS = 5 * 60_000;
 const RECONNECT_MIN_MS = 1000;
 const RECONNECT_MAX_MS = 60_000;

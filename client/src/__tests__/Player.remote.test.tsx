@@ -100,6 +100,23 @@ describe('Player remote mode', () => {
     expect(document.querySelector('audio')?.getAttribute('src')).toBeNull();
   });
 
+  it('opens the guest jukebox from the queue and names who asked for a song', async () => {
+    vi.spyOn(api.jukebox, 'get').mockResolvedValue({
+      active: true, approve: true, codeNumber: 1, expiresAtMs: 0, guests: [], urls: [],
+      pending: [{ id: 1, guestId: 'g', name: 'Sam', song: { id: '9', title: 'Angel', artist: null, album: null, albumId: null, duration: null } }],
+    });
+    const queue = [track('1'), { ...track('2'), requested_by: 'Sam' }];
+    renderPlayer(playOnApi({ jukeboxUdn: 'uuid:wiim' }), { state: { ...STATE, queue } });
+    expect(await screen.findByTestId('jukebox-waiting')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Playback queue' }));
+    expect(screen.getByText('Requested by Sam')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Guest jukebox, 1' }));
+    const panel = screen.getByRole('dialog', { name: 'Guest jukebox' });
+    expect(within(panel).getByRole('button', { name: 'Approve Angel' })).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
+    expect(screen.getByRole('dialog', { name: 'Playback queue' })).toBeInTheDocument();
+  });
+
   it('routes transport, shuffle and repeat to the renderer', () => {
     const playOn = playOnApi();
     const { onStateChange } = renderPlayer(playOn);

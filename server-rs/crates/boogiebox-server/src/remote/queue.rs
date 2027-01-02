@@ -53,6 +53,18 @@ impl QueueItem {
     }
 }
 
+/// The jukebox guest who asked for an entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Requester {
+    /// Guest id. Everyone who sees the queue sees it, so it must never be usable as the guest's pass.
+    pub guest_id: String,
+    /// The name the guest typed.
+    pub name: String,
+    /// Round in which the entry plays: guests take turns, so waiting requests are ordered by it.
+    pub turn: u32,
+}
+
 /// One queued item with a stable id (`qid`) that survives reordering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +74,9 @@ pub struct QueueEntry {
     /// The item.
     #[serde(flatten)]
     pub item: QueueItem,
+    /// Set when a jukebox guest asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<Requester>,
 }
 
 /// Repeat mode.
@@ -89,6 +104,9 @@ pub enum EnqueueMode {
 
 /// Session queue. Entries are kept in **play order** (shuffle reorders the upcoming part in place), so the UI
 /// list and playback agree; `unshuffled` remembers the original order for turning shuffle off.
+///
+/// Jukebox requests are visitors in this list: they wait right after the current song, play once whatever the
+/// repeat mode, leave the queue when the next song starts, and are not part of `unshuffled`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Queue {
     entries: Vec<QueueEntry>,
@@ -163,8 +181,14 @@ impl Queue {
             .into_iter()
             .filter(|q| seen.remove(q))
             .collect();
-        // Entries missing from the original order go to its end, in play order.
-        unshuffled.extend(entries.iter().map(|e| e.qid).filter(|q| seen.contains(q)));
+        // Entries missing from the original order go to its end, in play order. Requests have no place in it.
+        unshuffled.extend(
+            entries
+                .iter()
+                .filter(|e| e.requested_by.is_none())
+                .map(|e| e.qid)
+                .filter(|q| seen.contains(q)),
+        );
         let max_qid = entries.iter().map(|e| e.qid).max().unwrap_or(0);
         Self {
             pos: snapshot.pos.min(entries.len().saturating_sub(1)),
@@ -183,7 +207,11 @@ impl Queue {
             .map(|item| {
                 let qid = self.next_qid.max(1);
                 self.next_qid = qid + 1;
-                QueueEntry { qid, item }
+                QueueEntry {
+                    qid,
+                    item,
+                    requested_by: None,
+                }
             })
             .collect()
     }
@@ -200,8 +228,9 @@ impl Queue {
     }
 
     /// Replaces the queue. `start` indexes `items` as given; with shuffle on, the start item plays first and
-    /// the rest are shuffled after it.
+    /// the rest are shuffled after it. Requests still waiting follow the new start item.
     pub fn load(&mut self, items: Vec<QueueItem>, start: usize, shuffle: bool) {
+        let waiting = self.take_waiting();
         self.entries = self.wrap(items);
         self.unshuffled = self.entries.iter().map(|e| e.qid).collect();
         self.pos = start.min(self.entries.len().saturating_sub(1));
@@ -212,6 +241,94 @@ impl Queue {
             self.pos = 0;
             self.shuffle_after(1);
         }
+        self.put_after_current(waiting);
+    }
+
+    fn is_request(&self, index: usize) -> bool {
+        self.entries
+            .get(index)
+            .is_some_and(|e| e.requested_by.is_some())
+    }
+
+    /// Takes every request except the current entry out of the list, in play order.
+    fn take_waiting(&mut self) -> Vec<QueueEntry> {
+        let current = self.current().map(|e| e.qid);
+        let (waiting, rest) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| e.requested_by.is_some() && Some(e.qid) != current);
+        self.entries = rest;
+        self.pos = current.and_then(|c| self.index_of(c)).unwrap_or(0);
+        waiting
+    }
+
+    fn put_after_current(&mut self, waiting: Vec<QueueEntry>) {
+        let at = (self.pos + 1).min(self.entries.len());
+        self.entries.splice(at..at, waiting);
+    }
+
+    /// Takes the waiting requests `which` picks out of the queue. Returns how many there were. The one playing stays.
+    pub fn drop_waiting(&mut self, which: impl Fn(&QueueEntry) -> bool) -> usize {
+        let before = self.entries.len();
+        let current = self.current().map(|e| e.qid);
+        self.entries
+            .retain(|e| e.requested_by.is_none() || Some(e.qid) == current || !which(e));
+        self.pos = current.and_then(|c| self.index_of(c)).unwrap_or(0);
+        before - self.entries.len()
+    }
+
+    /// Makes `index` current. A request that was playing is over, so it leaves the queue.
+    fn go_to(&mut self, index: usize) {
+        let over = index != self.pos && self.is_request(self.pos);
+        if over {
+            self.entries.remove(self.pos);
+        }
+        self.pos = if over && index > self.pos {
+            index - 1
+        } else {
+            index
+        };
+    }
+
+    /// Adds a guest's request and returns its qid. Requests play after the current song and before the rest of the
+    /// queue, one per guest and round: a guest who asks for five songs doesn't hold up the others.
+    pub fn enqueue_request(&mut self, item: QueueItem, guest_id: &str, name: &str) -> u64 {
+        let turn_of = |e: &QueueEntry| e.requested_by.as_ref().map(|r| r.turn);
+        let open = self.entries.get(self.pos..).unwrap_or_default();
+        // The round being played: that of the current request, otherwise that of the first one waiting.
+        let round = open.iter().find_map(turn_of).unwrap_or(0);
+        let after_own = open
+            .iter()
+            .filter_map(|e| e.requested_by.as_ref())
+            .filter(|r| r.guest_id == guest_id)
+            .map(|r| r.turn.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        let turn = round.max(after_own);
+        let waiting = |e: &QueueEntry, i: usize| (i > self.pos).then(|| turn_of(e)).flatten();
+        let at = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(i, e)| waiting(e, *i).is_some_and(|t| t > turn))
+            .map(|(i, _)| i)
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(i, e)| waiting(e, *i).is_some())
+                    .map(|(i, _)| i + 1)
+            })
+            .unwrap_or((self.pos + 1).min(self.entries.len()));
+        let mut entry = self.wrap(vec![item]).remove(0);
+        let qid = entry.qid;
+        entry.requested_by = Some(Requester {
+            guest_id: guest_id.to_owned(),
+            name: name.to_owned(),
+            turn,
+        });
+        self.entries.insert(at, entry);
+        qid
     }
 
     /// Entries in play order.
@@ -269,30 +386,46 @@ impl Queue {
         self.entries.iter().position(|e| e.qid == qid)
     }
 
-    /// The entry that plays after the current one ends naturally (honors repeat).
-    pub fn peek_next(&self) -> Option<&QueueEntry> {
+    /// Index of the entry that plays after the current one ends naturally.
+    fn next_index(&self) -> Option<usize> {
         if self.entries.is_empty() {
             return None;
         }
+        let after = Some(self.pos + 1).filter(|i| *i < self.entries.len());
+        let playing_request = self.is_request(self.pos);
         match self.repeat {
-            Repeat::One => self.current(),
-            Repeat::All => self.entries.get((self.pos + 1) % self.entries.len()),
-            Repeat::Off => self.entries.get(self.pos + 1),
+            Repeat::Off => after,
+            // A lone request is not repeated.
+            Repeat::All => after.or((!playing_request || self.pos > 0).then_some(0)),
+            // Requests interrupt the repeated song, which then goes on.
+            Repeat::One if self.is_request(self.pos + 1) => after,
+            Repeat::One if playing_request => {
+                (0..self.pos).rev().find(|i| !self.is_request(*i)).or(after)
+            }
+            Repeat::One => Some(self.pos),
         }
+    }
+
+    /// The entry that plays after the current one ends naturally (honors repeat).
+    pub fn peek_next(&self) -> Option<&QueueEntry> {
+        self.entries.get(self.next_index()?)
     }
 
     /// Natural end of the current item: moves to [`Queue::peek_next`]. Returns false at the end of the queue.
     pub fn advance(&mut self) -> bool {
-        let Some(next_qid) = self.peek_next().map(|e| e.qid) else {
+        let Some(next) = self.next_index() else {
             return false;
         };
-        self.pos = self.index_of(next_qid).unwrap_or(self.pos);
+        self.go_to(next);
         true
     }
 
-    /// User "next": ignores repeat-one; wraps only with repeat-all. Returns false at the end.
+    /// User "next": ignores repeat-one (but skipping a request goes back to the song it interrupted); wraps only
+    /// with repeat-all. Returns false at the end.
     pub fn skip_next(&mut self) -> bool {
-        if self.pos + 1 < self.entries.len() {
+        if self.is_request(self.pos) {
+            self.advance()
+        } else if self.pos + 1 < self.entries.len() {
             self.pos += 1;
             true
         } else if self.repeat == Repeat::All && !self.entries.is_empty() {
@@ -303,7 +436,7 @@ impl Queue {
         }
     }
 
-    /// User "previous": wraps only with repeat-all. Returns false at the start.
+    /// User "previous": wraps only with repeat-all. Returns false at the start. A request that was playing waits again.
     pub fn skip_prev(&mut self) -> bool {
         if self.pos > 0 {
             self.pos -= 1;
@@ -316,15 +449,17 @@ impl Queue {
         }
     }
 
-    /// Makes `qid` current. Returns false when unknown.
+    /// Makes `qid` current. Returns false when unknown. Requests that were jumped over still play next.
     pub fn jump(&mut self, qid: u64) -> bool {
-        match self.index_of(qid) {
-            Some(i) => {
-                self.pos = i;
-                true
-            }
-            None => false,
+        let Some(i) = self.index_of(qid) else {
+            return false;
+        };
+        self.go_to(i);
+        if (0..self.pos).any(|i| self.is_request(i)) {
+            let waiting = self.take_waiting();
+            self.put_after_current(waiting);
         }
+        true
     }
 
     /// Adds items after the current one or at the end. Returns the new entries' qids.
@@ -339,8 +474,8 @@ impl Queue {
         let un_at = match mode {
             EnqueueMode::End => self.unshuffled.len(),
             EnqueueMode::Next => self
-                .current()
-                .and_then(|c| self.unshuffled.iter().position(|q| *q == c.qid))
+                .host_anchor()
+                .and_then(|a| self.unshuffled.iter().position(|q| *q == a))
                 .map_or(0, |i| i + 1),
         };
         for (i, q) in qids.iter().enumerate() {
@@ -388,16 +523,31 @@ impl Queue {
         self.pos = 0;
     }
 
-    /// Turns shuffle on (upcoming entries reshuffled) or off (original order restored, current kept).
+    /// The current entry, or the last of the host's own before it while a request plays.
+    fn host_anchor(&self) -> Option<u64> {
+        let end = (self.pos + 1).min(self.entries.len());
+        self.entries[..end]
+            .iter()
+            .rev()
+            .find(|e| e.requested_by.is_none())
+            .map(|e| e.qid)
+    }
+
+    /// Turns shuffle on (upcoming entries reshuffled) or off (original order restored, current kept). Requests keep
+    /// their place after the current song.
     pub fn set_shuffle(&mut self, on: bool) {
         if on == self.shuffle {
             return;
         }
         self.shuffle = on;
+        let waiting = self.take_waiting();
         if on {
             self.shuffle_after(self.pos + 1);
         } else {
-            let current = self.current().map(|e| e.qid);
+            let anchor = self.host_anchor();
+            let playing = self
+                .is_request(self.pos)
+                .then(|| self.entries.remove(self.pos));
             let mut by_qid: std::collections::HashMap<u64, QueueEntry> =
                 self.entries.drain(..).map(|e| (e.qid, e)).collect();
             self.entries = self
@@ -405,8 +555,14 @@ impl Queue {
                 .iter()
                 .filter_map(|q| by_qid.remove(q))
                 .collect();
-            self.pos = current.and_then(|c| self.index_of(c)).unwrap_or(0);
+            let anchor = anchor.and_then(|a| self.index_of(a));
+            self.pos = anchor.unwrap_or(0);
+            if let Some(request) = playing {
+                self.pos = anchor.map_or(0, |i| i + 1);
+                self.entries.insert(self.pos, request);
+            }
         }
+        self.put_after_current(waiting);
     }
 
     /// Sets the repeat mode.
@@ -610,6 +766,174 @@ pub(crate) mod tests {
         );
     }
 
+    /// Plays the queue through, `steps` songs at most, and returns what was heard after the current one.
+    fn heard(q: &mut Queue, steps: usize) -> Vec<String> {
+        (0..steps)
+            .map_while(|_| q.advance().then(|| cur(q)))
+            .collect()
+    }
+
+    fn ask(q: &mut Queue, guest: &str, ids: &[&str]) {
+        for id in ids {
+            q.enqueue_request(track(id), guest, guest);
+        }
+    }
+
+    #[test]
+    fn requests_take_turns_between_guests() {
+        let host = |n| {
+            let mut q = Queue::with_seed(1);
+            q.load(items(n), 0, false);
+            q
+        };
+        // One guest: in the order asked, then the host's queue.
+        let mut q = host(3);
+        ask(&mut q, "a", &["a1", "a2", "a3"]);
+        assert_eq!(ids(&q), ["0", "a1", "a2", "a3", "1", "2"]);
+        // A second guest gets every other place, whenever they come in.
+        ask(&mut q, "b", &["b1", "b2"]);
+        assert_eq!(ids(&q), ["0", "a1", "b1", "a2", "b2", "a3", "1", "2"]);
+        // While a1 plays, a third guest comes before the others' second songs.
+        assert!(q.advance());
+        ask(&mut q, "c", &["c1"]);
+        assert_eq!(heard(&mut q, 9), ["b1", "c1", "a2", "b2", "a3", "1", "2"]);
+        // Someone who has just been heard waits behind those who have not.
+        let mut q = host(2);
+        ask(&mut q, "a", &["a1", "a2", "a3"]);
+        assert!(q.advance());
+        ask(&mut q, "b", &["b1"]);
+        assert!(q.advance());
+        assert_eq!(cur(&q), "b1");
+        ask(&mut q, "b", &["b2"]);
+        assert_eq!(heard(&mut q, 9), ["a2", "b2", "a3", "1"]);
+        // Five guests with three songs each: nobody is heard twice in one round.
+        let mut q = host(2);
+        for g in ["a", "b", "c", "d", "e"] {
+            ask(&mut q, g, &[g, g, g]);
+        }
+        let order = heard(&mut q, 15);
+        for round in order.chunks(5) {
+            assert_eq!(round, ["a", "b", "c", "d", "e"]);
+        }
+        assert_eq!(heard(&mut q, 9), ["1"]);
+    }
+
+    #[test]
+    fn requests_play_once_in_every_repeat_mode() {
+        let mut q = Queue::with_seed(1);
+        q.load(items(2), 0, false);
+        q.set_repeat(Repeat::One);
+        ask(&mut q, "a", &["a1", "a2"]);
+        assert_eq!(heard(&mut q, 5), ["a1", "a2", "0", "0", "0"]);
+        // Skipping a request (or one that can't be played) goes back to the repeated song.
+        ask(&mut q, "a", &["a3"]);
+        assert!(q.skip_next() && cur(&q) == "a3");
+        assert!(q.skip_next());
+        assert_eq!((cur(&q).as_str(), ids(&q).len()), ("0", 2));
+
+        q.set_repeat(Repeat::All);
+        q.advance();
+        ask(&mut q, "a", &["a4"]);
+        assert_eq!(heard(&mut q, 5), ["a4", "0", "1", "0", "1"]);
+
+        // Nothing but a request: it is not repeated, and the next one still plays.
+        for repeat in [Repeat::Off, Repeat::All] {
+            let mut q = Queue::with_seed(1);
+            q.set_repeat(repeat);
+            ask(&mut q, "a", &["a1"]);
+            assert_eq!(cur(&q), "a1");
+            assert!(q.peek_next().is_none() && !q.advance() && !q.skip_next());
+            ask(&mut q, "a", &["a2"]);
+            assert!(q.skip_next());
+            assert_eq!(ids(&q), ["a2"]);
+        }
+    }
+
+    #[test]
+    fn shuffle_keeps_requests_next_and_the_original_order_intact() {
+        let mut q = Queue::with_seed(42);
+        q.load(items(8), 2, false);
+        ask(&mut q, "a", &["a1", "a2"]);
+        ask(&mut q, "b", &["b1"]);
+        q.set_shuffle(true);
+        assert_eq!(ids(&q)[2..6], ["2", "a1", "b1", "a2"]);
+        // Shuffle off while a request plays: the host's queue goes on where it was interrupted.
+        assert!(q.advance());
+        q.set_shuffle(false);
+        assert_eq!(
+            ids(&q),
+            ["0", "1", "2", "a1", "b1", "a2", "3", "4", "5", "6", "7"]
+        );
+        assert_eq!(cur(&q), "a1");
+        // "Play next" from the host while a request plays, then on and off again.
+        q.enqueue(vec![track("x")], EnqueueMode::Next);
+        q.set_shuffle(true);
+        q.set_shuffle(false);
+        assert_eq!(heard(&mut q, 4), ["b1", "a2", "x", "3"]);
+        assert_eq!(ids(&q), ["0", "1", "2", "x", "3", "4", "5", "6", "7"]);
+        // The same with no host song before the request.
+        let mut q = Queue::with_seed(1);
+        ask(&mut q, "a", &["a1", "a2"]);
+        q.set_shuffle(true);
+        q.enqueue(items(2), EnqueueMode::End);
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), ["a1", "a2", "0", "1"]);
+        assert_eq!(cur(&q), "a1");
+    }
+
+    #[test]
+    fn waiting_requests_survive_what_the_host_plays_next() {
+        let mut q = Queue::with_seed(1);
+        q.load(items(5), 0, false);
+        ask(&mut q, "a", &["a1", "a2"]);
+        let qid = |q: &Queue, id: &str| {
+            let i = ids(q).iter().position(|x| x == id).unwrap();
+            q.entries()[i].qid
+        };
+        // Jumping ahead takes them along.
+        let three = qid(&q, "3");
+        assert!(q.jump(three));
+        assert_eq!(ids(&q), ["0", "1", "2", "3", "a1", "a2", "4"]);
+        assert_eq!(cur(&q), "3");
+        // Back to an earlier song while a1 plays: a1 is over, a2 still waits.
+        assert!(q.advance());
+        let one = qid(&q, "1");
+        assert!(q.jump(one));
+        assert_eq!(heard(&mut q, 2), ["2", "3"]);
+        assert!(q.advance() && cur(&q) == "a2");
+        // "Previous" from a request lets it wait again.
+        assert!(q.skip_prev());
+        assert_eq!(
+            (cur(&q).as_str(), q.peek_next().unwrap().item.title()),
+            ("3", "Title a2")
+        );
+        // A new album keeps them too, but not the one that was playing.
+        ask(&mut q, "b", &["b1"]);
+        assert!(q.advance());
+        q.load(items(2), 0, true);
+        assert_eq!((cur(&q).as_str(), ids(&q)[1].as_str()), ("0", "b1"));
+        // Withdrawn requests are gone, and clearing clears everything.
+        let b1 = qid(&q, "b1");
+        assert_eq!(q.remove(b1), Some(false));
+        assert_eq!(heard(&mut q, 5), ["1"]);
+        q.clear();
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn requests_are_saved_with_the_queue() {
+        let mut q = Queue::with_seed(1);
+        q.load(items(3), 0, false);
+        ask(&mut q, "a", &["a1"]);
+        let json = serde_json::to_value(q.snapshot()).unwrap();
+        assert!(json["entries"][0].get("requestedBy").is_none());
+        assert_eq!(json["entries"][1]["requestedBy"]["guestId"], "a");
+        let mut back = Queue::from_snapshot(serde_json::from_value(json).unwrap(), 1);
+        assert_eq!(back.snapshot(), q.snapshot());
+        ask(&mut back, "b", &["b1"]);
+        assert_eq!(ids(&back), ["0", "a1", "b1", "1", "2"]);
+    }
+
     #[test]
     fn remove_move_jump_clear() {
         let mut q = Queue::with_seed(9);
@@ -655,6 +979,7 @@ pub(crate) mod tests {
         let json = serde_json::to_value(QueueEntry {
             qid: 5,
             item: track("t1"),
+            requested_by: None,
         })
         .unwrap();
         assert_eq!(json["qid"], 5);

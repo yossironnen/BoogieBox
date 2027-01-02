@@ -10,6 +10,7 @@ pub mod boogiemix_routes;
 pub mod crossfade_routes;
 pub mod dlna_routes;
 pub mod favourites_routes;
+pub mod jukebox_routes;
 pub mod library_routes;
 pub mod log_routes;
 pub mod loudness_routes;

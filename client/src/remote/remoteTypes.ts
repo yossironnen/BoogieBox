@@ -28,7 +28,11 @@ export interface RemoteMixItem {
 }
 
 /** One server queue entry; `qid` is stable across reorders. */
-export type RemoteQueueEntry = (RemoteTrackItem | RemoteMixItem) & { qid: number };
+export type RemoteQueueEntry = (RemoteTrackItem | RemoteMixItem) & {
+  qid: number;
+  /** Set when a jukebox guest asked for it. */
+  requestedBy?: { guestId: string; name: string } | null;
+};
 
 /** Server-owned session snapshot (`GET /api/remote/sessions/{udn}`, SSE `session`). */
 export interface RemoteSessionState {
@@ -109,6 +113,8 @@ export type RemoteEvent =
   | { type: 'takeover'; udn: string; fromUserId: string; byUserId: string; byUserName: string }
   | { type: 'notice'; udn: string; level: 'info' | 'warning' | 'error'; message: string }
   | { type: 'sessionEnded'; udn: string }
+  /** Something changed in this user's guest jukebox on the speaker. */
+  | { type: 'jukebox'; udn: string }
   /** Client-side: the event stream (re)connected; refetch anything that may have been missed. */
   | { type: 'connected' };
 

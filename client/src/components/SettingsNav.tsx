@@ -195,7 +195,7 @@ const SEARCH_ENTRIES: SearchEntry[] = [
   { label: 'BPM analysis', tab: 'advanced', anchor: 'advanced-bpm', keywords: 'tempo beats', audience: 'admin' },
   { label: 'Artist Radio', tab: 'advanced', anchor: 'advanced-radio', keywords: 'similar artists metadata', audience: 'admin' },
   { label: 'DLNA server', tab: 'advanced', anchor: 'advanced-dlna', keywords: 'upnp port tv', audience: 'admin' },
-  { label: 'Play On', tab: 'advanced', anchor: 'advanced-play-on', keywords: 'renderers speakers upnp wiim', audience: 'admin' },
+  { label: 'Play On', tab: 'advanced', anchor: 'advanced-play-on', keywords: 'renderers speakers upnp wiim guest jukebox party qr', audience: 'admin' },
   { label: 'Subsonic server', tab: 'advanced', anchor: 'advanced-subsonic', keywords: 'opensubsonic api', audience: 'admin' },
   { label: 'Diagnostics', tab: 'advanced', anchor: 'advanced-debug', keywords: 'debug logging', audience: 'admin' },
   { label: 'Database', tab: 'advanced', anchor: 'advanced-database', keywords: 'data folder', audience: 'admin' },

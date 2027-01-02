@@ -42,6 +42,8 @@ import { isLibraryTrackId, isLiveTrack } from '../radioStations';
 import { canSoundsLike, openSoundsLike, useSoundProfilesAvailable } from '../soundsLike/soundsLike';
 import { RadioIcon } from './FavouriteIcons';
 import { OutputPickerList, pickerRenderers } from '../remote/OutputPicker';
+import JukeboxPanel, { JUKEBOX_TITLE, JukeboxButton, RequestedBy } from '../jukebox/JukeboxPanel';
+import { useJukebox, type JukeboxControls } from '../jukebox/useJukebox';
 import { nextIndexAfter, useNativePlayer, type NativeSound } from '../native/useNativePlayer';
 import { setNativeBitPerfect, useNativeAudio } from '../native/useNativeAudio';
 import { pureModeOn, type NativeItemSound } from '../native/nativeTypes';
@@ -1913,7 +1915,7 @@ function Slider({ value, max, onChange, onSeekStart, onSeekEnd, color = PLAYER_T
 // Queue Panel
 // ─────────────────────────────────────────────────────────────────────────────
 
-function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose, onOpenArtist, lockSelect, lockEdit, bottom = DESKTOP_PLAYER_DOCK_HEIGHT }: {
+function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose, onOpenArtist, lockSelect, lockEdit, jukebox, onOpenJukebox, bottom = DESKTOP_PLAYER_DOCK_HEIGHT }: {
   queue: Track[]; currentIndex: number;
   onSelect: (i: number) => void; onRemove: (i: number) => void;
   onClear: () => void; onClose: () => void;
@@ -1921,6 +1923,9 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
   onOpenArtist?: (artist: ArtistLink) => void;
   lockSelect?: boolean;
   lockEdit?: boolean;
+  /** Guest jukebox on the speaker that plays this queue, when it is allowed. */
+  jukebox?: JukeboxControls | null;
+  onOpenJukebox?: () => void;
   bottom?: number;
 }) {
   const popupBottom = bottom + DESKTOP_PLAYER_POPUP_GAP;
@@ -1945,6 +1950,9 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
       <div style={hybridAudioPanelStyles.header}>
         <span style={hybridAudioPanelStyles.title}>Up next <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>· {queue.length}</span></span>
         <div style={hybridAudioPanelStyles.headerActions}>
+          {jukebox && onOpenJukebox ? (
+            <JukeboxButton jukebox={jukebox} onClick={onOpenJukebox} style={{ width: 32, minWidth: 32, height: 32 }} />
+          ) : null}
           <button
             type="button"
             disabled={lockEdit}
@@ -1990,6 +1998,7 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
                   ? <ArtistLinks text={track.artist} artists={track.artists} onOpenArtist={onOpenArtist} />
                   : track.artist || 'Unknown artist'}
               </div>
+              {track.requested_by ? <RequestedBy name={track.requested_by} /> : null}
             </div>
             {track.radio_reason ? <RadioReasonChip reason={track.radio_reason} /> : null}
             <button
@@ -2010,6 +2019,40 @@ function QueuePanel({ queue, currentIndex, onSelect, onRemove, onClear, onClose,
             </button>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** The host's guest jukebox panel, in the queue panel's place. */
+function JukeboxPopup({ jukebox, onClose, bottom }: { jukebox: JukeboxControls; onClose: () => void; bottom: number }) {
+  const popupBottom = bottom + DESKTOP_PLAYER_POPUP_GAP;
+  return (
+    <div
+      role="dialog"
+      aria-label={JUKEBOX_TITLE}
+      data-ui-region="guest-jukebox"
+      style={{
+        ...hybridAudioPanelStyles.popup,
+        position: 'fixed',
+        right: 12,
+        bottom: popupBottom,
+        width: 352,
+        display: 'flex',
+        flexDirection: 'column',
+        maxHeight: `calc(100vh - ${popupBottom + 12}px)`,
+        zIndex: 200,
+        fontFamily: PLAYER_THEME_TOKENS.font,
+      }}
+    >
+      <div style={hybridAudioPanelStyles.header}>
+        <span style={hybridAudioPanelStyles.title}>{JUKEBOX_TITLE}</span>
+        <button type="button" aria-label="Close" onClick={onClose} style={{ ...hybridControlStyles.iconButton, width: 32, minWidth: 32, height: 32 }}>
+          <CloseIcon />
+        </button>
+      </div>
+      <div style={hybridAudioPanelStyles.body}>
+        <JukeboxPanel jukebox={jukebox} />
       </div>
     </div>
   );
@@ -2561,6 +2604,11 @@ export default function Player({
 
   // Play On: while a renderer is the target the <audio> elements stay silent and controls drive the session.
   const playOn = usePlayOnContext();
+  const jukebox = useJukebox(headless ? null : playOn?.jukeboxUdn ?? null);
+  const refreshJukebox = jukebox?.refresh;
+  const [showJukebox, setShowJukebox] = useState(false);
+  const jukeboxGone = !jukebox;
+  useEffect(() => { if (jukeboxGone) setShowJukebox(false); }, [jukeboxGone]);
   const isRemote = playOn?.target.kind === 'renderer';
   const remote = isRemote ? playOn?.remoteView ?? null : null;
   const remoteActions = playOn?.remoteActions ?? null;
@@ -4246,13 +4294,17 @@ export default function Player({
           enabled={adaptiveAccentEnabled}
         />
       )}
-      {showQueue && (
+      {showQueue && showJukebox && jukebox ? (
+        <JukeboxPopup jukebox={jukebox} onClose={() => setShowJukebox(false)} bottom={playerDockHeight} />
+      ) : showQueue && (
         <QueuePanel queue={queue} currentIndex={currentIndex}
           onSelect={playIndex} onRemove={removeFromQueue}
           onClear={clearQueue} onClose={() => setShowQueue(false)}
           onOpenArtist={onOpenArtistById ? (artist) => { onOpenArtistById(artist.id, artist.name); setShowQueue(false); } : undefined}
           lockSelect={isVinylMode && vinylHardcore}
           lockEdit={isVinylMode}
+          jukebox={jukebox}
+          onOpenJukebox={() => { refreshJukebox?.(); setShowJukebox(true); }}
           bottom={playerDockHeight}
         />
       )}
@@ -4775,12 +4827,16 @@ export default function Player({
             )}
             {/* Queue */}
             <button
-              style={{ ...ctrlBtn, color: showQueue ? PLAYER_THEME_TOKENS.accent : PLAYER_THEME_TOKENS.textMuted, ...(showQueue ? P.ctrlBtnActive : {}) }}
-              onClick={() => { setOutputOpen(false); setShowQueue(q => !q); }}
+              style={{ ...ctrlBtn, position: 'relative', color: showQueue ? PLAYER_THEME_TOKENS.accent : PLAYER_THEME_TOKENS.textMuted, ...(showQueue ? P.ctrlBtnActive : {}) }}
+              onClick={() => { setOutputOpen(false); setShowJukebox(false); setShowQueue(q => !q); }}
               title="Playback queue"
               aria-label="Playback queue"
             >
               <QueueIcon />
+              {/* A guest's request waits for the host. */}
+              {jukebox?.open?.pending.length ? (
+                <span data-testid="jukebox-waiting" style={{ position: 'absolute', top: 3, right: 3, width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} />
+              ) : null}
             </button>
           </div>
           {lyricsOpen && (
